@@ -6,6 +6,8 @@ Formal releases use --strict to reject skipped tests or an empty suite.
 """
 from __future__ import annotations
 import argparse
+import contextlib
+import subprocess
 import json
 import os
 from pathlib import Path
@@ -75,6 +77,27 @@ def applicable_suite(suite, *, windows, model_packs=False, deepseek_tokenizer=Fa
     return selected, routed
 
 
+@contextlib.contextmanager
+def native_test_environment():
+    # Windows' os.environ preserves an explicitly empty value, but restoring it
+    # through mock.patch.dict removes it from the native environment inherited by
+    # child programs. Git then reports a missing GIT_CONFIG_VALUE_n. Preserve the
+    # exact intended environment, including empty credential-helper resets. Do not
+    # alter user settings or replace any environment explicitly supplied by a test.
+    if os.name!='nt' or not any(k.startswith('GIT_CONFIG_VALUE_') and v=='' for k,v in os.environ.items()):
+        yield
+        return
+    from unittest.mock import patch
+    original=subprocess.Popen
+    class WithExactEnvironment(original):
+        def __init__(self,*args,**kwargs):
+            if len(args)<=10 and kwargs.get('env') is None:
+                kwargs['env']=dict(os.environ)
+            super().__init__(*args,**kwargs)
+    with patch.object(subprocess,'Popen',WithExactEnvironment):
+        yield
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--group', choices=['application', 'setup', 'tokenizer', 'deepseek-tokenizer', 'nodes', 'posix', 'model-packs'], default='application')
@@ -132,7 +155,8 @@ def main():
                           'routed_to_model_pack_gate': [case for case in routed if case in MODEL_PACK_CASES],
                           'routed_to_local_deepseek_tokenizer_gate': [case for case in routed if case == DEEPSEEK_TOKENIZER_CASE]}), flush=True)
     started = time.monotonic()
-    result = unittest.TextTestRunner(verbosity=1).run(suite)
+    with native_test_environment():
+        result = unittest.TextTestRunner(verbosity=1).run(suite)
     passed = result.wasSuccessful() and (not args.strict or (result.testsRun > 0 and not result.skipped))
     print(json.dumps({'group': args.group, 'tests': result.testsRun, 'failures': len(result.failures),
                       'errors': len(result.errors), 'skipped': len(result.skipped),

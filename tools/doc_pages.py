@@ -31,6 +31,10 @@ def is_archived(relpath):
 
 def _skipped(relpath):
     parts = relpath.split("/")
+    # The independent upstream release has its own version/link gates. Bundled
+    # dependencies are not T8 documentation, even outside a Git checkout.
+    if parts[:2]==['vendor','strata'] or parts[0] in ('runtime','optional-engines','.portable-build'):
+        return True
     return any(p in SKIP_DIRS for p in parts[:-1]) or (len(parts) > 1 and parts[0].startswith("wt-"))
 
 
@@ -55,7 +59,7 @@ def markdown_files(root=None):
         return sorted((r, is_archived(r)) for r in listed if not _skipped(r))
     out = []
     for base, dirs, files in os.walk(root):
-        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not (d.startswith("wt-") and base == root)]
+        dirs[:] = [d for d in dirs if not _skipped(os.path.relpath(os.path.join(base,d,"page.md"),root).replace(os.sep,"/"))]
         for name in files:
             if name.endswith(".md"):
                 r = os.path.relpath(os.path.join(base, name), root).replace(os.sep, "/")

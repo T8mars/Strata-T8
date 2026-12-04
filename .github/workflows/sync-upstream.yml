@@ -61,6 +61,10 @@ jobs:
       - name: Verify signed catalog and portable engine adapters (no weights)
         if: steps.sync.outputs.changed == 'true'
         run: |
+          python -X utf8 tools/release_manifest.py --check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -X utf8 vendor/strata/tools/release_manifest.py --check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -X utf8 tools/build_portable_shape_catalog.py --check
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -X utf8 -m unittest tools.test_portable_feed_0226 tools.test_component_integration_t8

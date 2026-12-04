@@ -18,6 +18,22 @@ class ReleaseCheckGate(unittest.TestCase):
         self.tests = Path(self.temporary.name)/'node tests 中文'
         self.tests.mkdir()
 
+    @unittest.skipUnless(os.name=='nt','Windows preserves empty environment entries differently')
+    def test_git_config_empty_values_survive_test_environment_restore(self):
+        self.write_suite(
+            '    def test_environment(self):\n'
+            '        from unittest.mock import patch\n'
+            '        import subprocess\n'
+            '        with patch.dict(os.environ, {"T8_ENV_FIXTURE":"1"}): pass\n'
+            '        p=subprocess.run(["git","config","--get","t8.blank"],capture_output=True)\n'
+            '        self.assertEqual((p.returncode,p.stdout.strip()), (0,b""))\n')
+        # Append one harmless local setting, without removing any inherited settings.
+        n=int(os.environ.get('GIT_CONFIG_COUNT','0'))
+        env={**os.environ,'GIT_CONFIG_COUNT':str(n+1),f'GIT_CONFIG_KEY_{n}':'t8.blank',f'GIT_CONFIG_VALUE_{n}':''}
+        result,summary=self.invoke(environment=env)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertTrue(summary['passed'])
+
     def write_suite(self, methods):
         (self.tests/'test_policy_fixture.py').write_text(
             'import os\nimport unittest\n\nclass ActualSuite(unittest.TestCase):\n'+methods,
