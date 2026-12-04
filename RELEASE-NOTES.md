@@ -1,3 +1,21 @@
+## Strata-T8 0.2.26-t8.1
+
+同步上游 [Strata v0.2.26](https://github.com/Niko1221/Strata/releases/tag/v0.2.26)。这是 T8 的 Windows 便携版，保留独立 [ComfyUI-Strata-T8](https://github.com/T8mars/Comfyui-Strata-T8) 节点 1.3.3 的接口、模型切换、可复制 API 名称、带密钥的局域网访问、视频分段和可选语音转录。
+
+- **Qwen4 35B A3B**：Unsloth UD-Q4_K_XL 已在 RTX 4060 Ti 16 GB 实测文字、图片及抽帧视频。配套视觉文件请使用对应的 Qwen4 投影，不要与 Qwen3.8 混用。[ModelScope](https://modelscope.cn/models/unsloth/Qwen4-35B-A3B-GGUF) · [Hugging Face](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)
+- **OrcaRouter Qwen4 Abliterated**：新增 Mix-31G / Mix-33G 单文件导入；这两个权重只支持文本，不启用图片、视频、MTP 或 Loop。每档放一个独立目录，模型需从 [Hugging Face](https://huggingface.co/orcarouter/Qwen4-35B-A3B-abliterated-GGUF) 单独获得。首次准备请另外预留约 27 GB。
+- **旧模型与视频**：SC117 的原生时序仍使用配套兼容引擎；Qwen4 的抽帧不标成原生。现有 DeepSeek V4.1-Flash 保留独立兼容引擎。修复模型热切换后残留错误的引擎标记，以及部分新模型可以读图却被视频入口误判的情况。
+- **升级**：修复跨盘备份容易占满系统盘、以及清单误写打包机 Python 依赖的问题。两版均可从旧版设置页检查并应用更新。建议首次升级前保留独立备份。
+
+### 下载
+
+- **Portable-NoModels**：内置 EXE、Python 3.12.10、依赖、CPU 语音环境和基础引擎；不含模型权重。
+- **VisionReady-NoMainModel**：在上面基础上附带 Qwen3.8 视觉投影和配置；不含主模型、ASR 权重或草稿模型。
+- 首次安装：将所选版本的全部 ZIP 分卷、对应 `parts.json` 和合并脚本放在同一目录。运行 `-ASSEMBLE.bat`，解压合并后的 ZIP，打开 **Strata-T8.exe**，在设置页选模型目录。组件 ZIP 供旧版自动更新，不用于手工逐个解压。
+
+**By T8star** · 感谢 Strata 上游及各模型、运行时维护者。
+
+
 ## Strata-T8 0.2.13-t8.1
 
 同步上游 **v0.2.13**，Control 与 Windows 引擎更新至 **0.1.59**。独立 ComfyUI 节点继续兼容 **1.3.3 / 协议 1**，现有模型可沿用。
