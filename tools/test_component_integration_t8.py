@@ -48,6 +48,31 @@ for move, glob in [(True,False), (False,True)]:
                 (folder/spec['file']).write_bytes(b'oops')
                 with self.assertRaises(ValueError):models.inspect(folder,rows=[row])
 
+    def test_qwen4_offline_prepare_runs_only_the_two_pinned_local_converters(self):
+        code = r'''
+import os,sys,tempfile
+from pathlib import Path
+from unittest.mock import patch
+from tools import portable_shape_worker as w
+with tempfile.TemporaryDirectory() as tmp:
+    folder=Path(tmp)
+    source=folder/'downloaded.gguf'
+    pack=folder/'pack'
+    with patch.dict(os.environ,{'STRATA_NO_ACQUIRE':'1'}), patch.object(w.subprocess,'run') as child:
+        trunk=w.prepare_qwen4_local(folder,source,pack,'trunk.gguf')
+        prefix=[sys.executable,'-I','-B','-X','utf8']
+        tools=w.TERMINAL/'tools'
+        assert [c.args[0] for c in child.call_args_list]==[
+            [*prefix,str(tools/'qwen4_split_gguf.py'),'--gguf',str(source),'--out',str(trunk)],
+            [*prefix,str(tools/'iq_pack.py'),'--gguf',str(trunk),'--out',str(pack),'--compat-bf16'],
+        ]
+        for c in child.call_args_list:
+            assert c.kwargs['env']['STRATA_NO_ACQUIRE']=='1'
+            assert c.kwargs['check'] and c.kwargs['cwd']==w.TERMINAL
+        assert os.environ['STRATA_NO_ACQUIRE']=='1'
+'''
+        subprocess.run([sys.executable,'-B','-c',code],check=True,cwd=ROOT)
+
     def test_qwen4_single_file_uses_own_ple_and_no_other_weights(self):
         code = r'''
 from contextlib import ExitStack

@@ -36,9 +36,25 @@ def check_files(folder,model,cache,vision):
         current[key]=stat
     atomic_json(receipt,current)
 
+def prepare_qwen4_local(folder, source, pack, trunk_name):
+    # The upstream install runner treats all subprocesses as acquisition. For
+    # an explicit offline import, invoke only the two pinned local converters,
+    # without enabling acquisition in this process or either child.
+    tools=TERMINAL/'tools'
+    trunk=folder/trunk_name
+    env=dict(os.environ,STRATA_NO_ACQUIRE='1')
+    commands=(
+        ('qwen4_split_gguf.py','--gguf',source,'--out',trunk),
+        ('iq_pack.py','--gguf',trunk,'--out',pack,'--compat-bf16'),
+    )
+    for name,*args in commands:
+        subprocess.run([sys.executable,'-I','-B','-X','utf8',str(tools/name),*map(str,args)],
+                       cwd=TERMINAL,env=env,check=True)
+    return trunk
+
+
 def qwen4_pack(cache,folder,model,adopt=False):
     from strata_control import qwen4_family as q
-    import setup as modern
     # The upstream recipe reads the real tensors and layout; the known build
     # key supplies only the names for the trunk and a conservative disk budget.
     build=q.GGUF_BUILD if model.get('gguf_layout')=='single-file-ple' else model['model']
@@ -57,7 +73,7 @@ def qwen4_pack(cache,folder,model,adopt=False):
             if shutil.disk_usage(cache).free < int(q.GGUF_QUANTS[build]['extra_gb']*1e9):raise ValueError('Not enough space to prepare the Qwen4 GGUF')
             with tempfile.TemporaryDirectory(prefix='.prepare-',dir=cache) as t:
                 temp=Path(t); tpack=temp/'pack'
-                out=modern.qwen4_gguf_prepare(temp,first,tpack,build)
+                out=prepare_qwen4_local(temp,first,tpack,trunk.name)
                 out.rename(trunk);tpack.rename(pack)
         # Adoption is a maintainer action only. Never used automatically for an unknown cache.
         result=outputs()
