@@ -31,7 +31,7 @@ for move, glob in [(True,False), (False,True)]:
 
     def test_every_offered_model_imports_and_rejects_incomplete_files(self):
         rows=models.definitions()
-        self.assertEqual(len(rows),24)
+        self.assertEqual(len(rows),26)
         self.assertEqual({r['family'] for r in rows},{'qwen4-35b-a3b','hy4-flash','inkling-2-mini','ling-3.2-air','ornith','qwen36'})
         for real in rows:
             with self.subTest(family=real['family'], variant=real['model']), tempfile.TemporaryDirectory() as temp:
@@ -40,13 +40,61 @@ for move, glob in [(True,False), (False,True)]:
                     body=(b'GGUF' if spec['file'].endswith('.gguf') else b'STRATA')+b'test'
                     (folder/spec['file']).write_bytes(body)
                     return {**spec,'size':len(body),'sha256':hashlib.sha256(body).hexdigest()}
-                row={**real,'files':[tiny(f) for f in real['files']], 'vision':tiny(real['vision'])}
+                row={**real,'files':[tiny(f) for f in real['files']], 'vision':tiny(real['vision']) if real.get('vision') else None}
                 self.assertEqual(models.inspect(folder,rows=[row])['model_name'],real['model_name'])
-                (folder/row['vision']['file']).unlink()
+                if row['vision']:(folder/row['vision']['file']).unlink()
                 self.assertTrue(models.inspect(folder,rows=[row])['text_only'])
                 spec=row['files'][-1]
                 (folder/spec['file']).write_bytes(b'oops')
                 with self.assertRaises(ValueError):models.inspect(folder,rows=[row])
+
+    def test_qwen4_single_file_uses_own_ple_and_no_other_weights(self):
+        code = r'''
+from contextlib import ExitStack
+import hashlib,json,tempfile,types
+from pathlib import Path
+from unittest.mock import patch
+from tools import portable_shape_worker as w
+from strata_control import qwen4_family as q
+
+rows=[r for r in w.inspect.__globals__['definitions']() if r.get('gguf_layout')=='single-file-ple']
+assert [r['model'] for r in rows]==['Mix-31G','Mix-33G']
+from tools.portable_shape_models import inspect
+for row in rows:
+ with tempfile.TemporaryDirectory() as folder:
+  root=Path(folder); d=root/'model'; d.mkdir()
+  gguf=d/row['entry']; gguf.write_bytes(b'GGUFfixture')
+  (d/'mmproj-BF16.gguf').write_bytes(b'not a matching projector')
+  fixture={**row,'files':[{**row['files'][0],'size':gguf.stat().st_size,'sha256':hashlib.sha256(gguf.read_bytes()).hexdigest()}]}
+  model=inspect(d,rows=[fixture])
+  assert model['text_only'] and not model['qwen4_sidecars'] and not model['vision_available']
+  out=root/'cfg.json'; engine=root/'engine';engine.mkdir();(engine/'strata.exe').touch()
+  trunk=root/'trunk.gguf'; pack=root/'pack';tok=pack/'tokenizer';tok.mkdir(parents=True);(tok/'vocab.json').touch()
+  args=types.SimpleNamespace(directory=d,cache=root/'cache',adopt_cache=False,vision=False,
+    backend='cuda',variant='cuda13',gpu_arch='sm_89',driver='616.56',store=root,output=out,port=8080,
+    context=2048,ram_gib=128,vram_gib=16,qwen4_mtp='off',qwen4_loop='off')
+  with ExitStack() as stack:
+   for name,value in {'inspect':model,'location':engine,'qwen4_pack':(trunk,pack,root/'profile'),'verify':None}.items():
+    stack.enter_context(patch.object(w,name,return_value=value))
+   w.configure(args)
+   cfg=json.loads(out.read_bytes());cmd=cfg['args']
+   assert cfg['model_name']==row['model_name'] and cfg['t8_shape']=='q4_lite'
+   assert Path(cmd[cmd.index('--ple-gguf')+1]).resolve()==gguf.resolve(),cmd
+   assert Path(cmd[cmd.index('--native')+1])==trunk
+   assert cmd[cmd.index('--kv')+1]==q.kv_default(q.GGUF_BUILD)
+   assert 'vision' not in cfg and not {'--vision','--loop','--mtp'}.intersection(cmd)
+   for field in ('vision','qwen4_mtp','qwen4_loop'):
+    a=types.SimpleNamespace(**vars(args));setattr(a,field,True if field=='vision' else 'on')
+    try:w.configure(a)
+    except ValueError as error:assert 'text only' in str(error) or 'embedded MTP or Loop' in str(error),error
+    else:raise AssertionError(field)
+   assert json.loads(out.read_bytes())==cfg
+   gguf.write_bytes(b'GGUFaltered')
+   try:w.configure(args)
+   except ValueError as error:assert 'SHA256 mismatch' in str(error),error
+   else:raise AssertionError('tampered file was accepted')
+'''
+        subprocess.run([sys.executable,'-B','-c',code],check=True,cwd=ROOT)
 
     def test_qwen4_alternate_ple_is_not_mandatory_q4(self):
         row=next(x for x in models.definitions() if x.get('ple_alternative'))

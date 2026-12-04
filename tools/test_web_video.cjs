@@ -325,6 +325,24 @@ test('setup form follows the actual switched API port and the next model uses it
   const call=ui.calls.find(c=>c.url==='/api/import');
   assert.equal(call.body.port,8081);
 });
+test('OrcaRouter Qwen4 import clears video and omits unsupported drafting even if previously checked', async () => {
+  const ui=setupPage();
+  ui.run("$('q4-mtp').checked=true;$('q4-loop').checked=true");
+  const orig=ui.context.fetch;
+  ui.context.fetch=async (url,options)=>{
+    if(url==='/api/check')return {ok:true,json:async()=>({model:{path:JSON.parse(options.body).path,family:'qwen4-35b-a3b',shape_engine:true,text_only:true,vision_available:false,qwen4_sidecars:false}})};
+    return orig(url,options);
+  };
+  await ui.run('importSelectedModel()');
+  const body=ui.calls.find(c=>c.url==='/api/import').body;
+  assert.equal(ui.nodes['q4-sidecars'].hidden,true);
+  assert.equal(body.vision,'no');
+  assert.equal(body.native_video,false);
+  assert.ok(!('qwen4_mtp' in body) && !('qwen4_loop' in body));
+  ui.run("applyModelCapabilities({family:'qwen4-35b-a3b',shape_engine:true,vision_available:true,qwen4_sidecars:true})");
+  assert.equal(ui.nodes['q4-sidecars'].hidden,false);
+});
+
 test('setup polling preserves an unsaved user port edit', () => {
   const ui=setupPage();ui.nodes.port.value='9123';
   ui.run("render({...state, defaults:{...state.defaults,port:8081},chat_url:'http://127.0.0.1:8081/'})");

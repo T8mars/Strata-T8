@@ -12,6 +12,8 @@ DeepSeek 使用独立引擎和模型目录，默认完整质量与文本模式�
 
 **Qwen4-35B-A3B：** 本机已验证 Unsloth `UD-Q4_K_XL` 的两片 GGUF。文本需要两片；图片和抽帧视频另需同一发布的 `mmproj-BF16.gguf`。不要使用 Qwen3.8 或其他家族的投影器。来源：[ModelScope](https://modelscope.cn/models/unsloth/Qwen4-35B-A3B-GGUF) · [Hugging Face 固定修订](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/85a51187d937d87d799be9a10fa30732ee31432c)。
 
+**OrcaRouter Qwen4 Abliterated（待整模型实测）：** 支持导入 [Mix-31G / Mix-33G](https://huggingface.co/orcarouter/Qwen4-35B-A3B-abliterated-GGUF/tree/b2a21ecd9c38ee6ce71a56015c21cadd74d0a40a) 的单文件结构。每档各放一个目录，在设置页选择该目录，安装签名 Qwen4 NVIDIA 引擎。首次转换另需预留约 27 GB；只支持文本，不支持图片、视频、内置 MTP 或 Loop。模型仓库需登录并同意访问，整合包不下载或附带此权重。
+
 1. 将两片 GGUF（及可选投影器）放在同一个独立目录。主模型不放进程序目录，亦不随包分发。
 2. 双击 **Strata-T8.exe**，选择该目录并检查。展开“新版模型专用引擎”，核对名称和大小，可下载匹配的签名引擎，或导入离线 `.tar.gz`。这一步不下载模型。
 3. 选择 CPU 视觉或仅文本，点击“保存并进入”。首次准备会在模型目录旁的 `.strata-t8-cache` 生成可复用索引；不要删原始 GGUF。客户端使用设置页可复制的 ID；本量化为 `qwen4-35b-a3b-ud-q4_k_xl`，以当前服务的 `/v1/models` 为准。

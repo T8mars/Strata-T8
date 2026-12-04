@@ -611,5 +611,65 @@
       "size": 902822240,
       "sha256": "1921a36a85aee56cd2abd27f46701802c9d85a33474792e600df6c3b282a135d"
     }
+  },
+  {
+    "family": "qwen4-35b-a3b",
+    "shape": "q4_lite",
+    "arch": "qwen4exp_q4_lite",
+    "model": "Mix-31G",
+    "model_name": "qwen4-35b-a3b-orcarouter-abliterated-mix-31g",
+    "title": "OrcaRouter Qwen4-35B-A3B Abliterated",
+    "format": "gguf",
+    "gguf_layout": "single-file-ple",
+    "entry": "Qwen4-35B-A3B-abliterated-Mix-31G.gguf",
+    "files": [
+      {
+        "file": "Qwen4-35B-A3B-abliterated-Mix-31G.gguf",
+        "size": 30881001728,
+        "sha256": "9720692b584f5f0945c3e1b98298f7a7a21f81fff3632d1b8465aa86cc9f963e"
+      }
+    ],
+    "vision": null,
+    "source": "https://huggingface.co/orcarouter/Qwen4-35B-A3B-abliterated-GGUF/tree/b2a21ecd9c38ee6ce71a56015c21cadd74d0a40a",
+    "allowed_components": [
+      [
+        "cuda",
+        "cuda13"
+      ],
+      [
+        "cuda",
+        "cuda12"
+      ]
+    ]
+  },
+  {
+    "family": "qwen4-35b-a3b",
+    "shape": "q4_lite",
+    "arch": "qwen4exp_q4_lite",
+    "model": "Mix-33G",
+    "model_name": "qwen4-35b-a3b-orcarouter-abliterated-mix-33g",
+    "title": "OrcaRouter Qwen4-35B-A3B Abliterated",
+    "format": "gguf",
+    "gguf_layout": "single-file-ple",
+    "entry": "Qwen4-35B-A3B-abliterated-Mix-33G.gguf",
+    "files": [
+      {
+        "file": "Qwen4-35B-A3B-abliterated-Mix-33G.gguf",
+        "size": 33102024960,
+        "sha256": "3f21677a16d5177a5901701cd7f86680972b84541fdc41d906e1d90dd3538811"
+      }
+    ],
+    "vision": null,
+    "source": "https://huggingface.co/orcarouter/Qwen4-35B-A3B-abliterated-GGUF/tree/b2a21ecd9c38ee6ce71a56015c21cadd74d0a40a",
+    "allowed_components": [
+      [
+        "cuda",
+        "cuda13"
+      ],
+      [
+        "cuda",
+        "cuda12"
+      ]
+    ]
   }
 ]

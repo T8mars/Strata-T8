@@ -124,7 +124,8 @@ def model_summary(data, portable):
     return {'path': str(path), 'family': model['family'], 'quantization': model['model'],
             'label': label, 'api_model_id': portable.model_api_id(model), 'shape_engine': bool(model.get('t8_shape_engine')),
             'bytes': sum(e['size'] for e in model.get('files', [])), 'complete': True,
-            'text_only': model.get('text_only', False), 'vision_available': model.get('vision_available', False)}
+            'text_only': model.get('text_only', False), 'vision_available': model.get('vision_available', False),
+            'qwen4_sidecars': model.get('qwen4_sidecars', False)}
 
 
 def discover_models(root, portable):
@@ -257,6 +258,10 @@ class ModelSetup:
         for option in ('qwen4_mtp','qwen4_loop'):
             if option in data and (summary['family']!='qwen4-35b-a3b' or data[option] not in ('on','off')):
                 raise SetupError('Qwen4 扩展仅适用于对应的本地模型。')
+        if summary.get('qwen4_sidecars') is False and any(data.get(k)=='on' for k in ('qwen4_mtp','qwen4_loop')):
+            raise SetupError('此模型不支持 MTP 或 Loop，请关闭后再保存。')
+        if summary.get('shape_engine') and summary.get('text_only') and vision not in ('no','auto'):
+            raise SetupError('此模型仅支持文本，请关闭视觉。')
         if data.get('qwen4_mtp')=='on' and data.get('qwen4_loop')=='on':
             raise SetupError('此 Windows 引擎不能同时启用 MTP 和 Loop。')
         if 'runtime_lane' in data and (data['runtime_lane'] not in ('compat','standard') or summary['family'] not in ('qwen','qwen36')

@@ -262,7 +262,7 @@ function applyModelCapabilities(model) {
     $('native-video').checked = saved.native; $('backend').value = saved.backend;
     for (const option of $('vision').options) if (['gpu','cpu'].includes(option.value)) option.disabled = !state?.vision_available;
   }
-  if ($('q4-sidecars')) $('q4-sidecars').hidden = model.family !== 'qwen4-35b-a3b';
+  if ($('q4-sidecars')) $('q4-sidecars').hidden = model.family !== 'qwen4-35b-a3b' || model.qwen4_sidecars === false;
   shapeSelected = !!model.shape_engine;
   const regular = ['qwen','qwen36'].includes(model.family) && !shapeSelected;
   const standard = regular && $('runtime-lane')?.value === 'standard';
@@ -299,7 +299,7 @@ async function importSelectedModel() {
     const checked = await api('/api/check', {path:$('model-path').value.trim()});
     applyModelCapabilities(checked.model);
     const payload = {path: checked.model.path, port: Number($("port").value), context: Number($("context").value), vision: $("vision").value, backend: $("backend").value, native_video: $("native-video").checked};
-    if (checked.model.family === 'qwen4-35b-a3b') {
+    if (checked.model.family === 'qwen4-35b-a3b' && checked.model.qwen4_sidecars !== false) {
       payload.qwen4_mtp = $('q4-mtp').checked ? 'on' : 'off';
       payload.qwen4_loop = $('q4-loop').checked ? 'on' : 'off';
     }

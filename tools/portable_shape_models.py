@@ -35,6 +35,7 @@ def inspect(folder,*,rows=None):
         else:
             row['ple']='q4'
     for spec in row['files']:member(folder,spec)
-    visual=member(folder,row['vision'],required=False)
+    visual=member(folder,row['vision'],required=False) if row.get('vision') else None
     available=bool(visual) and row.get('windows_images',True)
-    return {**row,'gguf_dir':'.','text_only':not available,'vision_available':available,'t8_shape_engine':True}
+    return {**row,'gguf_dir':'.','text_only':not available,'vision_available':available,'t8_shape_engine':True,
+            'qwen4_sidecars':row['shape']=='q4_lite' and row.get('gguf_layout')!='single-file-ple'}

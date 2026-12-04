@@ -39,7 +39,10 @@ def check_files(folder,model,cache,vision):
 def qwen4_pack(cache,folder,model,adopt=False):
     from strata_control import qwen4_family as q
     import setup as modern
-    build=model['model']; first=folder/model['entry']
+    # The upstream recipe reads the real tensors and layout; the known build
+    # key supplies only the names for the trunk and a conservative disk budget.
+    build=q.GGUF_BUILD if model.get('gguf_layout')=='single-file-ple' else model['model']
+    first=folder/model['entry']
     trunk=cache/q.gguf_trunk_view(build);pack=cache/'pack';marker=cache/'prepared.json'
     def outputs():
         files=[trunk,pack/'native_experts.txt',pack/'index.txt',pack/'dense.bin',pack/'tokenizer'/'vocab.json',pack/'tokenizer'/'merges.txt']
@@ -67,6 +70,10 @@ def qwen4_pack(cache,folder,model,adopt=False):
 
 def local_qwen4_sidecars(a,d,model):
     from strata_control import qwen4_family as q
+    if model.get('gguf_layout')=='single-file-ple':
+        if a.qwen4_mtp=='on' or a.qwen4_loop=='on':
+            raise ValueError('The OrcaRouter Qwen4 adapter does not support embedded MTP or Loop.')
+        return None,None
     mtp=loop=None
     def verified(name):
         size,digest=q.FILES[name];p=member(d,{'file':name,'size':size})
@@ -97,14 +104,17 @@ def configure(a):
     if cache_root.is_symlink() or cache.is_symlink() or getattr(cache,'is_junction',lambda:False)():raise ValueError('Linked model cache')
     cache.mkdir(parents=True,exist_ok=True)
     vision=a.vision and model['vision_available']
-    if a.vision and not vision:raise ValueError('Missing matching vision file: '+model['vision']['file'])
+    if a.vision and not vision:
+        if not model.get('vision'):raise ValueError('This model is text only and has no supported vision projection.')
+        raise ValueError('Missing matching vision file: '+model['vision']['file'])
     check_files(d,model,cache,vision)
     if a.adopt_cache:
         if shape!='q4_lite' or model['format']!='gguf':raise ValueError('Not a prepared Qwen4 GGUF')
         qwen4_pack(cache,d,model,True);return
     item=select(frozen(),shape,a.backend,a.variant,arch=a.gpu_arch,driver=a.driver)
     if model.get('allowed_components') and [a.backend,a.variant] not in model['allowed_components']:
-        raise ValueError('This model requires the Windows NVIDIA CUDA 13 engine')
+        required=' or '.join(variant.upper() for _,variant in model['allowed_components'])
+        raise ValueError('This model requires the Windows NVIDIA '+required+' engine')
     eng=location(a.store,item)
     if not eng.is_dir():raise ValueError(f"Missing {item['name']}. Install this signed engine from its release or import its offline archive: {item['url']}")
     verify(eng,item,full=False)
@@ -115,8 +125,12 @@ def configure(a):
         exe=eng/'strata.exe';reader=eng/'strata-vision.exe'
         if vision and not reader.is_file():raise ValueError('This engine has no Qwen4 vision reader')
         vpath=d/model['vision']['file'] if vision else None
-        argv=q.gguf_engine_args(trunk,d/model['files'][1]['file'],pack=pack,profile=profile,vision=vpath,loop=loop,ctx=a.context,
-                kv=q.kv_default(model['model']),vram_gb=a.vram_gib,ram_gb=a.ram_gib,backend=a.backend)
+        single=model.get('gguf_layout')=='single-file-ple'
+        # The splitter strips PLE from the prepared trunk in both layouts.
+        # For the monolith, the table stays in the original complete file.
+        ple=d/(model['entry'] if single else model['files'][1]['file'])
+        argv=q.gguf_engine_args(trunk,ple,pack=pack,profile=profile,vision=vpath,loop=loop,ctx=a.context,
+                kv=q.kv_default(q.GGUF_BUILD if single else model['model']),vram_gb=a.vram_gib,ram_gb=a.ram_gib,backend=a.backend)
         cfg=dict(exe=str(exe),cwd=str(TERMINAL),args=argv,tokenizer=str(pack/'tokenizer'),
                  drafting='off',effort='off',thinking='off')
         if loop:cfg.update({q.LOOP_CONFIG_KEY:str(loop),q.LOOP_DIRECT_CONFIG_KEY:True})
