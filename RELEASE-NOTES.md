@@ -3,7 +3,7 @@
 同步上游 [Strata v0.2.26](https://github.com/Niko1221/Strata/releases/tag/v0.2.26)。这是 T8 的 Windows 便携版，保留独立 [ComfyUI-Strata-T8](https://github.com/T8mars/Comfyui-Strata-T8) 节点 1.3.3 的接口、模型切换、可复制 API 名称、带密钥的局域网访问、视频分段和可选语音转录。
 
 - **Qwen4 35B A3B**：Unsloth UD-Q4_K_XL 已在 RTX 4060 Ti 16 GB 实测文字、图片及抽帧视频。配套视觉文件请使用对应的 Qwen4 投影，不要与 Qwen3.8 混用。[ModelScope](https://modelscope.cn/models/unsloth/Qwen4-35B-A3B-GGUF) · [Hugging Face](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)
-- **OrcaRouter Qwen4 Abliterated**：新增 Mix-31G / Mix-33G 单文件导入；这两个权重只支持文本，不启用图片、视频、MTP 或 Loop。每档放一个独立目录，模型需从 [Hugging Face](https://huggingface.co/orcarouter/Qwen4-35B-A3B-abliterated-GGUF) 单独获得。首次准备请另外预留约 27 GB。
+- **OrcaRouter Qwen4 Abliterated**：新增 Mix-31G / Mix-33G 单文件导入；这两个权重只支持文本，不启用图片、视频、MTP 或 Loop。每档放一个独立目录，模型需从 [Hugging Face](https://huggingface.co/orcarouter/Qwen4-35B-A3B-abliterated-GGUF) 单独获得。首次准备请另外预留约 27 GB。Mix-31G 已用 RTX 4060 Ti 16 GB、2048 上下文实测文本；Mix-33G 未做整模型推理。
 - **旧模型与视频**：SC117 的原生时序仍使用配套兼容引擎；Qwen4 的抽帧不标成原生。现有 DeepSeek V4.1-Flash 保留独立兼容引擎。修复模型热切换后残留错误的引擎标记，以及部分新模型可以读图却被视频入口误判的情况。
 - **升级**：修复跨盘备份容易占满系统盘、以及清单误写打包机 Python 依赖的问题。两版均可从旧版设置页检查并应用更新。建议首次升级前保留独立备份。
 
