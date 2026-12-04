@@ -107,3 +107,12 @@ with tempfile.TemporaryDirectory() as t:
     else:raise AssertionError('unsupported backend')
 '''
         subprocess.run([sys.executable,'-B','-c',code],check=True,cwd=ROOT)
+
+
+    def test_embedded_picture_engine_does_not_require_a_separate_reader(self):
+        from types import SimpleNamespace as NS
+        from serve.portable_media import reads_pictures
+        self.assertTrue(reads_pictures(NS(vision=None,has_vision=lambda:True)))
+        self.assertFalse(reads_pictures(NS(vision=None,has_vision=lambda:False)))
+        self.assertTrue(reads_pictures(NS(vision=object())))
+        self.assertFalse(reads_pictures(NS(vision=None)))

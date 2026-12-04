@@ -10,6 +10,13 @@ MEDIA_POST = frozenset(('/v1/video/sources','/v1/video/sources/delete','/v1/vide
     '/v1/video/transcribe','/v1/audio/transcribe','/v1/asr/settings','/v1/asr/transcript/parse'))
 
 
+def reads_pictures(svc):
+    # Upstream shape engines may read pictures in-process, without svc.vision.
+    # Trust only the running engine's images=1, not the mere presence of a projector.
+    capability=getattr(svc,'has_vision',None)
+    return bool(capability()) if callable(capability) else getattr(svc,'vision',None) is not None
+
+
 def media_get(self, path, svc, ROOT):
     if path == '/v1/video/capabilities':
         if self._authorized():
@@ -103,7 +110,7 @@ def media_post(self, path, req, svc, ROOT, video_store, RequestCancelled):
         self._json(200,result)
         return
     if path == '/v1/video/sample':
-        if svc.vision is None:
+        if not reads_pictures(svc):
             raise ValueError('Video sampling requires a vision-enabled model')
         if req.get('mode') == 'native' and 'native' not in svc.v1_status()['capabilities']['video']['modes']:
             raise ValueError('Native video is not enabled in this server')

@@ -13,7 +13,7 @@ serve.__path__.append(str(ROOT/'serve'))  # only T8-only modules absent from the
 sys.path.append(str(ROOT))
 from serve import server
 from serve.portable_http_body import PortableBody
-from serve.portable_media import MEDIA_GET, MEDIA_POST, media_get, media_post
+from serve.portable_media import MEDIA_GET, MEDIA_POST, media_get, media_post, reads_pictures
 from serve.video_tasks import VideoStore
 from serve.webfiles import subtree_file
 
@@ -85,7 +85,7 @@ def handler_factory(original):
             obj = status()
             caps = dict(obj.get('capabilities') or {})
             caps['video'] = {
-                'contract_version':1, 'modes':['frames'] if svc.vision is not None else [],
+                'contract_version':1, 'modes':['frames'] if reads_pictures(svc) else [],
                 'native_verified':False, 'limits':{'max_frames':64,'max_frame_pixels':589824,
                 'max_input_bytes':128*1024**2,'max_duration_s':3600,'max_segment_frames':16}}
             return {**obj, 'capabilities':caps}
@@ -125,7 +125,7 @@ def handler_factory(original):
                 return super().do_GET()
 
             def _openai(self, req):
-                return super()._openai(frame_messages(req, svc.vision is not None))
+                return super()._openai(frame_messages(req, reads_pictures(svc)))
 
             def _post(self):
                 path = self.path.split('?',1)[0].rstrip('/')
