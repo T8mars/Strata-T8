@@ -336,16 +336,21 @@ def main():
     base=git(ROOT,'rev-parse','HEAD').stdout.strip()
     try:
         meta = json.loads((ROOT/'meta.json').read_text(encoding='utf-8'))
-        assets=None
-        if args.source == 'release':
-            release = json.loads(subprocess.check_output(['gh', 'api', f'repos/{meta["upstream_repository"]}/releases/latest'], text=True, encoding='utf-8',timeout=60))
-            if release.get('draft') or release.get('prerelease'):
-                raise ValueError('Expected an upstream stable published release')
-            tag, assets = release['tag_name'], release['assets']
-            stage='release_assets'
-            release_asset_pins(assets)
-        stage='fetch_and_merge'
-        result = sync(ROOT, f'https://github.com/{meta["upstream_repository"]}.git', select_ref(args.source, tag), release_assets=assets)
+        if (ROOT/'data/portable-upstream.lock.json').is_file():
+            stage='signed_vendor_candidate'
+            from portable_vendor_sync import fetch_candidate
+            result=fetch_candidate(ROOT,args.source)
+        else:
+            assets=None
+            if args.source == 'release':
+                release = json.loads(subprocess.check_output(['gh', 'api', f'repos/{meta["upstream_repository"]}/releases/latest'], text=True, encoding='utf-8',timeout=60))
+                if release.get('draft') or release.get('prerelease'):
+                    raise ValueError('Expected an upstream stable published release')
+                tag, assets = release['tag_name'], release['assets']
+                stage='release_assets'
+                release_asset_pins(assets)
+            stage='fetch_and_merge'
+            result = sync(ROOT, f'https://github.com/{meta["upstream_repository"]}.git', select_ref(args.source, tag), release_assets=assets)
     except Exception as error:
         if not report.exists():
             report.parent.mkdir(exist_ok=True)

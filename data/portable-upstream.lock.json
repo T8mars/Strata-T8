@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "repository": "Niko1221/Strata",
+  "source_path": "vendor/strata",
+  "source_commit": "119f81f2eff98c9a4516fe563c90cb51ff9fd9f3",
+  "source_tree": "f7cd2f9ad77f4e06c07977e051b41778d0b805b3",
+  "stable_tag": "v0.2.26",
+  "stable_commit": "119f81f2eff98c9a4516fe563c90cb51ff9fd9f3",
+  "feed_sha256": "686f8679c94749551dede3e1e80a02c9160ecaa1bb099d2b4efdfbde3ac02fba",
+  "sequence": 142
+}

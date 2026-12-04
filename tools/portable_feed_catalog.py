@@ -1,0 +1,85 @@
+"""Authenticated Windows engine catalogue. No downloads, no model installation at import."""
+from __future__ import annotations
+import datetime as dt
+import json
+import hashlib
+import re
+from pathlib import Path
+from urllib.parse import urlsplit
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE = 'https://github.com/Niko1221/Strata/releases/download/'
+TAG = 'v0.2.26'
+SHA = re.compile(r'[a-f0-9]{64}')
+VERSION = re.compile(r'[0-9]+(?:\.[0-9]+){2,3}')
+IDENTITY = {'engine': 'strata-engine', 'dsv41': 'strata-dsv41', 'q4_lite': 'strata-q4-lite',
+            'ling32': 'strata-ling32', 'inkling2': 'strata-inkling', 'hy4': 'strata-hy4'}
+
+
+def load_verified(raw, sig, tag, *, minimum_sequence=0, now=None):
+    from strata_control import signing
+    if len(raw)>4*1024**2 or len(sig)>4096:
+        raise ValueError('Oversized signed feed')
+    signing.verify_bytes(signing.load_trusted_keys(environ={}), raw, json.loads(sig))
+    data = json.loads(raw)
+    if (not isinstance(data,dict) or not isinstance(tag,str) or tag[:1]!='v' or not VERSION.fullmatch(tag[1:])
+            or data.get('feed')!='strata-updates' or data.get('channel')!='stable' or data.get('schema_version')!=1
+            or tag!='v'+str(data.get('app',{}).get('version')) or type(data.get('sequence')) is not int
+            or data['sequence'] < minimum_sequence):
+        raise ValueError('Wrong stable feed identity or sequence')
+    expiry=data.get('expires_at')
+    if expiry is not None and dt.datetime.fromisoformat(expiry.replace('Z','+00:00')) <= (now or dt.datetime.now(dt.timezone.utc)):
+        raise ValueError('Expired signed feed')
+    catalog={}
+    for section in ('engine','dsv41','shape_engines'):
+        for item in data[section]['packages']:
+            if item['platform']!='windows-x86_64':
+                continue
+            shape=item['shape'] if section=='shape_engines' else section
+            # A new family requires a reviewed entrypoint/manifest contract.
+            if shape not in IDENTITY:
+                continue
+            backend=item['backend']; variant=item.get('variant') or ''
+            ver=item['version']
+            if not VERSION.fullmatch(ver) or backend not in ('cuda','hip','sycl') or not re.fullmatch('[a-z0-9_-]*',variant):
+                raise ValueError('Invalid package variant')
+            basename=f'{IDENTITY[shape]}-{ver}-windows-x86_64-{backend}'+('-'+variant if variant else '')+'.tar.gz'
+            url=item['url']
+            if url==basename:
+                url=SOURCE+tag+'/'+basename
+            if not url.startswith(SOURCE) or not re.fullmatch(r'v[0-9]+(?:\.[0-9]+){2,3}/'+re.escape(basename),url[len(SOURCE):]):
+                raise ValueError('Unexpected package origin or identity')
+            if (item['format']!='tar.gz' or not SHA.fullmatch(item['sha256']) or not SHA.fullmatch(item['manifest_sha256'])
+                    or any(type(item[k]) is not int or item[k]<=0 for k in ('size','installed_bytes'))):
+                raise ValueError('Invalid signed package metadata')
+            key=(shape,backend,variant)
+            if key in catalog: raise ValueError('Ambiguous engine '+str(key))
+            catalog[key]={**item,'url':url,'shape':shape,'name':basename,'source_tag':urlsplit(url).path.split('/')[-2]}
+    return catalog
+
+
+def frozen(root=ROOT):
+    data=Path(root)/'data'; lock=json.loads((data/'portable-upstream.lock.json').read_text(encoding='utf-8'))
+    tag=lock['stable_tag']
+    if not isinstance(tag,str) or not VERSION.fullmatch(tag.removeprefix('v')) or not tag.startswith('v'):raise ValueError('Invalid locked tag')
+    d=data/('upstream-'+tag);raw=(d/'strata-feed.json').read_bytes()
+    if hashlib.sha256(raw).hexdigest()!=lock['feed_sha256']:raise ValueError('Locked feed digest differs')
+    return load_verified(raw,(d/'strata-feed.json.sig').read_bytes(),tag,minimum_sequence=lock['sequence'])
+
+
+def select(catalog,shape,backend,variant=None,*,arch=None,driver=None):
+    """Select one explicit package; never substitute another family or driver build."""
+    try: item=catalog[(shape,backend,variant or '')]
+    except KeyError: raise ValueError(f'No released Windows component for {shape}/{backend}/{variant or "-"}') from None
+    if arch and arch not in item['archs']:
+        # NVIDIA cubins support the same major and >= their minor; PTX supports newer CC.
+        def cc(v):return (int(v)//10,int(v)%10)
+        wanted=cc(arch[3:]) if re.fullmatch(r'sm_[0-9]+',arch) else None
+        if not wanted or not any((p.startswith('sm_') and cc(p[3:])[0]==wanted[0] and cc(p[3:])<=wanted)
+                                 or (p.startswith('compute_') and cc(p[8:])<=wanted) for p in item['archs']):
+            raise ValueError(f'Architecture {arch} is not supported by {item["name"]}')
+    if driver and backend=='cuda':
+        minimum=(item.get('min_driver') or {}).get('nvidia')
+        if minimum and tuple(map(int,driver.split('.')))<tuple(map(int,minimum.split('.'))):
+            raise ValueError('NVIDIA driver '+minimum+' or later is required')
+    return item

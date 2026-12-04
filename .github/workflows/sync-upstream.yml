@@ -58,6 +58,14 @@ jobs:
       - name: Browser video and model-switch logic
         if: steps.sync.outputs.changed == 'true'
         run: node --test tools/test_web_video.cjs
+      - name: Verify signed catalog and portable engine adapters (no weights)
+        if: steps.sync.outputs.changed == 'true'
+        run: |
+          python -X utf8 tools/build_portable_shape_catalog.py --check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -X utf8 -m unittest tools.test_portable_feed_0226 tools.test_component_integration_t8
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -X utf8 -m unittest tools.test_vendor_candidate_t8
       - name: Validate merged source
         if: steps.sync.outputs.changed == 'true'
         run: |

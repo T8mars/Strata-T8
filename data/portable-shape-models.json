@@ -1,0 +1,615 @@
+[
+  {
+    "family": "qwen4-35b-a3b",
+    "shape": "q4_lite",
+    "arch": "qwen4exp_q4_lite",
+    "model": "UD-Q4_K_XL",
+    "model_name": "qwen4-35b-a3b-ud-q4_k_xl",
+    "title": "Qwen Qwen4-35B-A3B",
+    "format": "gguf",
+    "entry": "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+    "files": [
+      {
+        "file": "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+        "size": 24719106144,
+        "sha256": "c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8"
+      },
+      {
+        "file": "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+        "size": 11520258240,
+        "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+      }
+    ],
+    "vision": {
+      "file": "mmproj-BF16.gguf",
+      "size": 902822144,
+      "sha256": "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e"
+    }
+  },
+  {
+    "family": "qwen4-35b-a3b",
+    "shape": "q4_lite",
+    "arch": "qwen4exp_q4_lite",
+    "model": "UD-IQ4_XS",
+    "model_name": "qwen4-35b-a3b-ud-iq4_xs",
+    "title": "Qwen Qwen4-35B-A3B",
+    "format": "gguf",
+    "entry": "Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
+    "files": [
+      {
+        "file": "Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
+        "size": 20516282464,
+        "sha256": "513d029c8c267ee07c9d6742dd9958629bb73d4046604524ce3a6734b813120c"
+      },
+      {
+        "file": "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+        "size": 11520258240,
+        "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+      }
+    ],
+    "vision": {
+      "file": "mmproj-BF16.gguf",
+      "size": 902822144,
+      "sha256": "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e"
+    }
+  },
+  {
+    "family": "qwen4-35b-a3b",
+    "shape": "q4_lite",
+    "arch": "qwen4exp_q4_lite",
+    "model": "UD-IQ3_XXS",
+    "model_name": "qwen4-35b-a3b-ud-iq3_xxs",
+    "title": "Qwen Qwen4-35B-A3B",
+    "format": "gguf",
+    "entry": "Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf",
+    "files": [
+      {
+        "file": "Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf",
+        "size": 17214963808,
+        "sha256": "5dd9d1b30830d9573649aa1d2d2e5a6533e2f6c8eba27bd6e042c6a2adb50ecb"
+      },
+      {
+        "file": "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+        "size": 11520258240,
+        "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+      }
+    ],
+    "vision": {
+      "file": "mmproj-BF16.gguf",
+      "size": 902822144,
+      "sha256": "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e"
+    }
+  },
+  {
+    "family": "qwen4-35b-a3b",
+    "shape": "q4_lite",
+    "arch": "qwen4exp_q4_lite",
+    "model": "Compact",
+    "model_name": "qwen4-35b-a3b-compact",
+    "title": "Qwen Qwen4-35B-A3B",
+    "format": "strata",
+    "entry": "Qwen4-35B-A3B-Compact.strata",
+    "files": [
+      {
+        "file": "Qwen4-35B-A3B-Compact.strata",
+        "size": 11489329152,
+        "sha256": "57bd0ebba1813cbbc0677803fe63ea35a09bb6131273da765a8a2dde979a4829"
+      },
+      {
+        "file": "Qwen4-35B-A3B-PLE-Q4.gguf",
+        "size": 11520226288,
+        "sha256": "2d98fe1c307fa80497dfc5e10ac47afddee0154a210f420431fe51831cda2c60"
+      }
+    ],
+    "vision": {
+      "file": "Qwen4-35B-A3B-Vision.strata",
+      "size": 893190144,
+      "sha256": "950cf1924f70cc7022d77a8608e2530441c877c4668095571392ded39f2005b0"
+    },
+    "windows_images": false,
+    "ple_alternative": {
+      "file": "Qwen4-35B-A3B-PLE-Q8_0.gguf",
+      "size": 21760423792,
+      "sha256": "d40e5a44c5859d1a9c215c219feb1108d212898f8f3b74565703e3147d7bbf56"
+    }
+  },
+  {
+    "family": "qwen4-35b-a3b",
+    "shape": "q4_lite",
+    "arch": "qwen4exp_q4_lite",
+    "model": "Balanced",
+    "model_name": "qwen4-35b-a3b-balanced",
+    "title": "Qwen Qwen4-35B-A3B",
+    "format": "strata",
+    "entry": "Qwen4-35B-A3B-Balanced.strata",
+    "files": [
+      {
+        "file": "Qwen4-35B-A3B-Balanced.strata",
+        "size": 22636199936,
+        "sha256": "8f2ee55fe78b42653909e2d21caa8a120e7e9cf055b4af30506b2beca1340be7"
+      },
+      {
+        "file": "Qwen4-35B-A3B-PLE-Q4.gguf",
+        "size": 11520226288,
+        "sha256": "2d98fe1c307fa80497dfc5e10ac47afddee0154a210f420431fe51831cda2c60"
+      }
+    ],
+    "vision": {
+      "file": "Qwen4-35B-A3B-Vision.strata",
+      "size": 893190144,
+      "sha256": "950cf1924f70cc7022d77a8608e2530441c877c4668095571392ded39f2005b0"
+    },
+    "windows_images": false,
+    "ple_alternative": {
+      "file": "Qwen4-35B-A3B-PLE-Q8_0.gguf",
+      "size": 21760423792,
+      "sha256": "d40e5a44c5859d1a9c215c219feb1108d212898f8f3b74565703e3147d7bbf56"
+    }
+  },
+  {
+    "family": "qwen4-35b-a3b",
+    "shape": "q4_lite",
+    "arch": "qwen4exp_q4_lite",
+    "model": "Ultra",
+    "model_name": "qwen4-35b-a3b-ultra",
+    "title": "Qwen Qwen4-35B-A3B",
+    "format": "strata",
+    "entry": "Qwen4-35B-A3B-Ultra.strata",
+    "files": [
+      {
+        "file": "Qwen4-35B-A3B-Ultra.strata",
+        "size": 28078309376,
+        "sha256": "63c6473c4e561457590e9b209ad6b0366011a60fdec12f6d74781e2bb2205438"
+      },
+      {
+        "file": "Qwen4-35B-A3B-PLE-Q4.gguf",
+        "size": 11520226288,
+        "sha256": "2d98fe1c307fa80497dfc5e10ac47afddee0154a210f420431fe51831cda2c60"
+      }
+    ],
+    "vision": {
+      "file": "Qwen4-35B-A3B-Vision.strata",
+      "size": 893190144,
+      "sha256": "950cf1924f70cc7022d77a8608e2530441c877c4668095571392ded39f2005b0"
+    },
+    "windows_images": false,
+    "ple_alternative": {
+      "file": "Qwen4-35B-A3B-PLE-Q8_0.gguf",
+      "size": 21760423792,
+      "sha256": "d40e5a44c5859d1a9c215c219feb1108d212898f8f3b74565703e3147d7bbf56"
+    }
+  },
+  {
+    "family": "hy4-flash",
+    "shape": "hy4",
+    "arch": "hy4flash",
+    "model": "SQ-64",
+    "model_name": "hy4-flash-sq-64",
+    "title": "Tencent Hy4-Flash",
+    "format": "strata",
+    "entry": "Hy4-Flash-SQ-64.strata",
+    "files": [
+      {
+        "file": "Hy4-Flash-SQ-64.strata",
+        "size": 62030467072,
+        "sha256": "b2cc38fe4bded35df82a701f9e868ea09c6fcd9be52c8446289e394f804417b2"
+      },
+      {
+        "file": "Hy4-Flash-Engram-Q8.strata",
+        "size": 67584905216,
+        "sha256": "ab0cf9b3f9c64bd25f6212d4508e7443ab8b9bc133fbccc7bdfb83510a20c2c1"
+      }
+    ],
+    "vision": {
+      "file": "Hy4-Flash-Vision.strata",
+      "size": 934092800,
+      "sha256": "ef09bceff8f01b8d226d2dc56aef09cec719b21b45783ee9b5d64e7241b72a09"
+    }
+  },
+  {
+    "family": "hy4-flash",
+    "shape": "hy4",
+    "arch": "hy4flash",
+    "model": "SQ-96",
+    "model_name": "hy4-flash-sq-96",
+    "title": "Tencent Hy4-Flash",
+    "format": "strata",
+    "entry": "Hy4-Flash-SQ-96.strata",
+    "files": [
+      {
+        "file": "Hy4-Flash-SQ-96.strata",
+        "size": 89577742336,
+        "sha256": "3b1c5755a220c69892b3d2dbad506b8593a30be24b17a390ecbd1642c0c1e14c"
+      },
+      {
+        "file": "Hy4-Flash-Engram-Q8.strata",
+        "size": 67584905216,
+        "sha256": "ab0cf9b3f9c64bd25f6212d4508e7443ab8b9bc133fbccc7bdfb83510a20c2c1"
+      }
+    ],
+    "vision": {
+      "file": "Hy4-Flash-Vision.strata",
+      "size": 934092800,
+      "sha256": "ef09bceff8f01b8d226d2dc56aef09cec719b21b45783ee9b5d64e7241b72a09"
+    }
+  },
+  {
+    "family": "hy4-flash",
+    "shape": "hy4",
+    "arch": "hy4flash",
+    "model": "SQ-128",
+    "model_name": "hy4-flash-sq-128",
+    "title": "Tencent Hy4-Flash",
+    "format": "strata",
+    "entry": "Hy4-Flash-SQ-128.strata",
+    "files": [
+      {
+        "file": "Hy4-Flash-SQ-128.strata",
+        "size": 113654603776,
+        "sha256": "6e8ba2729465f38ed42b5bfa7db02c92beddc25ca0413b7f0c24ab9f1e8b51f4"
+      },
+      {
+        "file": "Hy4-Flash-Engram-Q8.strata",
+        "size": 67584905216,
+        "sha256": "ab0cf9b3f9c64bd25f6212d4508e7443ab8b9bc133fbccc7bdfb83510a20c2c1"
+      }
+    ],
+    "vision": {
+      "file": "Hy4-Flash-Vision.strata",
+      "size": 934092800,
+      "sha256": "ef09bceff8f01b8d226d2dc56aef09cec719b21b45783ee9b5d64e7241b72a09"
+    }
+  },
+  {
+    "family": "inkling-2-mini",
+    "shape": "inkling2",
+    "arch": "inkling2_loop",
+    "model": "SQ-20",
+    "model_name": "inkling-2-mini-sq-20",
+    "title": "Inkling-2-Mini",
+    "format": "strata",
+    "entry": "Inkling-2-Mini-SQv2-20.strata",
+    "files": [
+      {
+        "file": "Inkling-2-Mini-SQv2-20.strata",
+        "size": 19374768128,
+        "sha256": "429671f8eb5b50e593856e6eb82ebb7da9d1f07e99b553438b196f72cc86a6d6"
+      }
+    ],
+    "vision": {
+      "file": "Inkling-2-Mini-Vision-v2.strata",
+      "size": 636551168,
+      "sha256": "34a176505276729b58744fc9ee40a5005bbff9a590d8e1f7dbe82baf33ef07d5"
+    }
+  },
+  {
+    "family": "inkling-2-mini",
+    "shape": "inkling2",
+    "arch": "inkling2_loop",
+    "model": "SQ-15",
+    "model_name": "inkling-2-mini-sq-15",
+    "title": "Inkling-2-Mini",
+    "format": "strata",
+    "entry": "Inkling-2-Mini-SQ-15.strata",
+    "files": [
+      {
+        "file": "Inkling-2-Mini-SQ-15.strata",
+        "size": 14348316672,
+        "sha256": "2ea32eed533afba257e2cbee7b073dc2c3da80fe55d1d2d794779b5498e30737"
+      }
+    ],
+    "vision": {
+      "file": "Inkling-2-Mini-Vision-v2.strata",
+      "size": 636551168,
+      "sha256": "34a176505276729b58744fc9ee40a5005bbff9a590d8e1f7dbe82baf33ef07d5"
+    }
+  },
+  {
+    "family": "inkling-2-mini",
+    "shape": "inkling2",
+    "arch": "inkling2_loop",
+    "model": "SQ-10",
+    "model_name": "inkling-2-mini-sq-10",
+    "title": "Inkling-2-Mini",
+    "format": "strata",
+    "entry": "Inkling-2-Mini-SQ-10.strata",
+    "files": [
+      {
+        "file": "Inkling-2-Mini-SQ-10.strata",
+        "size": 10471526400,
+        "sha256": "ac4d452ad03e4930abd9d46f9c5eec22b2f75a1da45a1e49bd24ccd58b065934"
+      }
+    ],
+    "vision": {
+      "file": "Inkling-2-Mini-Vision-v2.strata",
+      "size": 636551168,
+      "sha256": "34a176505276729b58744fc9ee40a5005bbff9a590d8e1f7dbe82baf33ef07d5"
+    }
+  },
+  {
+    "family": "inkling-2-mini",
+    "shape": "inkling2",
+    "arch": "inkling2_loop",
+    "model": "GSQ-RCO-IQ3_S",
+    "model_name": "inkling-2-mini-gsq-rco-iq3_s",
+    "title": "Inkling-2-Mini",
+    "format": "gguf",
+    "entry": "Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf",
+    "files": [
+      {
+        "file": "Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf",
+        "size": 11425259648,
+        "sha256": "8a3515374c3cd9b65a1677b17e805bb1e32df8e98756e5f0d2fe1837d62aa4cb"
+      }
+    ],
+    "vision": {
+      "file": "Inkling-2-Mini-Vision-v2.strata",
+      "size": 636551168,
+      "sha256": "34a176505276729b58744fc9ee40a5005bbff9a590d8e1f7dbe82baf33ef07d5"
+    }
+  },
+  {
+    "family": "inkling-2-mini",
+    "shape": "inkling2",
+    "arch": "inkling2_loop",
+    "model": "UD-Q4_K_XL",
+    "model_name": "inkling-2-mini-ud-q4_k_xl",
+    "title": "Inkling-2-Mini",
+    "format": "gguf",
+    "entry": "Inkling-2-Mini-UD-Q4_K_XL.gguf",
+    "files": [
+      {
+        "file": "Inkling-2-Mini-UD-Q4_K_XL.gguf",
+        "size": 17629760736,
+        "sha256": "e64276656f072e9b2197a61723667cbdb71da66a716ffd966e572c21088f3cd3"
+      }
+    ],
+    "vision": {
+      "file": "Inkling-2-Mini-Vision-v2.strata",
+      "size": 636551168,
+      "sha256": "34a176505276729b58744fc9ee40a5005bbff9a590d8e1f7dbe82baf33ef07d5"
+    }
+  },
+  {
+    "family": "ling-3.2-air",
+    "shape": "ling32",
+    "arch": "ling32",
+    "model": "SQ-96",
+    "model_name": "ling-3.2-air-sq-96",
+    "title": "inclusionAI Ling-3.2-Air",
+    "format": "strata",
+    "entry": "Ling-3.2-Air-SQ-96.strata",
+    "files": [
+      {
+        "file": "Ling-3.2-Air-SQ-96.strata",
+        "size": 86845456384,
+        "sha256": "856c29768eda280d7a2b29e593e8c74188d6e4b34aab73bc698a47e14fb06be1"
+      }
+    ],
+    "vision": {
+      "file": "Ling-3.2-Air-Vision.strata",
+      "size": 869351424,
+      "sha256": "e09f3f9e259f23ef19c2f3a9a0043b19eade26eb491baebd623d02588fe02709"
+    }
+  },
+  {
+    "family": "hy4-flash",
+    "shape": "engine",
+    "arch": "hy4-flash",
+    "model": "Q4_K_M_MTP_Q8_0",
+    "model_name": "hy4-flash-q4_k_m_mtp_q8_0",
+    "title": "Tencent Hy4-Flash",
+    "format": "gguf",
+    "entry": "Hy4-flash-Q4_K_M_MTP_Q8_0-00001-of-00002.gguf",
+    "files": [
+      {
+        "file": "Hy4-flash-Q4_K_M_MTP_Q8_0-00001-of-00002.gguf",
+        "size": 101480367104,
+        "sha256": "7885e381b4b226e2bd7e709e3fd49685d24202f0836df83f5d0c43fd879cf4b0"
+      },
+      {
+        "file": "Hy4-flash-Q4_K_M_MTP_Q8_0-00002-of-00002.gguf",
+        "size": 63360616128,
+        "sha256": "ecd6a0ecd7f258b1ee9211bf566261ae33efc1743ad40f58cb5004cf7b051839"
+      }
+    ],
+    "vision": {
+      "file": "mmproj-Hy4-flash-bf16.gguf",
+      "size": 1044397440,
+      "sha256": "8c33a48ef57480abf4854126964058a2015b5da3b773b14c847c995cf8899bda"
+    },
+    "allowed_components": [
+      [
+        "cuda",
+        "cuda13"
+      ]
+    ]
+  },
+  {
+    "family": "hy4-flash",
+    "shape": "engine",
+    "arch": "hy4-flash",
+    "model": "Q4_K_M_MTP_Q8_0_Prune25",
+    "model_name": "hy4-flash-q4_k_m_mtp_q8_0_prune25",
+    "title": "Tencent Hy4-Flash",
+    "format": "gguf",
+    "entry": "Hy4-flash-Q4_K_M_MTP_Q8_0_Prune25-00001-of-00002.gguf",
+    "files": [
+      {
+        "file": "Hy4-flash-Q4_K_M_MTP_Q8_0_Prune25-00001-of-00002.gguf",
+        "size": 78078488544,
+        "sha256": "3cc4190d4c20b1cde25967c296a7fe9fdd1c4b6e3eccf9da93a9561cfb5d7f05"
+      },
+      {
+        "file": "Hy4-flash-Q4_K_M_MTP_Q8_0_Prune25-00002-of-00002.gguf",
+        "size": 63360616128,
+        "sha256": "e0d56c25696e2fa0b84bcc95430b390247af3a800d1676ebefa6c2e15431e870"
+      }
+    ],
+    "vision": {
+      "file": "mmproj-Hy4-flash-bf16.gguf",
+      "size": 1044397440,
+      "sha256": "8c33a48ef57480abf4854126964058a2015b5da3b773b14c847c995cf8899bda"
+    },
+    "allowed_components": [
+      [
+        "cuda",
+        "cuda13"
+      ]
+    ]
+  },
+  {
+    "family": "qwen36",
+    "shape": "engine",
+    "arch": "qwen35moe",
+    "model": "UD-Q4_K_XL",
+    "model_name": "qwen3.6-35b-a3b-ud-q4_k_xl",
+    "title": "Qwen3.6-35B-A3B",
+    "format": "gguf",
+    "entry": "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf",
+    "files": [
+      {
+        "file": "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf",
+        "size": 22853663008,
+        "sha256": "55983c5a75a1ab969824077b3bb3de4146e82a9234072b48ad4e8f92ad3fe9f1"
+      }
+    ],
+    "vision": {
+      "file": "mmproj-F16.gguf",
+      "size": 899283584,
+      "sha256": "71f3cbc1f7cc0f30d09d41cfa924c0060827ebc33bf15ace7e86661e856f0160"
+    }
+  },
+  {
+    "family": "qwen36",
+    "shape": "engine",
+    "arch": "qwen35moe",
+    "model": "UD-Q6_K_XL",
+    "model_name": "qwen3.6-35b-a3b-ud-q6_k_xl",
+    "title": "Qwen3.6-35B-A3B",
+    "format": "gguf",
+    "entry": "Qwen3.6-35B-A3B-UD-Q6_K_XL.gguf",
+    "files": [
+      {
+        "file": "Qwen3.6-35B-A3B-UD-Q6_K_XL.gguf",
+        "size": 32611711264,
+        "sha256": "35fce994cd36104a7dc1bd8a4bdf13778145664c00fdef6773aebc9246e5019c"
+      }
+    ],
+    "vision": {
+      "file": "mmproj-F16.gguf",
+      "size": 899283584,
+      "sha256": "71f3cbc1f7cc0f30d09d41cfa924c0060827ebc33bf15ace7e86661e856f0160"
+    }
+  },
+  {
+    "family": "qwen36",
+    "shape": "engine",
+    "arch": "qwen35moe",
+    "model": "Q8_0",
+    "model_name": "qwen3.6-35b-a3b-q8_0",
+    "title": "Qwen3.6-35B-A3B",
+    "format": "gguf",
+    "entry": "Qwen3.6-35B-A3B-Q8_0.gguf",
+    "files": [
+      {
+        "file": "Qwen3.6-35B-A3B-Q8_0.gguf",
+        "size": 37801097504,
+        "sha256": "c1283d8b80c3e38b2735ddbc9766d3b3126f44d6c484be419d4e101d09a76131"
+      }
+    ],
+    "vision": {
+      "file": "mmproj-F16.gguf",
+      "size": 899283584,
+      "sha256": "71f3cbc1f7cc0f30d09d41cfa924c0060827ebc33bf15ace7e86661e856f0160"
+    }
+  },
+  {
+    "family": "ornith",
+    "shape": "engine",
+    "arch": "qwen35moe",
+    "model": "Q4_K_M",
+    "model_name": "ornith-1.5-35b-a3b-q4_k_m",
+    "title": "Ornith-1.5-35B-A3B",
+    "format": "gguf",
+    "entry": "Ornith-1.5-35B-Q4_K_M.gguf",
+    "files": [
+      {
+        "file": "Ornith-1.5-35B-Q4_K_M.gguf",
+        "size": 21713463040,
+        "sha256": "42739874cc2ccfdb8523b23fbe52e29b2a7555c8176737ca9ca0b5d59859d41f"
+      }
+    ],
+    "vision": {
+      "file": "mmproj-Ornith-1.5-35B-BF16.gguf",
+      "size": 902822240,
+      "sha256": "1921a36a85aee56cd2abd27f46701802c9d85a33474792e600df6c3b282a135d"
+    }
+  },
+  {
+    "family": "ornith",
+    "shape": "engine",
+    "arch": "qwen35moe",
+    "model": "Q5_K_M",
+    "model_name": "ornith-1.5-35b-a3b-q5_k_m",
+    "title": "Ornith-1.5-35B-A3B",
+    "format": "gguf",
+    "entry": "Ornith-1.5-35B-Q5_K_M.gguf",
+    "files": [
+      {
+        "file": "Ornith-1.5-35B-Q5_K_M.gguf",
+        "size": 25347532544,
+        "sha256": "91df97de5845100e850b4b5ec5ff35695382020b880fad6f7f51787b3a953bd0"
+      }
+    ],
+    "vision": {
+      "file": "mmproj-Ornith-1.5-35B-BF16.gguf",
+      "size": 902822240,
+      "sha256": "1921a36a85aee56cd2abd27f46701802c9d85a33474792e600df6c3b282a135d"
+    }
+  },
+  {
+    "family": "ornith",
+    "shape": "engine",
+    "arch": "qwen35moe",
+    "model": "Q6_K",
+    "model_name": "ornith-1.5-35b-a3b-q6_k",
+    "title": "Ornith-1.5-35B-A3B",
+    "format": "gguf",
+    "entry": "Ornith-1.5-35B-Q6_K.gguf",
+    "files": [
+      {
+        "file": "Ornith-1.5-35B-Q6_K.gguf",
+        "size": 29208731392,
+        "sha256": "15d4658bbfc9c6034621729c15bbb50662c82b32a7ddd9624a1e545a74bdbb4b"
+      }
+    ],
+    "vision": {
+      "file": "mmproj-Ornith-1.5-35B-BF16.gguf",
+      "size": 902822240,
+      "sha256": "1921a36a85aee56cd2abd27f46701802c9d85a33474792e600df6c3b282a135d"
+    }
+  },
+  {
+    "family": "ornith",
+    "shape": "engine",
+    "arch": "qwen35moe",
+    "model": "Q8_0",
+    "model_name": "ornith-1.5-35b-a3b-q8_0",
+    "title": "Ornith-1.5-35B-A3B",
+    "format": "gguf",
+    "entry": "Ornith-1.5-35B-Q8_0.gguf",
+    "files": [
+      {
+        "file": "Ornith-1.5-35B-Q8_0.gguf",
+        "size": 37802149280,
+        "sha256": "de46c4baf4b4dd85ea438bb0f757f21c38841a353506579979bba114311658c3"
+      }
+    ],
+    "vision": {
+      "file": "mmproj-Ornith-1.5-35B-BF16.gguf",
+      "size": 902822240,
+      "sha256": "1921a36a85aee56cd2abd27f46701802c9d85a33474792e600df6c3b282a135d"
+    }
+  }
+]

@@ -2,11 +2,11 @@
   "name": "Strata-T8",
   "repository": "T8mars/Strata-T8",
   "upstream_repository": "Niko1221/Strata",
-  "upstream_version": "0.2.13",
-  "upstream_release_tag": "v0.2.13",
-  "upstream_stable_release_tag": "v0.2.13",
-  "upstream_ref": "refs/tags/v0.2.13",
-  "upstream_commit": "d2f096475817d4666c364c820b0ca830f751cfc5",
+  "upstream_version": "0.2.26",
+  "upstream_release_tag": "v0.2.26",
+  "upstream_stable_release_tag": "v0.2.26",
+  "upstream_ref": "refs/tags/v0.2.26",
+  "upstream_commit": "119f81f2eff98c9a4516fe563c90cb51ff9fd9f3",
   "engine_version": "0.1.59",
   "engine_assets_sha256": {
     "strata-dsv41-0.1.59-windows-x86_64-cuda-cuda13.tar.gz": "1ae0f2d7c820e5b5b3c02cdafc86dbdddb6d7a66aa4bde70309a3e78aa714d2c",
@@ -17,7 +17,7 @@
     "strata-engine-0.1.59-windows-x86_64-hip-rx9070.tar.gz": "a5ef46b93a2ccf3782f39fd1ac7cd03e3a65c906ced864083c21835aba6f806b"
   },
   "revision": 1,
-  "version": "0.2.13-t8.1",
+  "version": "0.2.26-t8.1",
   "python_version": "3.12.10",
   "python_zip_sha256": "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3",
   "model_family": "qwen",
@@ -32,7 +32,7 @@
   "models_included": true,
   "comfyui_repository": "T8mars/Comfyui-Strata-T8",
   "source_version": "0.1.59",
-  "control_version": "0.1.59",
+  "control_version": "0.1.74",
   "component_schema": 2,
   "engine_components": {
     "engine-dsv41": {
@@ -77,5 +77,11 @@
       "variant": "rx9070",
       "sha256": "a5ef46b93a2ccf3782f39fd1ac7cd03e3a65c906ced864083c21835aba6f806b"
     }
-  }
+  },
+  "legacy_engine_source": {
+    "release_tag": "v0.2.13",
+    "commit": "d2f096475817d4666c364c820b0ca830f751cfc5",
+    "version": "0.1.59"
+  },
+  "modern_runtime_lock": "data/portable-upstream.lock.json"
 }

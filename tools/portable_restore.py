@@ -17,7 +17,14 @@ def backup_destination(root,identity):
     if not re.fullmatch('[0-9a-f]{32}',identity):raise ValueError('Invalid backup identity')
     base=Path(os.environ.get('LOCALAPPDATA',tempfile.gettempdir()))/'Strata/portable-backups'
     app=hashlib.sha256(str(Path(root).resolve()).casefold().encode()).hexdigest()[:24]
-    path=base/app/identity
+    installed=Path(root).resolve()
+    legacy=base/app/identity
+    # A previous release wrote receipts to LocalAppData: always find that backup.
+    # For new backups on another volume, rename on the installation volume rather
+    # than copying gigabytes to the user's system drive.
+    path=legacy
+    if os.name=='nt' and installed.drive.casefold()!=legacy.resolve().drive.casefold() and not legacy.exists():
+        path=installed.parent/'.strata-t8-backups'/app/identity
     for parent in [path,*path.parents]:
         if parent.is_symlink() or getattr(parent,'is_junction',lambda:False)():raise ValueError('Linked rollback backup path')
     if path.resolve().is_relative_to(Path(root).resolve()):raise ValueError('Backup must be outside the application')

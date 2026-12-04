@@ -106,7 +106,7 @@ def runtime_dependency_version(name):
 def environment_check():
     if os.name == 'nt' and sys.getwindowsversion().build < 18362:
         raise RuntimeError('Windows 10 1903 (build 18362) or later is required for UTF-8 model paths')
-    modules = ['numpy', 'jinja2', 'regex', 'yaml', 'tqdm', 'requests', 'PIL', 'psutil', 'av']
+    modules = ['numpy', 'jinja2', 'regex', 'yaml', 'tqdm', 'requests', 'PIL', 'psutil', 'av', 'zstandard']
     for name in modules:
         try:
             __import__(name)
@@ -131,9 +131,14 @@ def isolate_setup():
     # Keep this portable installation independent of the user's other Strata installs.
     upstream.settings_path = lambda: STATE
     upstream.other_installs = lambda settings: []
-    upstream.data_folder = lambda requested: (Path(requested).resolve(), [])
+    def portable_data_folder(requested, move=False, yes=True, set_default=False):
+        # Never migrate data or register a global install from the portable launcher.
+        if move or set_default:
+            raise ValueError('Portable setup does not move data or set global defaults.')
+        return data_path(requested), []
+    upstream.data_folder = portable_data_folder
     upstream.get_llama_cpp = lambda: ROOT/'third_party/llama.cpp'
-    upstream.pip_install = lambda packages, what: print(f'  [ok] bundled {what}')
+    upstream.pip_install = lambda packages, what, extra=(): print(f'  [ok] bundled {what}')
     def deny_download(*args, **kwargs):
         raise RuntimeError('Offline package: missing model component. Copy the complete Strata-data folder from the model delivery.')
     upstream.download = deny_download
@@ -208,6 +213,10 @@ def model_delivery(data):
         return inspect_pack(data)
     path = data/'portable-model.json'
     if not path.is_file():
+        from tools.portable_shape_models import inspect as inspect_shape
+        shape = inspect_shape(data)
+        if shape is not None:
+            return shape
         raise RuntimeError('Model delivery missing. Place the separately supplied Strata-data folder beside START-HERE.bat, or use IMPORT-MODEL.bat with its path. See README-PORTABLE.zh-CN.md.')
     model = read_json(path)
     if not isinstance(model, dict):
@@ -295,6 +304,10 @@ def refresh_updated_config(cfg_path, state, current, *, enable_vision=False, vis
 
 def _refresh_updated_config(cfg_path, state, current, *, enable_vision=False, vision_tokens=None):
     config = read_config(cfg_path)
+    if config.get('t8_runtime') == 'strata-0.2.26':
+        from tools.portable_shape_launch import refresh_shape
+        refresh_shape(sys.modules[__name__],cfg_path,state,current)
+        return
     if config.get('arch') == 'deepseek41':
         engine = ROOT/'engine-dsv41'
         config.update(exe=str(engine/'strata-dsv41.exe'),cwd=str(ROOT),lib_dirs=[str(engine)])
@@ -385,8 +398,15 @@ def set_native_video(config, enabled):
     return config
 
 
-def configure(data, context=None, backend=None, vision=None, vision_tokens=None, port=None, native_video=None, speed=None):
+def configure(data, context=None, backend=None, vision=None, vision_tokens=None, port=None, native_video=None, speed=None, runtime_lane=None, q4_sidecars=None):
     model = model_delivery(data)
+    if q4_sidecars and model.get('shape')!='q4_lite':
+        raise ValueError('Loop and Qwen4 MTP apply only to Qwen4.')
+    if runtime_lane not in (None,"standard","compat") or runtime_lane=="standard" and (model.get("t8_shape_engine") or model["family"] not in ("qwen","qwen36") or native_video):
+        raise ValueError("The standard Qwen lane cannot serve this model or native temporal mode")
+    if model.get('t8_shape_engine'):
+        from tools.portable_shape_launch import configure_shape
+        return configure_shape(sys.modules[__name__], data, model, context, backend, vision, port, native_video, speed, vision_tokens, q4_sidecars=q4_sidecars)
     if model['family'] == 'deepseek41':
         from portable_deepseek import configure as configure_deepseek
         return configure_deepseek(sys.modules[__name__],data,context,backend,vision,port,native_video,speed)
@@ -446,6 +466,10 @@ def configure(data, context=None, backend=None, vision=None, vision_tokens=None,
                 raise RuntimeError('Setup did not apply the requested configuration settings')
         if cfg_path.is_file():
             generated = validate_config(read_config(cfg_path), require_args=True)
+            # Upstream retains unknown JSON keys across reconfiguration. This object now
+            # contains the legacy executable; only standard_qwen may reattach the modern identity.
+            for key in ('t8_runtime','t8_shape','t8_legacy_delivery','t8_component_sha256'):
+                generated.pop(key,None)
             generated.setdefault('fit_max_tokens', False)
             if 'model_name' in model:
                 generated['model_name'] = model_api_id(model)
@@ -476,6 +500,10 @@ def configure(data, context=None, backend=None, vision=None, vision_tokens=None,
         if native_video is not None:
             generated = set_native_video(read_config(cfg_path), native_video)
             save_json(cfg_path, generated)
+        if runtime_lane=='standard' or (runtime_lane is None and old_config.get('t8_legacy_delivery') and not native_video):
+            from tools.portable_shape_launch import standard_qwen
+            generated=standard_qwen(ROOT,read_config(cfg_path),current_fingerprint,backend or 'auto')
+            save_json(cfg_path,generated)
         completed = True
     finally:
         if not completed:
@@ -489,10 +517,13 @@ def main():
     ap.add_argument('action', nargs='?', default='start', choices=['start', 'configure', 'import', 'check', 'settings'])
     ap.add_argument('--data-dir')
     ap.add_argument('--context', type=int)
+    ap.add_argument('--qwen4-mtp',choices=['on','off'],help='Use a separately prepared local Qwen4 drafter; no download')
+    ap.add_argument('--qwen4-loop',choices=['on','off'],help='Use a separately supplied matching local Qwen4 Loop file; no download')
+    ap.add_argument('--runtime-lane',choices=['standard','compat'],help='Existing Qwen packs only: current signed engine or paired T8 compatibility engine')
     ap.add_argument('--speed', choices=['full', 'faster'], help='DeepSeek only: six experts (full) or five (faster)')
     ap.add_argument('--backend', choices=['cuda', 'hip'])
     ap.add_argument('--port', type=int)
-    ap.add_argument('--vision', choices=['no', 'gpu', 'cpu'], help='use the bundled vision encoder (offline)')
+    ap.add_argument('--vision', choices=['no', 'auto', 'gpu', 'cpu'], help='use the bundled vision encoder (offline)')
     ap.add_argument('--vision-tokens', type=int)
     ap.add_argument('--native-video', action=argparse.BooleanOptionalAction, default=None,
                     help='opt in to NVIDIA native temporal video encoding (--no-native-video disables it)')
@@ -534,11 +565,16 @@ def main():
     cfg = config_path(state)
     current = fingerprint(data)
     previous = state.get('portable_fingerprint')
-    if args.action in ('configure', 'import') or not cfg.is_file() or not same_machine(previous, current) or args.context or args.backend or args.speed:
+    if args.action in ('configure', 'import') or not cfg.is_file() or not same_machine(previous, current) or args.context or args.backend or args.speed or args.runtime_lane or args.qwen4_mtp or args.qwen4_loop or (read_json(cfg).get('t8_runtime')=='strata-0.2.26' and (args.vision is not None or args.vision_tokens is not None)):
         vision = args.vision
         if vision is None and (ROOT/'vision/catalog.json').is_file() and (ROOT/'vision/weights'/read_json(ROOT/'vision/catalog.json')['file']).is_file():
             vision = 'auto'
-        if args.speed is not None:
+        if args.qwen4_mtp or args.qwen4_loop:
+            sidecars={k:v for k,v in [('mtp',args.qwen4_mtp),('loop',args.qwen4_loop)] if v}
+            result,cfg=configure(data,args.context,args.backend,vision,args.vision_tokens,args.port,native_video=args.native_video,speed=args.speed,runtime_lane=args.runtime_lane,q4_sidecars=sidecars)
+        elif args.runtime_lane:
+            result,cfg=configure(data,args.context,args.backend,vision,args.vision_tokens,args.port,native_video=args.native_video,speed=args.speed,runtime_lane=args.runtime_lane)
+        elif args.speed is not None:
             result, cfg = configure(data, args.context, args.backend, vision, args.vision_tokens, args.port,
                                     native_video=args.native_video, speed=args.speed)
         elif args.native_video is None:
@@ -556,7 +592,7 @@ def main():
         else:
             refresh_updated_config(cfg, state, current)
     config = read_config(cfg)
-    if args.vision is not None or args.vision_tokens is not None:
+    if (args.vision is not None or args.vision_tokens is not None) and config.get('t8_runtime') != 'strata-0.2.26':
         if args.vision == 'no':
             config.pop('vision', None)
             if config.get('arch') == 'deepseek41':
@@ -578,7 +614,8 @@ def main():
     if config.get('host', '127.0.0.1') not in ('127.0.0.1', 'localhost', '::1') and not config.get('api_key'):
         raise RuntimeError('LAN API requires an API Key. Set it in the model settings page first.')
     port = args.port or config.get('port', 8080)
-    command = [sys.executable, '-X', 'utf8', '-u', str(ROOT/'serve/server.py'), '--engine', 'strata', '--config', str(cfg), '--port', str(port)]
+    from tools.portable_shape_launch import server_entry
+    command = [sys.executable, '-X', 'utf8', '-u', str(server_entry(ROOT,config)), '--engine', 'strata', '--config', str(cfg), '--port', str(port)]
     if not args.no_browser:
         command.append('--open')
     print(f'Starting Strata: http://127.0.0.1:{port}', flush=True)

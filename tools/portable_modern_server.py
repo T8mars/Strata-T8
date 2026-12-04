@@ -1,0 +1,164 @@
+"""Run a signed shape engine behind the upstream API and the existing T8 media UI."""
+import os
+from pathlib import Path
+import re
+import sys
+from urllib.parse import urlsplit
+
+ROOT = Path(__file__).resolve().parents[1]
+TERMINAL = ROOT/'vendor'/'strata'/'terminal'
+sys.path[:0] = [str(TERMINAL), str(TERMINAL/'tools')]
+import serve
+serve.__path__.append(str(ROOT/'serve'))  # only T8-only modules absent from the component service
+sys.path.append(str(ROOT))
+from serve import server
+from serve.portable_http_body import PortableBody
+from serve.portable_media import MEDIA_GET, MEDIA_POST, media_get, media_post
+from serve.video_tasks import VideoStore
+from serve.webfiles import subtree_file
+
+WEB = ROOT/'serve'/'web'
+TYPES = {'.css':'text/css; charset=utf-8', '.js':'text/javascript; charset=utf-8', '.svg':'image/svg+xml'}
+
+
+def asset(path):
+    if path == '':
+        return WEB/'index.html', 'text/html; charset=utf-8'
+    if re.fullmatch(r'/fonts/[a-zA-Z0-9_.-]+\.woff2', path):
+        return WEB/path.lstrip('/'), 'font/woff2'
+    if re.fullmatch(r'/web/[a-zA-Z0-9_-]+\.(?:js|css|svg)', path):
+        return WEB/path[5:], TYPES[Path(path).suffix]
+    return subtree_file(path, WEB)
+
+
+def launcher_fields():
+    fields = {'portable_launcher_instance':os.environ.get('STRATA_PORTABLE_UI_ID','')}
+    url = os.environ.get('STRATA_PORTABLE_UI_URL', '')
+    if re.fullmatch(r'http://127\.0\.0\.1:[0-9]{1,5}/', url):
+        try:
+            if urlsplit(url).port:
+                fields['portable_model_settings'] = url
+        except ValueError:
+            pass
+    label = os.environ.get('STRATA_PORTABLE_MODEL_LABEL','')
+    if label and len(label) <= 200 and label.isprintable():
+        fields['portable_model_label'] = label
+    return fields
+
+
+def frame_messages(req, vision):
+    """The component reader supports images, not the legacy GENIV temporal ABI."""
+    messages = req.get('messages')
+    if not isinstance(messages, list):
+        return req
+    updated = []
+    for message in messages:
+        content = message.get('content') if isinstance(message,dict) else None
+        if not isinstance(content,list) or not any(isinstance(p,dict) and p.get('type')=='strata_video' for p in content):
+            updated.append(message)
+            continue
+        from serve.video import video_part
+        items = []
+        for part in content:
+            if not isinstance(part,dict) or part.get('type') != 'strata_video':
+                items.append(part)
+                continue
+            if message.get('role') != 'user' or not vision:
+                raise ValueError('Video frames require a user message and an enabled vision reader')
+            value = video_part(part)
+            if value['mode'] != 'frames':
+                raise ValueError('This engine supports sampled frames, not native temporal encoding')
+            for frame in value['frames']:
+                items.append({'type':'text','text':f"Sampled video frame at source time {frame['source_timestamp_s']:.3f} s:"})
+                items.append({'type':'image_url','image_url':{'url':frame['source']}})
+        updated.append({**message,'content':items})
+    return {**req,'messages':updated}
+
+
+def handler_factory(original):
+    def build(svc):
+        base = original(svc)
+        store = VideoStore(ROOT)
+        svc.t8_component_server = True
+        status = svc.v1_status
+        def with_video():
+            obj = status()
+            caps = dict(obj.get('capabilities') or {})
+            caps['video'] = {
+                'contract_version':1, 'modes':['frames'] if svc.vision is not None else [],
+                'native_verified':False, 'limits':{'max_frames':64,'max_frame_pixels':589824,
+                'max_input_bytes':128*1024**2,'max_duration_s':3600,'max_segment_frames':16}}
+            return {**obj, 'capabilities':caps}
+        svc.v1_status = with_video
+
+        class PortableHandler(PortableBody, base):
+            body_error = server.BadBody
+            media_store = store
+
+            def _json(self,code,obj,*args,**kwargs):
+                if (code == 200 and isinstance(obj,dict) and obj.get('service') == 'strata'
+                    and urlsplit(self.path).path in ('/health','/api/health')):
+                    obj = {**obj, **launcher_fields()}
+                return super()._json(code,obj,*args,**kwargs)
+
+            def do_GET(self):
+                path = self.path.split('?',1)[0].rstrip('/')
+                if path in MEDIA_GET:
+                    if not self._foreign_page(body=False):
+                        return media_get(self, path, svc, ROOT)
+                    return
+                if path == '' or path.startswith(('/web/', '/fonts/')):
+                    item = asset(path)
+                    if not item or not item[0].resolve().is_relative_to(WEB.resolve()) or not item[0].is_file():
+                        return self._json(404, {'error':{'message':'not found'}})
+                    data = item[0].read_bytes()
+                    self.send_response(200)
+                    self.send_header('Content-Type',item[1])
+                    self.send_header('Cache-Control','no-cache')
+                    self.send_header('X-Content-Type-Options','nosniff')
+                    if not path:
+                        self.send_header('Content-Security-Policy',server.PAGE_CSP)
+                    self.send_header('Content-Length',str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+                return super().do_GET()
+
+            def _openai(self, req):
+                return super()._openai(frame_messages(req, svc.vision is not None))
+
+            def _post(self):
+                path = self.path.split('?',1)[0].rstrip('/')
+                if path not in MEDIA_POST:
+                    return super()._post()
+                if not self._authorized() or self._foreign_page():
+                    return
+                limit = (400*1024**2 if path == '/v1/audio/transcribe' else 65536 if path == '/v1/asr/settings'
+                         else 2*1024**2+65536 if path == '/v1/asr/transcript/parse' else
+                         max(server.body_limit(), 172*1024**2) if path in ('/v1/video/sample','/v1/video/sources','/v1/video/transcribe')
+                         else 12*1024**2)
+                self.request_body = self._read_body(limit)
+                if self.request_body is None:
+                    return
+                try:
+                    req = self._request_json()
+                    if not isinstance(req,dict):
+                        raise ValueError('send a JSON object')
+                    return media_post(self, path, req, svc, ROOT, store, InterruptedError)
+                except (ValueError, TypeError, KeyError, RecursionError, IndexError) as error:
+                    return self._json(400, {'error':{'type':'invalid_request_error','message':str(error)}})
+                except (InterruptedError, BrokenPipeError, ConnectionResetError):
+                    return
+                finally:
+                    if self.watch_done is not None:
+                        self.watch_done.set()
+                    if self.cancel_event is not None:
+                        with svc.status_lock:
+                            svc.active_cancels.discard(self.cancel_event)
+        return PortableHandler
+    return build
+
+
+if __name__ == '__main__':
+    server.make_handler = handler_factory(server.make_handler)
+    raise SystemExit(server.main())

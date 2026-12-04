@@ -113,8 +113,8 @@ def model_summary(data, portable):
     try:
         model = portable.model_delivery(path)
     except (OSError, ValueError, RuntimeError, RecursionError) as error:
-        if not (path/'portable-model.json').is_file() and not (path/'ds4.txt').is_file():
-            raise SetupError('未找到完整模型。请选择收到的 Strata-data 模型根目录，而不是内部 GGUF 子目录。') from error
+        if not (path/'portable-model.json').is_file() and not (path/'ds4.txt').is_file() and 'Model delivery missing' in str(error):
+            raise SetupError('未找到完整模型。请选择 Strata-data 根目录，或直接选择含完整新版 GGUF/.strata 模型文件的文件夹。') from error
         raise SetupError(f'模型文件不完整或不兼容：{error}') from error
     label = model.get('model_name')
     if model.get('repository') == 'SC117/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-GGUF':
@@ -122,13 +122,14 @@ def model_summary(data, portable):
     if not isinstance(label, str) or not label.strip() or len(label) > 200:
         label = f"{model['family'].upper()} · {model['model']}"
     return {'path': str(path), 'family': model['family'], 'quantization': model['model'],
-            'label': label, 'api_model_id': portable.model_api_id(model),
+            'label': label, 'api_model_id': portable.model_api_id(model), 'shape_engine': bool(model.get('t8_shape_engine')),
             'bytes': sum(e['size'] for e in model.get('files', [])), 'complete': True,
             'text_only': model.get('text_only', False), 'vision_available': model.get('vision_available', False)}
 
 
 def discover_models(root, portable):
     candidates, seen, results = [], set(), []
+    saved = None
     try:
         saved = portable.read_state().get('portable_data_dir')
         if saved:
@@ -143,12 +144,24 @@ def discover_models(root, portable):
             candidates.extend(sorted(parent.glob('Strata-data*'))[:32])
         except OSError:
             continue
-    for path in candidates[:128]:
+    # User-chosen shape folders need no legacy portable-model.json. Limit discovery
+    # to conventional model libraries and the existing selection's siblings.
+    from itertools import islice
+    libraries=[parent/'Strata-models' for parent in (root,*list(root.parents)[:3])]
+    if saved and candidates and candidates[0].parent.name.casefold() in ('models','strata-models'):
+        libraries.insert(0,candidates[0].parent)
+    for library in dict.fromkeys(libraries):
+        try:
+            if library.is_dir() and not library.is_symlink():
+                candidates.extend(p for p in islice(library.iterdir(),64) if p.is_dir())
+        except OSError:
+            continue
+    for path in candidates[:256]:
         key = os.path.normcase(str(path.resolve()))
         if key in seen:
             continue
         seen.add(key)
-        if (path/'portable-model.json').is_file() or (path/'ds4.txt').is_file():
+        if path.is_dir():
             try:
                 results.append(model_summary(path, portable))
             except (OSError, ValueError, RuntimeError):
@@ -223,7 +236,7 @@ class ModelSetup:
             raise SetupError(message) from error
 
     def _options(self, data):
-        allowed = {'path', 'port', 'context', 'vision', 'native_video', 'backend', 'speed'}
+        allowed = {'path', 'port', 'context', 'vision', 'native_video', 'backend', 'speed','runtime_lane','qwen4_mtp','qwen4_loop'}
         if not isinstance(data, dict) or set(data)-allowed:
             raise SetupError('无效的模型设置。')
         path = data.get('path')
@@ -241,6 +254,14 @@ class ModelSetup:
         if vision not in ('auto', 'no', 'gpu', 'cpu') or backend not in ('auto', 'cuda', 'hip') or type(native) is not bool:
             raise SetupError('无效的运行设置。')
         summary = model_summary(path.strip().strip('"'), self.portable)
+        for option in ('qwen4_mtp','qwen4_loop'):
+            if option in data and (summary['family']!='qwen4-35b-a3b' or data[option] not in ('on','off')):
+                raise SetupError('Qwen4 扩展仅适用于对应的本地模型。')
+        if data.get('qwen4_mtp')=='on' and data.get('qwen4_loop')=='on':
+            raise SetupError('此 Windows 引擎不能同时启用 MTP 和 Loop。')
+        if 'runtime_lane' in data and (data['runtime_lane'] not in ('compat','standard') or summary['family'] not in ('qwen','qwen36')
+                or data['runtime_lane']=='standard' and native):
+            raise SetupError('新版通用引擎仅供常规 Qwen；原生时序视频需要兼容引擎。')
         if summary['family'] == 'deepseek41' and backend == 'hip':
             raise SetupError('此整合包的 DeepSeek 需要 NVIDIA CUDA 后端。')
         if native and (summary['family'] != 'qwen' or backend == 'hip'):
@@ -249,10 +270,11 @@ class ModelSetup:
             raise SetupError('完整质量 / 更快模式只适用于 DeepSeek。')
         if native and vision == 'no':
             raise SetupError('原生视频需要先启用视觉。')
+        shape_picture = summary.get('shape_engine') and summary.get('vision_available') and vision in ('cpu','auto')
         ds_pictures = summary['family'] == 'deepseek41' and summary.get('vision_available') and vision == 'gpu'
-        if vision not in ('no', 'auto') and not ds_pictures and (summary['family'] != 'qwen' or backend == 'hip'):
+        if vision not in ('no', 'auto') and not shape_picture and not ds_pictures and (summary['family'] != 'qwen' or backend == 'hip'):
             raise SetupError('此视觉权重用于 Qwen NVIDIA 配置，请改用文本模式。')
-        if vision not in ('no', 'auto') and not ds_pictures and not self.vision_available():
+        if vision not in ('no', 'auto') and not shape_picture and not ds_pictures and not self.vision_available():
             raise SetupError('此版本未附视觉权重，请选择文本模式或安装 VisionReady 版。')
         return {**data, 'path': summary['path'], 'port': port, 'context': context,
                 'vision': vision, 'backend': backend, 'native_video': native}, summary
@@ -318,6 +340,10 @@ class ModelSetup:
                 'context': context, 'vision': vision, 'native_video': native,
                 **({'speed':speed} if (self.model or {}).get('family') == 'deepseek41'
                    or getattr(self.options, 'speed', None) is not None else {}),
+                **({k:'on' if cfg.get(k) else 'off' for k in ('qwen4_loop','qwen4_mtp')}
+                   if (self.model or {}).get('family')=='qwen4-35b-a3b' else {}),
+                **({'runtime_lane': 'standard' if cfg.get('t8_legacy_delivery') else 'compat'}
+                   if not (self.model or {}).get('shape_engine') and (self.model or {}).get('family') in ('qwen','qwen36') else {}),
                 'backend': backend,
                 **({'native_video': native_arg} if native_arg is not None else {})}
 
@@ -461,10 +487,14 @@ class ModelSetup:
                 command = [sys.executable, '-X', 'utf8', '-u', str(self.root/'portable.py'), 'import',
                            '--data-dir', data['path'], '--port', str(port), '--context', str(data['context']),
                            '--native-video' if data['native_video'] else '--no-native-video']
-                if data['vision'] != 'auto':
+                if data['vision'] != 'auto' or summary.get('shape_engine'):
                     command += ['--vision', data['vision']]
                 if data['backend'] != 'auto':
                     command += ['--backend', data['backend']]
+                for opt in ('qwen4_mtp','qwen4_loop'):
+                    if opt in data:command+=['--'+opt.replace('_','-'),data[opt]]
+                if data.get('runtime_lane'):
+                    command+=['--runtime-lane',data['runtime_lane']]
                 if data.get('speed'):
                     command += ['--speed', data['speed']]
                 tokens = getattr(self.options, 'vision_tokens', None)
@@ -507,6 +537,61 @@ class ModelSetup:
                 self.set_job('error', '未能确认服务停止，请重试停止服务后再切换模型。', f'{error}\n停止服务失败：{failed}')
             else:
                 self.set_job('error', '请修正设置后重试。', str(error))
+
+    def engine_plan(self, data):
+        if not isinstance(data,dict) or set(data)!={'path','backend'} or not isinstance(data['path'],str) or not 0<len(data['path'])<=4096 or data['backend'] not in ('auto','cuda','hip'):
+            raise SetupError('请选择模型目录和显卡后端。')
+        from tools.portable_shape_launch import hardware
+        from tools.portable_feed_catalog import frozen
+        folder=Path(data['path']).expanduser().resolve()
+        model=self.portable.model_delivery(folder)
+        if not model.get('t8_shape_engine'):
+            if model['family'] not in ('qwen','qwen36'):
+                raise SetupError('此模型使用包内基础引擎，无需下载。')
+            model={**model,'shape':'engine'}
+        item,_,_=hardware(data['backend'],model,self.portable.fingerprint(folder),frozen(self.root))
+        return {k:item.get(k) for k in ('name','shape','backend','variant','size','sha256','url','installed_bytes')}
+
+    def prepare_engine(self, data):
+        if not isinstance(data,dict) or set(data)!={'path','backend','accept','sha256','archive'} or data['accept'] is not True:
+            raise SetupError('请先核对引擎和大小，再确认安装。')
+        plan=self.engine_plan({k:data[k] for k in ('path','backend')})
+        if data['sha256']!=plan['sha256']:
+            raise SetupError('引擎选择已变化，请重新检查。')
+        raw=data['archive']
+        if not isinstance(raw,str) or len(raw)>4096 or any(ord(c)<32 for c in raw):
+            raise SetupError('本地引擎压缩包路径无效。')
+        args=[sys.executable,'-I','-B','-X','utf8','-u',str(self.root/'tools/portable_shape_component.py'),
+              'install' if raw else 'download','--shape',plan['shape'],'--backend',plan['backend']]
+        if plan['variant']:args+=['--variant',plan['variant']]
+        else:args+=['--variant','']
+        if raw:
+            archive=Path(raw.strip().strip('"')).expanduser()
+            if not archive.is_absolute() or not archive.name.endswith('.tar.gz') or not archive.is_file():
+                raise SetupError('请选择本地 .tar.gz 引擎包。')
+            args+=['--archive',str(archive)]
+        with self.lock:
+            if self.closed.is_set() or self.job['state'] in ('preparing','configuring','starting','stopping','updating'):
+                raise SetupError('请先完成当前操作，再安装引擎。')
+            self.set_job('preparing','正在校验并安装 '+plan['name']+'，仅安装引擎，不下载模型。')
+            self._start_job(self._install_engine,(args,))
+
+    def _install_engine(self,args):
+        try:
+            logpath=self._log_path('component.log')
+            self.job_log=logpath
+            with logpath.open('wb') as output:
+                with self.lock:
+                    if self.closed.is_set():return
+                    process=self.configure_process=self._spawn(args,output)
+                try:code=process.wait()
+                finally:
+                    with self.lock:self.configure_process=None
+            if self.closed.is_set():return
+            if code:raise SetupError('请查看 logs/component.log；可重试或导入同一版本的离线引擎包。')
+            self.set_job('ready' if self.process and self.process.poll() is None else 'prepared','引擎已校验。保存所选模型即可启动或切换。')
+        except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as e:
+            self.set_job('error','引擎安装未完成。',str(e))
 
     def prepare(self, data):
         if (not isinstance(data, dict) or set(data) != {'path', 'accept_download'}
@@ -608,7 +693,8 @@ class ModelSetup:
         self.backend_model_id = None
         self.backend_id = secrets.token_hex(16)
         self.set_job('starting', '正在启动本地服务，模型将在首次请求时加载…')
-        command = [sys.executable, '-X', 'utf8', '-u', str(self.root/'serve/server.py'), '--engine', 'strata',
+        from tools.portable_shape_launch import server_entry
+        command = [sys.executable, '-X', 'utf8', '-u', str(server_entry(self.root,config)), '--engine', 'strata',
                    '--config', str(self.current_config), '--host', host, '--port', str(self.backend_port), '--lazy']
         self.log = self._log_path('server.log').open('wb')
         environment = {**os.environ, 'PYTHONDONTWRITEBYTECODE': '1', 'STRATA_PORTABLE_UI_URL': self.url,
@@ -943,6 +1029,10 @@ def handler(app):
                 elif path == '/api/import':
                     app.begin(data)
                     self._send(202, {'accepted': True})
+                elif path == '/api/engine/plan':
+                    self._send(200, app.engine_plan(data))
+                elif path == '/api/engine/install':
+                    app.prepare_engine(data); self._send(202, {'accepted':True})
                 elif path == '/api/prepare':
                     app.prepare(data)
                     self._send(202, {'accepted': True})

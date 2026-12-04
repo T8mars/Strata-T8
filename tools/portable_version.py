@@ -45,6 +45,8 @@ def source_version(root=ROOT):
 def product_version(root=ROOT):
     """The app/Terminal release can differ from the CMake engine build number."""
     path = root/'strata_cli/__init__.py'
+    if (root/'data/portable-upstream.lock.json').is_file():
+        path = root/'vendor/strata/terminal/strata_cli/__init__.py'
     if not path.exists():
         return source_version(root)
     match = re.search(r'^PRODUCT_VERSION\s*=\s*[\"\']([0-9.]+)[\"\']', path.read_text(encoding='utf-8'), re.M)

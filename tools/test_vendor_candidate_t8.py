@@ -1,0 +1,46 @@
+"""A real isolated Git history + signed release feed. No GitHub or model access."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+sys.path[:0]=[str(Path(__file__).resolve().parent),str(Path(__file__).resolve().parents[1])]
+from portable_vendor_sync import append_candidate, LOCK
+ROOT=Path(__file__).resolve().parents[1]
+
+
+class VendorTest(unittest.TestCase):
+    def test_docs_ahead_noop_fail_closed_and_legacy_preservation(self):
+        raw=(ROOT/'data/upstream-v0.2.26/strata-feed.json').read_bytes()
+        sig=(ROOT/'data/upstream-v0.2.26/strata-feed.json.sig').read_bytes()
+        with tempfile.TemporaryDirectory() as work:
+            p=Path(work)
+            def git(*a,data=None):
+                return subprocess.check_output(['git',*a],cwd=p,input=data).decode().strip()
+            git('init','-q','-b','upstream-fixture')
+            for k,v in [('user.name','Fixture'),('user.email','fixture@invalid'),('core.autocrlf','false')]:git('config',k,v)
+            (p/'README.md').write_bytes(b'stable\n');git('add','.');git('commit','-qm','stable')
+            stable=git('rev-parse','HEAD');tree=git('rev-parse','HEAD^{tree}')
+            (p/'README.md').write_bytes(b'future docs\n');git('commit','-qam','docs');new=git('rev-parse','HEAD')
+            git('switch','--orphan','codex/fixture')
+            git('read-tree','--prefix=vendor/strata/','-u',stable)
+            old=dict(schema=1,repository='Niko1221/Strata',source_path='vendor/strata',source_commit=stable,source_tree=tree,
+                     stable_tag='v0.2.26',stable_commit=stable,feed_sha256=hashlib.sha256(raw).hexdigest(),sequence=142)
+            (p/LOCK).parent.mkdir();(p/LOCK).write_text(json.dumps(old),'utf8')
+            (p/'deepseek-preserved.txt').write_bytes(b'legacy ABI and pins')
+            git('add','.');git('commit','-qm','portable');base=git('rev-parse','HEAD')
+            noop=append_candidate(p,base,old,stable,stable,'v0.2.26',raw,sig,mode='release')
+            self.assertFalse(noop['changed'])
+            (p/'unsaved.txt').write_text('mine')
+            with self.assertRaises(ValueError):append_candidate(p,base,old,new,stable,'v0.2.26',raw,sig,mode='main')
+            self.assertEqual(git('rev-parse','HEAD'),base);(p/'unsaved.txt').unlink()
+            with self.assertRaises(ValueError):append_candidate(p,base,old,new,stable,'v0.2.26',raw+b' ',sig,mode='main')
+            self.assertEqual(git('rev-parse','HEAD'),base)
+            result=append_candidate(p,base,old,new,stable,'v0.2.26',raw,sig,mode='main')
+            self.assertTrue(result['changed']);self.assertEqual(git('rev-parse','HEAD:vendor/strata'),git('rev-parse',new+'^{tree}'))
+            self.assertEqual((p/'deepseek-preserved.txt').read_bytes(),b'legacy ABI and pins')
+            self.assertEqual((p/'README-UPSTREAM.md').read_bytes(),b'future docs\n')
+            self.assertEqual(json.loads((p/LOCK).read_text())['stable_tag'],'v0.2.26')

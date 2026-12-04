@@ -52,3 +52,9 @@ apps/host/**/*.html text eol=lf
 # vendored KaTeX (serve/web/vendor): the files are hashed byte for byte (PROVENANCE.json), never convert their line endings.
 serve/web/vendor/** -text
 third_party/strata-ggml/** text eol=lf
+# These two legacy native inputs are pinned byte-for-byte in the published CUDA build.
+tools/vision/CMakeLists.txt text eol=lf
+tools/vision/strata_vision.cpp text eol=lf
+# Release manifests are signed over their exact wire bytes, not Git's native line endings.
+data/upstream-*/strata-feed.json binary
+data/upstream-*/strata-feed.json.sig binary

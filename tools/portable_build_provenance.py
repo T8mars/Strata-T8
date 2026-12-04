@@ -59,8 +59,11 @@ def validate_engine_build(build, directory, meta, source, *, allow_vendor=True, 
     name = engine_assets(meta)[directory]
     provenance = build.get('upstream_asset')
     if identity['upstream_commit'] is not None or provenance is not None:
-        expected = {'repository': meta['upstream_repository'], 'release_tag': identity['upstream_release_tag'],
-                    'name': name, 'upstream_commit': identity['upstream_commit']}
+        # The conventional six directories still contain the frozen .13 builds.
+        # New shape engines are independently authenticated by the signed feed.
+        lane = meta.get('legacy_engine_source', {})
+        expected = {'repository': meta['upstream_repository'], 'release_tag': lane.get('release_tag',identity['upstream_release_tag']),
+                    'name': name, 'upstream_commit': lane.get('commit',identity['upstream_commit'])}
         if not isinstance(provenance, dict) or any(provenance.get(k) != v for k, v in expected.items()):
             raise ValueError(f'{directory} upstream asset provenance differs from package metadata')
         digest = provenance.get('sha256')

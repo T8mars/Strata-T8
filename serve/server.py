@@ -8076,10 +8076,14 @@ class BadBody(Exception):
 
 
 def make_handler(svc: Service):
-    from serve.video_tasks import VideoStore, runtime_context
+    from serve.portable_media import MEDIA_GET, MEDIA_POST, media_get, media_post
+    from serve.video_tasks import VideoStore
     video_store = VideoStore(ROOT)
 
-    class Handler(BaseHTTPRequestHandler):
+    from serve.portable_http_body import PortableBody
+
+    class Handler(PortableBody, BaseHTTPRequestHandler):
+        body_error = BadBody
         protocol_version = "HTTP/1.0"                       # SSE ends by closing the connection
         media_store = video_store
 
@@ -8107,72 +8111,6 @@ def make_handler(svc: Service):
             encodings = self.headers.get_all('Transfer-Encoding', [])
             return (not self.headers.get_all('Content-Length', []) and len(encodings) == 1
                     and encodings[0].strip().lower() == 'chunked')
-
-        def _read_chunked(self, limit: int, keep: bool = True, deadline: float | None = None) -> bytes:
-            """Decode a chunked body: at most `limit` bytes (BadBody 413 beyond it - the size is checked before a chunk
-            is read, so a huge announced chunk is never allocated), BadBody 400 for a malformed one.  keep=False reads
-            and drops it (the drain); `deadline` (monotonic) ends the read early."""
-            def read_part(size):
-                if deadline is not None:
-                    wait = deadline - time.monotonic()
-                    if wait <= 0:
-                        raise BadBody(400, "the chunked request body timed out")
-                    self.connection.settimeout(wait)
-                try:
-                    # read() can wait across arbitrarily many socket reads, each extending a socket timeout.
-                    return self.rfile.read1(size) if deadline is not None else self.rfile.read(size)
-                except OSError:
-                    raise BadBody(400, "the chunked request body timed out or ended early") from None
-
-            def read_line(limit):
-                if deadline is None:
-                    return self.rfile.readline(limit)
-                line = bytearray()
-                while len(line) < limit:
-                    byte = read_part(1)
-                    line.extend(byte)
-                    if not byte or byte == b"\n":
-                        break
-                return bytes(line)
-
-            parts, total = [], 0
-            while True:
-                line = read_line(1025)
-                if not line.endswith(b"\r\n"):
-                    raise BadBody(400, "malformed chunked request body")
-                size_text = line[:-2].split(b";", 1)[0]
-                if not re.fullmatch(rb"[0-9a-fA-F]+", size_text):
-                    raise BadBody(400, "malformed chunk size in the request body")
-                size = int(size_text, 16)
-                if size == 0:
-                    for _ in range(64):                       # the trailers, up to the blank line
-                        trailer = read_line(8193)
-                        if trailer == b"\r\n":
-                            return b"".join(parts)
-                        if (not trailer.endswith(b"\r\n") or b":" not in trailer
-                                or len(trailer) > 8192):
-                            raise BadBody(400, "malformed chunked request trailers")
-                    raise BadBody(400, "too many chunked request trailers")
-                total += size
-                if total > limit:
-                    self.close_connection = True
-                    raise BadBody(413, f"the request body is larger than {limit >> 20} MiB")
-                left = size
-                while left > 0:
-                    piece = read_part(min(left, 1 << 20))
-                    if not piece:
-                        raise BadBody(400, "the chunked request body ended early")
-                    left -= len(piece)
-                    if keep:
-                        parts.append(piece)
-                ending = b""
-                while len(ending) < 2:
-                    piece = read_part(2 - len(ending))
-                    if not piece:
-                        break
-                    ending += piece
-                if ending != b"\r\n":
-                    raise BadBody(400, "malformed chunked request body")
 
         def _body(self) -> bytes:
             self.body_read = True
@@ -8384,11 +8322,8 @@ def make_handler(svc: Service):
 
         def do_GET(self):
             path = self.path.split("?")[0].rstrip("/")
-            if path == '/v1/video/capabilities':
-                if self._authorized():
-                    self._json(200, {'contract_version':1, 'source_handles':True, 'checkpoints':True,
-                                     'max_source_bytes':128*1024**2, 'retention_s':86400,
-                                     'runtime_context':runtime_context(svc,ROOT)})
+            if path in MEDIA_GET:
+                return media_get(self, path, svc, ROOT)
             if path.startswith("/tool-media/"):
                 if not self._authorized():
                     return
@@ -8704,19 +8639,6 @@ def make_handler(svc: Service):
                     if label:
                         health['portable_model_label'] = label
                 self._json(200, health)
-            elif path in ('/v1/asr/capabilities', '/v1/asr/status', '/v1/asr/settings'):
-                if self._authorized():
-                    from serve.asr import config as asr_config
-                    if path.endswith('/capabilities'):
-                        self._json(200, asr_config.availability(ROOT))
-                    elif path.endswith('/settings'):
-                        if not self._foreign_origin():
-                            self._json(200,{'settings':asr_config.load(ROOT),'capabilities':asr_config.availability(ROOT)})
-                        else:
-                            self._json(403,{'error':{'message':'ASR paths are only available to this server page or an authenticated non-browser client'}})
-                    else:
-                        worker = getattr(svc, 'asr_manager', None)
-                        self._json(200, worker.progress() if worker else {'phase':'idle'})
             elif path.startswith("/v1/images/files/"):
                 # response_format url: the name (32 random hex digits) is the access, as an OpenAI image URL is
                 f = svc.images.file(path[len("/v1/images/files/"):]) if svc.images is not None else None
@@ -8860,101 +8782,11 @@ def make_handler(svc: Service):
                 req = self._request_json()
                 if not isinstance(req, dict):
                     raise ValueError("send a JSON object")
-                if path in ('/v1/video/sources', '/v1/video/sources/delete', '/v1/video/tasks', '/v1/video/tasks/list',
-                            '/v1/video/tasks/get', '/v1/video/tasks/checkpoint', '/v1/video/tasks/delete'):
-                    if path == '/v1/video/sources':
-                        if set(req)-{'owner','data','persistent','name'}:
-                            raise ValueError('Invalid video source upload')
-                        self.cancel=threading.Event();self._watch_client(self.cancel)
-                        try:
-                            result = video_store.upload(req.get('owner'), req.get('data'),
-                                persistent=req.get('persistent',False), name=req.get('name','video'),cancel=self.cancel)
-                        except InterruptedError:raise RequestCancelled()
-                    elif path == '/v1/video/tasks/list':
-                        result = video_store.list(req.get('owner'))
-                    elif path == '/v1/video/sources/delete':
-                        result = video_store.delete_source(req.get('owner'),req.get('source_id'))
-                    elif path == '/v1/video/tasks/get':
-                        result = video_store.get(req.get('owner'), req.get('id'), runtime_context(svc,ROOT))
-                    elif path == '/v1/video/tasks/delete':
-                        result = video_store.delete(req.get('owner'), req.get('id'))
-                    elif path == '/v1/video/tasks/checkpoint':
-                        result = video_store.checkpoint(req.get('owner'), req.get('id'), req.get('revision'),
-                                                        req.get('state'), runtime_context(svc,ROOT))
-                    else:
-                        result = video_store.create(req.get('owner'), req.get('source_id'), req.get('config'), runtime_context(svc,ROOT))
-                    self._json(200,result)
-                    return
-                if path in ('/v1/load', '/v1/chat/completions', '/v1/messages', '/v1/responses', '/v1/video/sample', '/v1/video/transcribe', '/v1/audio/transcribe'):
+                if path in MEDIA_POST:
+                    return media_post(self, path, req, svc, ROOT, video_store, RequestCancelled)
+                if path in ('/v1/load', '/v1/chat/completions', '/v1/messages', '/v1/responses'):
                     self.cancel = threading.Event()
                     self._watch_client(self.cancel)
-                if path in ('/v1/video/transcribe','/v1/audio/transcribe'):
-                    from serve.asr.integration import manager as speech_manager, gpu_scope
-                    try:
-                        if path == '/v1/video/transcribe' and 'source_id' in req:
-                            if set(req)-{'source_id','owner','start_s','end_s','audio_track','channel','language','context','offset_ms','expected_device'}:
-                                raise ValueError('Invalid ASR source settings')
-                            with video_store.source(req['source_id'],req.get('owner')) as (source,_):
-                                options = {k:v for k,v in req.items() if k not in ('owner','source_id')}
-                                result = speech_manager(svc,ROOT).transcribe(source, options, self.cancel, gpu_scope=lambda:gpu_scope(svc))
-                        else:
-                            result = speech_manager(svc, ROOT).upload(req, self.cancel, gpu_scope=lambda: gpu_scope(svc),
-                                max_bytes=(256 if path=='/v1/audio/transcribe' else 128)*1024**2)
-                    except InterruptedError:
-                        raise RequestCancelled()
-                    except (RuntimeError, TimeoutError) as error:
-                        self._json(409, {'error': {'type':'asr_error','message':str(error)}})
-                        return
-                    self._json(200, result)
-                    return
-                if path == '/v1/asr/settings':
-                    if not self._own_page('the ASR configuration can be changed'):
-                        return
-                    from serve.asr import config as asr_config
-                    self._json(200, {'settings':asr_config.save(ROOT,req),'capabilities':asr_config.availability(ROOT)})
-                    return
-                if path == '/v1/asr/transcript/parse':
-                    from serve.asr import contract as speech_contract
-                    if set(req)-{'text','timeline','origin_s'} or not isinstance(req.get('text'),str):
-                        raise ValueError('Expected a timed subtitle text payload')
-                    text = req['text'].lstrip('\ufeff \t\r\n').strip()
-                    if len(text.encode('utf-8')) > speech_contract.MAX_BYTES:
-                        raise ValueError('Timed transcript exceeds 2 MiB')
-                    timeline = req.get('timeline','input')
-                    origin = speech_contract.number(req.get('origin_s',0),'subtitle origin')
-                    if text.startswith('{'):
-                        value = json.loads(text)
-                        result = speech_contract.transcript(value) if 'cues' in value else speech_contract.from_confucius(value,origin_s=origin,timeline=timeline)
-                    else:
-                        result = speech_contract.subtitle_text(text,offset_s=origin,timeline=timeline)
-                    self._json(200,result)
-                    return
-                if path == '/v1/video/sample':
-                    if svc.vision is None:
-                        raise ValueError('Video sampling requires a vision-enabled model')
-                    if req.get('mode') == 'native' and 'native' not in svc.v1_status()['capabilities']['video']['modes']:
-                        raise ValueError('Native video is not enabled in this server')
-                    try:
-                        if 'source_id' in req:
-                            if 'data' in req:
-                                raise ValueError('Send one video source')
-                            from serve.media_jobs import sample_video
-                            with video_store.source(req['source_id'],req.get('owner')) as (source,_):
-                                result = sample_video(source,video_api.sampling_options(req),cancel=self.cancel)
-                        else:
-                            result = video_api.sample_upload_isolated(req, cancel=self.cancel)
-                    except video_api.VideoCancelled:
-                        raise RequestCancelled()
-                    except TimeoutError as error:
-                        raise ValueError(str(error)) from error
-                    except RuntimeError as error:
-                        from serve.media_jobs import MediaWorkerError
-                        if not isinstance(error,MediaWorkerError):
-                            raise
-                        self._json(502,{'error':{'type':'media_decode_failed','message':str(error)}})
-                        return
-                    self._json(200, result)
-                    return
                 if path.startswith("/v1/responses/"):        # retrieve/delete/cancel/compact: nothing is stored
                     self._json(404, responses_error_body("this server keeps no responses (stateless); send the "
                                                          "whole conversation to POST /v1/responses", code="not_found"))
@@ -9150,76 +8982,6 @@ def make_handler(svc: Service):
             if version:
                 props["build_info"] = "Strata " + str(version)
             self._json(200, props)
-
-        def _read_body(self, limit):
-            """Reject ambiguous framing and consume a bounded body before any operation."""
-            lengths = self.headers.get_all('Content-Length', [])
-            encodings = self.headers.get_all('Transfer-Encoding', [])
-            if len(lengths) > 1 or (encodings and (lengths or len(encodings) != 1
-                    or encodings[0].strip().lower() != 'chunked')):
-                self._json(400, {'error': {'message': 'unsupported or ambiguous request framing'}})
-                return None
-            if encodings:
-                timeout = self.connection.gettimeout()
-                self.body_read = True
-                try:
-                    return self._read_chunked(limit, deadline=time.monotonic() + self.BODY_SECONDS)
-                except OSError:
-                    raise BadBody(400, 'incomplete chunked request body') from None
-                finally:
-                    self.connection.settimeout(timeout)
-            try:
-                raw = lengths[0] if lengths else '0'
-                if not re.fullmatch(r'[0-9]+', raw.strip()):
-                    raise ValueError('invalid length')
-                length = int(raw)
-            except (ValueError, TypeError):
-                self._json(400, {"error": {"message": "invalid Content-Length"}})
-                return None
-            if length > limit:
-                self._json(413, {'error': {'message': f'request body is limited to {limit} bytes (STRATA_MAX_BODY_MIB configures inference requests)'}})
-                return None
-            timeout = self.connection.gettimeout()
-            try:
-                deadline = time.monotonic() + self.BODY_SECONDS
-                parts, left = [], length
-                while left:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise TimeoutError('request body deadline exceeded')
-                    self.connection.settimeout(remaining)
-                    piece = self.rfile.read1(min(left, 1 << 20))
-                    if not piece:
-                        break
-                    parts.append(piece)
-                    left -= len(piece)
-                body = b''.join(parts)
-            except OSError:
-                body = None
-            finally:
-                self.connection.settimeout(timeout)
-            self.body_read = True
-            if body is None or len(body) != length:
-                self._json(400, {'error': {'message': 'incomplete request body'}})
-                return None
-            return body
-
-        def _request_json(self):
-            def pairs(items):
-                result = {}
-                for key, value in items:
-                    if key in result:
-                        raise ValueError('duplicate JSON member')
-                    result[key] = value
-                return result
-            def constant(value):
-                raise ValueError('nonfinite JSON number')
-            try:
-                value = json.loads(self.request_body or b'{}', object_pairs_hook=pairs, parse_constant=constant)
-                # Also reject overflowing exponent numbers and unpaired escaped UTF-16 surrogates.
-                return _json_value(value)
-            except RecursionError:
-                raise ValueError('request JSON is too deeply nested') from None
 
         def _own_page(self, what) -> bool:
             """Only JSON (a form or a "simple" cross-site request can't send it without a CORS preflight, which this

@@ -122,3 +122,6 @@ node_modules/
 /build-spark/
 /build-vision-spark/
 /.venv-build/
+
+# Local, signed shape engines; never commit downloaded binaries.
+/optional-engines/

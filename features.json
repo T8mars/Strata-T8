@@ -54,5 +54,13 @@
   "video_adaptive_sampling": true,
   "video_cross_window_continuity": true,
   "portable_component_updates": true,
-  "portable_successful_update_restore": true
+  "portable_successful_update_restore": true,
+  "locked_family_engines": true,
+  "qwen4_gguf": true,
+  "qwen4_cpu_picture_reader": true,
+  "modern_video_modes": [
+    "frames"
+  ],
+  "modern_temporal_native": false,
+  "user_models_in_optional_engines": false
 }

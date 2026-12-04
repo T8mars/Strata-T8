@@ -1,0 +1,96 @@
+"""Install or inspect an official engine from the locked feed; never acquire weights.
+
+Run as an isolated helper so .26 and the legacy DeepSeek controller cannot import
+each other's strata_control package. Installation accepts a local archive.
+"""
+from __future__ import annotations
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+
+ROOT=Path(__file__).resolve().parents[1]
+TERMINAL=ROOT/'vendor'/'strata'/'terminal'
+sys.path[:0]=[str(TERMINAL),str(ROOT/'tools')]
+
+
+def hash_file(path):
+    with path.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
+
+
+def location(root,item):
+    root=Path(root)
+    if root.is_symlink() or getattr(root,'is_junction',lambda:False)():raise ValueError('Linked engine store')
+    return root/(item['name'].removesuffix('.tar.gz')+'-'+item['sha256'][:16])
+
+
+def verify(folder,item,*,full):
+    from strata_control import engine_component as ec, signing
+    from portable_feed_catalog import IDENTITY
+    manifest=folder/ec.MANIFEST
+    if folder.is_symlink() or getattr(folder,'is_junction',lambda:False)() or not manifest.is_file() or hash_file(manifest)!=item['manifest_sha256']:
+        raise ValueError('Missing or incorrect signed engine manifest: '+str(folder))
+    family=item['shape']; shape=family if family not in ('engine','dsv41') else None
+    m=ec.read_manifest(folder,IDENTITY[family] if shape else 'strata-engine')
+    for key in ('version','platform','backend','variant','build_id','min_driver','min_runtime'):
+        if getattr(m,key)!=item.get(key):raise ValueError('Engine manifest differs from feed: '+key)
+    if (m.shape or None)!=shape or set(m.archs)!=set(item['archs']):raise ValueError('Wrong engine geometry or architecture')
+    signing.install_component_verifier(signing.load_trusted_keys(environ={}))
+    if ec.verify_signature(m,{ec.ENV_REQUIRE_SIGNED:'1'})!='verified':raise ValueError('Unverified engine signature')
+    ec.verify(m,full=full)
+    return m
+
+
+def install(root,item,archive):
+    from strata_control import updater
+    root=Path(root);dst=location(root,item);root.mkdir(parents=True,exist_ok=True)
+    if dst.exists():
+        verify(dst,item,full=True)
+        return dst
+    # Only our own TemporaryDirectory is cleaned. No updates in place.
+    with tempfile.TemporaryDirectory(prefix='.install-',dir=root) as tmp:
+        stage=Path(tmp)/'engine'; file=Path(archive)
+        if not file.is_file() or file.stat().st_size!=item['size'] or hash_file(file)!=item['sha256']:
+            raise ValueError('Engine archive does not match signed feed')
+        updater.extract(file,stage,item['format'],item['installed_bytes'])
+        verify(stage,item,full=True)
+        try:stage.rename(dst)
+        except FileExistsError:verify(dst,item,full=True)
+    return dst
+
+
+def main():
+    from portable_feed_catalog import frozen,select
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('action',choices=['list','verify','install','download'])
+    p.add_argument('--store',type=Path,default=ROOT/'optional-engines');p.add_argument('--shape')
+    p.add_argument('--backend',default='cuda');p.add_argument('--variant',default='cuda13');p.add_argument('--archive',type=Path)
+    a=p.parse_args();c=frozen()
+    if a.action=='list':print(json.dumps(list(c.values()),indent=2));return
+    item=select(c,a.shape,a.backend,a.variant)
+    if a.action=='download':
+        # 'download' is an explicit user action. Reuse a locally verified component.
+        dst=location(a.store,item)
+        if dst.exists():
+            verify(dst,item,full=True)
+            path=dst
+        else:
+            from portable_download import download
+            cache=a.store/'.downloads'
+            if cache.is_symlink() or getattr(cache,'is_junction',lambda:False)():
+                raise ValueError('Linked engine download cache')
+            archive=cache/item['name']
+            print(f"Downloading {item['name']} ({item['size']:,} bytes)",flush=True)
+            download(item['url'],archive,item['size'],item['sha256'],workers=4,chunk_mib=16)
+            path=install(a.store,item,archive)
+    elif a.action=='install':
+        if not a.archive:p.error('install requires --archive; no file is downloaded automatically')
+        path=install(a.store,item,a.archive)
+    else:
+        path=location(a.store,item);verify(path,item,full=True)
+    print(json.dumps({'directory':str(path),'asset':item['name'],'sha256':item['sha256']}))
+
+if __name__=='__main__':main()

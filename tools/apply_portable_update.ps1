@@ -410,6 +410,16 @@ try {
     }
     # Back up old managed files before installing any new files. This permits a
     # managed file to become a directory, or an entirely managed directory a file.
+    # Legacy plans may still point to a different drive. Never start moving files
+    # across volumes if a complete backup will not fit.
+    $sourceVolume = [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($plan.root))
+    $backupVolume = [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($plan.backup))
+    if (!$sourceVolume.Equals($backupVolume, [StringComparison]::OrdinalIgnoreCase)) {
+        $required = [int64](Get-Item -LiteralPath $installedManifestPath).Length
+        foreach ($entry in $plan.old) { $required += [int64]$entry.size }
+        $volume = [IO.DriveInfo]::new($backupVolume)
+        if ($volume.AvailableFreeSpace -lt $required) { throw ("Not enough free space for rollback backup on {0}: need {1} bytes. Installation not changed." -f $backupVolume,$required) }
+    }
     $backupCount = 0
     $backupTotal = $plan.old.Count + 1
     ReportProgress 'Backing up installed files' 0 $backupTotal

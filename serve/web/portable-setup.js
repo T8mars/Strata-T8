@@ -3,7 +3,7 @@ const $ = id => document.getElementById(id);
 const token = document.querySelector('meta[name="strata-setup-token"]').content;
 let initialized = false, redirect = new URLSearchParams(location.search).get("enter") === "1", state = null, polling = false, choosing = false, preparedPath = null;
 let updateStartedAt = 0;
-let selectedFamily = null, qwenSettings = null;
+let selectedFamily = null, qwenSettings = null, shapeSelected = false;
 let confirmedPort = null;
 async function api(path, body) {
   const options = {headers: {"X-Strata-Setup-Token": token}, cache: "no-store"};
@@ -99,6 +99,9 @@ function render(current) {
     $("model-path").value = d.path || ""; $("port").value = d.port; $("context").value = String(d.context);
     confirmedPort = d.port;
     $("backend").value = d.backend; $("vision").value = d.vision; $("native-video").checked = d.native_video;
+    if ($('q4-mtp')) $('q4-mtp').checked = d.qwen4_mtp === 'on';
+    if ($('q4-loop')) $('q4-loop').checked = d.qwen4_loop === 'on';
+    if ($('runtime-lane')) $('runtime-lane').value = d.runtime_lane || 'compat';
     $('deepseek-speed').value = d.speed || 'full';
     if (current.model) applyModelCapabilities(current.model);
     $("browse").hidden = !current.folder_picker;
@@ -106,7 +109,8 @@ function render(current) {
     $('api-scope').value = current.network?.scope || 'local';
     for (const option of $("vision").options) if (["gpu", "cpu"].includes(option.value)) {
       option.disabled = current.model?.family === 'deepseek41'
-        ? option.value === 'cpu' || !current.model.vision_available : !current.vision_available;
+        ? option.value === 'cpu' || !current.model.vision_available : current.model?.shape_engine
+        ? option.value === 'gpu' || !current.model.vision_available : !current.vision_available;
     }
     initialized = true;
   }
@@ -124,6 +128,7 @@ function render(current) {
   $('clear-network-key').disabled = blocked || $('api-scope').value === 'lan';
   $('network-key-status').textContent = current.network?.api_key_configured ? '已有密钥；页面不回显。留空保留，填写新值则替换。' : '尚未设置密钥。局域网模式必须先设置。';
   for (const id of ["model-path", "browse", "check", "scan", "port", "context", "backend", "vision", "native-video", "deepseek-speed", "save"]) $(id).disabled = blocked;
+  if (shapeSelected || selectedFamily === 'deepseek41' || (!$('runtime-lane-field')?.hidden && $('runtime-lane')?.value === 'standard')) $('native-video').disabled = true;
   for (const id of ["download-path", "download-consent", "prepare"]) $(id).disabled = blocked || current.running;
   for (const button of $("candidates").querySelectorAll(".candidate-select")) button.disabled = blocked;
   $("running-notice").hidden = !current.running;
@@ -235,7 +240,7 @@ async function scan() {
 async function check() {
   clearError();
   const requested = $("model-path").value.trim();
-  try { const result = await api("/api/check", {path: requested}); if ($("model-path").value.trim() !== requested) return; $("model-path").value = result.model.path; applyModelCapabilities(result.model); markSelectedModel(); $("check-result").textContent = "检查通过 · " + result.model.label + (result.model.text_only ? " · 当前模型包支持文本；图片和视频请选择 Qwen" : " · 模型与辅助文件完整"); $("check-result").hidden = false; }
+  try { const result = await api("/api/check", {path: requested}); if ($("model-path").value.trim() !== requested) return; $("model-path").value = result.model.path; applyModelCapabilities(result.model); markSelectedModel(); $("check-result").textContent = "检查通过 · " + result.model.label + (result.model.text_only ? " · 当前目录仅支持文本；使用视觉需添加与此模型匹配的投影器" : " · 模型与辅助文件完整"); $("check-result").hidden = false; }
   catch (e) { if ($("model-path").value.trim() !== requested) return; $("check-result").hidden = true; fail(e); }
 }
 function applyModelCapabilities(model) {
@@ -257,6 +262,23 @@ function applyModelCapabilities(model) {
     $('native-video').checked = saved.native; $('backend').value = saved.backend;
     for (const option of $('vision').options) if (['gpu','cpu'].includes(option.value)) option.disabled = !state?.vision_available;
   }
+  if ($('q4-sidecars')) $('q4-sidecars').hidden = model.family !== 'qwen4-35b-a3b';
+  shapeSelected = !!model.shape_engine;
+  const regular = ['qwen','qwen36'].includes(model.family) && !shapeSelected;
+  const standard = regular && $('runtime-lane')?.value === 'standard';
+  if (standard) $('native-video').checked = false;
+  if ($('runtime-lane-field')) $('runtime-lane-field').hidden = !regular;
+  if ($('shape-install')) $('shape-install').hidden = !shapeSelected && !(regular && $('runtime-lane')?.value === 'standard');
+  if (shapeSelected) {
+    $('native-video').checked = false;
+    if ($('vision').value === 'gpu') $('vision').value = model.vision_available ? 'cpu' : 'no';
+    if (!model.vision_available) $('vision').value = 'no';
+  }
+  if (model.family !== 'deepseek41') {
+    for (const option of $('vision').options) if (['gpu','cpu'].includes(option.value))
+      option.disabled = shapeSelected ? option.value === 'gpu' || !model.vision_available : !state?.vision_available;
+  }
+  $('native-video').disabled = shapeSelected || standard || model.family === 'deepseek41';
   selectedFamily = model.family || 'qwen'; // Older launchers omit the family for Qwen cards.
 }
 $("model-path").oninput = () => { $("check-result").hidden = true; markSelectedModel(); clearError(); };
@@ -277,6 +299,12 @@ async function importSelectedModel() {
     const checked = await api('/api/check', {path:$('model-path').value.trim()});
     applyModelCapabilities(checked.model);
     const payload = {path: checked.model.path, port: Number($("port").value), context: Number($("context").value), vision: $("vision").value, backend: $("backend").value, native_video: $("native-video").checked};
+    if (checked.model.family === 'qwen4-35b-a3b') {
+      payload.qwen4_mtp = $('q4-mtp').checked ? 'on' : 'off';
+      payload.qwen4_loop = $('q4-loop').checked ? 'on' : 'off';
+    }
+    if (['qwen','qwen36'].includes(checked.model.family) && !checked.model.shape_engine && $('runtime-lane'))
+      payload.runtime_lane = $('runtime-lane').value;
     if (checked.model.family === 'deepseek41') payload.speed = $('deepseek-speed').value;
     try { await api("/api/import", payload); }
     catch (error) {
@@ -370,6 +398,38 @@ $('asr-browse').onclick = async () => {
   catch(e) { $('asr-settings-status').textContent = e.message; }
   finally { $('asr-browse').disabled=false; }
 };
+
+let plannedEngine = null;
+if ($('shape-plan')) $('shape-plan').onclick = async () => {
+  plannedEngine = null; $('shape-install-go').disabled = true;
+  const input = {path:$('model-path').value.trim(),backend:$('backend').value};
+  try {
+    const item = await api('/api/engine/plan',input);
+    if (input.path !== $('model-path').value.trim() || input.backend !== $('backend').value) return;
+    $('shape-info').textContent = item.name + ' · 下载 ' + (item.size/1048576).toFixed(0) +
+      ' MiB · 安装 ' + (item.installed_bytes/1048576).toFixed(0) + ' MiB。填写本地包路径则不使用网络。';
+    plannedEngine = {...input,sha256:item.sha256}; $('shape-install-go').disabled = false;
+  } catch(e) { fail(e); }
+};
+if ($('shape-install-go')) $('shape-install-go').onclick = async () => {
+  if (!plannedEngine || plannedEngine.path !== $('model-path').value.trim() || plannedEngine.backend !== $('backend').value) {
+    $('shape-info').textContent = '选择已变更，请重新检查。'; return;
+  }
+  $('shape-install-go').disabled = true;
+  try { await api('/api/engine/install',{...plannedEngine,accept:true,archive:$('shape-archive').value.trim()}); }
+  catch(e) { fail(e); }
+};
+
+if ($('runtime-lane')) $('runtime-lane').onchange = () => {
+  const standard = $('runtime-lane').value === 'standard';
+  $('shape-install').hidden = !standard;
+  if (standard) $('native-video').checked = false;
+  $('native-video').disabled = standard;
+  plannedEngine=null; $('shape-install-go').disabled=true;
+};
+
+if ($('q4-mtp')) $('q4-mtp').onchange = () => { if ($('q4-mtp').checked) $('q4-loop').checked = false; };
+if ($('q4-loop')) $('q4-loop').onchange = () => { if ($('q4-loop').checked) $('q4-mtp').checked = false; };
 loadAsrSettings();
 poll();
 scan();

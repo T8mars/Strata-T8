@@ -32,6 +32,10 @@ def runtime_context(svc, root):
              'serve/media_jobs.py', 'serve/media_worker.py', 'serve/web/app.js',
              'serve/web/video-analysis.js', 'serve/web/speech-analysis.js',
              'tools/strata_video.py', 'asr-settings.json'}
+    names.update({'serve/portable_media.py', 'serve/portable_http_body.py'})
+    if getattr(svc, 't8_component_server', False):
+        names.update({'tools/portable_modern_server.py', 'data/portable-upstream.lock.json',
+                      'vendor/strata/terminal/serve/server.py'})
     names.update(path.relative_to(root).as_posix() for path in (root / 'serve/asr').rglob('*.py'))
     for name in sorted(names):
         path = root / name

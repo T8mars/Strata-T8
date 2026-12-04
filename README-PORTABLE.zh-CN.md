@@ -8,6 +8,18 @@
 
 DeepSeek 使用独立引擎和模型目录，默认完整质量与文本模式。具备完整视觉塔的 pack 可在运行设置中开启 GPU 图片识别；视频与语音融合使用 Qwen。[DeepSeek 安装与路径](docs/DEEPSEEK-T8.zh-CN.md)。
 
+## 新模型（本地 0.2.26 适配）
+
+**Qwen4-35B-A3B：** 本机已验证 Unsloth `UD-Q4_K_XL` 的两片 GGUF。文本需要两片；图片和抽帧视频另需同一发布的 `mmproj-BF16.gguf`。不要使用 Qwen3.8 或其他家族的投影器。来源：[ModelScope](https://modelscope.cn/models/unsloth/Qwen4-35B-A3B-GGUF) · [Hugging Face 固定修订](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/85a51187d937d87d799be9a10fa30732ee31432c)。
+
+1. 将两片 GGUF（及可选投影器）放在同一个独立目录。主模型不放进程序目录，亦不随包分发。
+2. 双击 **Strata-T8.exe**，选择该目录并检查。展开“新版模型专用引擎”，核对名称和大小，可下载匹配的签名引擎，或导入离线 `.tar.gz`。这一步不下载模型。
+3. 选择 CPU 视觉或仅文本，点击“保存并进入”。首次准备会在模型目录旁的 `.strata-t8-cache` 生成可复用索引；不要删原始 GGUF。客户端使用设置页可复制的 ID；本量化为 `qwen4-35b-a3b-ud-q4_k_xl`，以当前服务的 `/v1/models` 为准。
+
+Qwen4 GGUF 在本机使用**抽帧**，不是原生时序编码。打开视频设置、勾选语音转录后，CPU 转录器按时间戳把对白与画面一起送入模型；默认不转录。旧 Qwen 的 T8 原生视频仍走原来的 CUDA 引擎和读头。DeepSeek V4.1 保留独立旧引擎；不要用新版 Control 替换它。
+
+Inkling 2 Mini、Ling-3.2-Air、Tencent Hy4-Flash 本轮仅做代码和无权重检查，未下载真机推理权重。Hy4 AngelSlim GGUF 只走 NVIDIA CUDA 13 通用引擎，不能用 Hy4 的 `.strata` 专用引擎。家族来源、格式和可选文件以 [上游 v0.2.26](https://github.com/Niko1221/Strata/releases/tag/v0.2.26) 为准。感谢上游 Strata、模型作者及 Unsloth。
+
 ## 开始使用
 
 1. 解压到可写的 SSD 目录，不要在压缩包内运行。
@@ -101,3 +113,5 @@ NVIDIA 原生双帧编码需主动启用：`START-HERE.bat --native-video`；关
 | 在线 AI 应用 | [在线 AI 应用](https://www.runninghub.ai/zh-cn/user-center/1907375370302308353/userPost?inviteCode=rh-v1121) |
 | ComfyUI 整合包 | [ComfyUI 整合包](https://pan.quark.cn/s/264edb7e36bd) |
 | Hugging Face | [Hugging Face](https://huggingface.co/t8star) |
+
+**本地可选扩展：** Qwen4 的 MTP 与 Loop 默认关闭。需要时在模型运行设置中单独勾选；不下载辅助权重。GGUF 的 MTP 使用模型目录下已制备的 `mtp-rt/`，原生档使用匹配的 `Qwen4-35B-A3B-MTP.strata`；Loop 使用同目录经校验的 `Qwen4-35B-A3B-Loop.safetensors`，仅限上游支持的后端。Windows 两项不同时启用。Qwen3.6、Ornith 可选择含对应 GGUF 的目录，视觉文件必须是该家族的投影器。

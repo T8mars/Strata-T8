@@ -145,6 +145,9 @@ def main():
     for name in ['serve', 'tools', 'ref', 'strata_control', 'strata_cli', 'bench/prompts']:
         copy_source(name)
     copy_source('licenses')
+    if (ROOT/'data/portable-upstream.lock.json').is_file():
+        from portable_vendor_payload import stage
+        stage(ROOT,TARGET)
     if features.get('video_sampling_cpu'):
         verify_video_runtime(TARGET)
     if features.get('bundled_asr_cpu'):
