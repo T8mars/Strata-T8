@@ -334,19 +334,39 @@ class NativeBuildDelivery(TemporaryInstallation):
 
     def test_real_package_checks_source_and_stage_and_contains_video_components(self):
         meta, out = self.package_fixture()
-        # Exact wheel bytes are verified independently below. This small build
-        # isolates packaging behavior and proves both runtime gates are called.
+        target = out/archive_name(meta['version']).removesuffix('.zip')
+        meta['python_version'] = '3.12.10'
+        packaged = target/'runtime/python/python.exe'
+        # Engine binaries and Python are fixtures. Emulate only the staged
+        # interpreter's metadata reply; Git, staging and ZIP checks run for real.
+        put(self.root, 'runtime/python/python.exe', b'fixture runtime, not executable')
+        runtime_version = '3.12.10 (staged fixture)'
+        dependencies = {'staged-only-dependency': '1.2.3'}
+        calls = []
+        real_check_output = subprocess.check_output
+
+        def fixture_output(argv, *args, **kw):
+            if Path(argv[0]) == packaged:
+                self.assertEqual(Path(kw['cwd']), target)
+                self.assertEqual(list(argv[1:-1]), ['-I', '-B', '-X', 'utf8', '-c'])
+                calls.append(packaged)
+                return json.dumps([runtime_version, dependencies]).encode('utf-8')
+            return real_check_output(argv, *args, **kw)
+
         with local_git_environment(), \
              mock.patch.multiple(builder, ROOT=self.root, META=meta, OUT=out, TARGET=out/'unused', DOCS=()), \
              mock.patch.object(builder, 'source_version', return_value='0.1.42'), mock.patch.object(builder, 'patch_engine'), \
+             mock.patch.object(builder.subprocess, 'check_output', side_effect=fixture_output), \
              mock.patch.object(video_runtime, 'verify', return_value={}) as verify, \
              mock.patch.object(sys, 'argv', ['build_portable.py', '--edition', 'Portable-NoModels']):
             builder.main()
-        target = out/archive_name(meta['version']).removesuffix('.zip')
+        self.assertEqual(calls, [packaged])
         self.assertEqual(verify.call_args_list, [mock.call(self.root), mock.call(target)])
         archive = out/archive_name(meta['version'])
         self.assertTrue(archive.is_file())
         manifest = portable.read_json(target/'PACKAGE-MANIFEST.json')
+        self.assertEqual(manifest['python'], runtime_version)
+        self.assertEqual(manifest['dependencies'], dependencies)
         required = {'serve/video.py', 'tools/strata_video.py', 'runtime/VIDEO-DEPENDENCIES.json',
                     'licenses/video/NOTICE.md', 'licenses/video/sources.json', 'licenses/video/COPYING.LGPLv3',
                     'engine/BUILD.json', 'engine/strata.exe', 'engine/strata-vision.exe', 'engine-hip/BUILD.json'}
