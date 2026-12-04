@@ -190,9 +190,16 @@ def main():
     for name in DOCS:
         shutil.copy2(ROOT/'docs'/name, TARGET/'docs'/name)
     # Preserve third-party licensing; ROCm/wheels already carry their license directories.
-    versions = {d.metadata['Name']: d.version for d in importlib.metadata.distributions()}
+    # A maintainer may invoke this script from Conda or another Python. The
+    # manifest describes the copied runtime, never the workstation that built it.
+    probe = ("import sys,json,importlib.metadata as m;"
+             "print(json.dumps([sys.version,{d.metadata['Name']:d.version for d in m.distributions()}]))")
+    runtime_python, versions = json.loads(subprocess.check_output(
+        [str(TARGET/'runtime/python/python.exe'), '-I', '-B', '-X', 'utf8', '-c', probe], cwd=TARGET))
+    if runtime_python.split()[0] != META['python_version']:
+        raise ValueError('The packaged Python does not match the portable runtime pin')
     save = {'version': META['version'], **identity, 'source_commit': subprocess.check_output(['git','rev-parse','HEAD'], cwd=ROOT, text=True).strip(),
-            'python': sys.version, 'edition': edition, 'weights': weights, 'models_included': weights['vision'], 'dependencies': versions,
+            'python': runtime_python, 'edition': edition, 'weights': weights, 'models_included': weights['vision'], 'dependencies': versions,
             'gguf_source': json.loads((TARGET/'third_party/llama.cpp/UPSTREAM.json').read_text(encoding='utf-8')),
             'engines': {backend: json.loads((TARGET/f'{backend}/BUILD.json').read_text()) for backend in backends},
             'files': []}
