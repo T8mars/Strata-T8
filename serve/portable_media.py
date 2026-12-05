@@ -62,7 +62,8 @@ def media_post(self, path, req, svc, ROOT, video_store, RequestCancelled):
             result = video_store.checkpoint(req.get('owner'), req.get('id'), req.get('revision'),
                                             req.get('state'), runtime_context(svc,ROOT))
         else:
-            result = video_store.create(req.get('owner'), req.get('source_id'), req.get('config'), runtime_context(svc,ROOT))
+            result = video_store.create(req.get('owner'), req.get('source_id'), req.get('config'),
+                                        runtime_context(svc,ROOT), initial_speech=req.get('initial_speech'))
         self._json(200,result)
         return
     if path in ('/v1/video/sample', '/v1/video/transcribe', '/v1/audio/transcribe'):

@@ -157,4 +157,82 @@ class VideoTasks(unittest.TestCase):
         self.assertEqual(adaptive.manifest['sampling']['end_s'],8)
 
 
+    def test_third_audit_atomic_initial_transcript_survives_immediate_restart(self):
+        source=self.store.upload(OWNER,base64.b64encode(b'original').decode(),persistent=True)
+        config={'plan':PLAN,'question':'describe','asr':True}
+        speech={'contract_version':1,'timeline':'input','status':'complete','source':'provided_subtitle',
+                'timing_precision':'provided','cues':[{'id':'manual-1','start_s':1,'end_s':2,'text':'manual cue'}]}
+        created=self.store.create(OWNER,source['id'],config,'engine-a',initial_speech=speech)
+        self.assertEqual(created['revision'],0)
+        restarted=VideoStore(self.root,clock=lambda:self.time[0])
+        restored=restarted.get(OWNER,created['id'],'engine-a')
+        self.assertEqual(restored['state']['speech'],speech)
+        self.assertEqual(restored['state']['notes'],[])
+        invalid={**speech,'cues':[dict(speech['cues'][0],end_s=0)]}
+        with self.assertRaises(ValueError):
+            self.store.create(OWNER,source['id'],config,'engine-a',initial_speech=invalid)
+        self.assertEqual([row['id'] for row in self.store.list(OWNER)['tasks']],[created['id']])
+
+    def test_third_audit_checkpoint_cannot_rewrite_confirmed_frame_times(self):
+        _,task=self.create()
+        saved=self.store.checkpoint(OWNER,task['id'],0,self.state(),'engine-a')
+        state=self.state()
+        state['times']=[.2,3.5]
+        with self.assertRaisesRegex(ValueError,'frame times cannot be rewritten'):
+            self.store.checkpoint(OWNER,task['id'],1,state,'engine-a')
+        self.assertEqual(self.store.get(OWNER,task['id'],'engine-a')['state'],saved['state'])
+
+    def test_third_audit_completed_checkpoint_cannot_lose_evidence(self):
+        _,task=self.create()
+        state={'notes':[{'start_s':s['start_s'],'end_s':s['end_s'],'frames':1,'text':'confirmed'} for s in PLAN['segments']],
+               'times':[0,4,8],'empty_segments':0,'phase':'complete','evidence':'full video evidence'}
+        self.store.checkpoint(OWNER,task['id'],0,state,'engine-a')
+        reverted={k:v for k,v in state.items() if k!='evidence'}
+        reverted['phase']='observe'
+        with self.assertRaisesRegex(ValueError,'Completed video evidence cannot be rewritten'):
+            self.store.checkpoint(OWNER,task['id'],1,reverted,'engine-a')
+        actual=self.store.get(OWNER,task['id'],'engine-a')
+        self.assertEqual(actual['state'],state)
+        self.assertEqual(actual['revision'],1)
+
+
+
+    def test_third_audit_initial_speech_is_published_via_http_before_any_checkpoint(self):
+        import serve.server as server
+        tokenizer=ByteTokenizer()
+        engine=MockEngine(tokenizer,'must not infer')
+        service=Service(engine,tokenizer,ChatTemplate(Path(server.__file__).with_name('chat_template.jinja')))
+        service.api_key='fixture-secret'
+        speech={'contract_version':1,'timeline':'input','status':'complete','source':'provided_subtitle',
+                'timing_precision':'provided','cues':[{'id':'cue-1','start_s':1,'end_s':2,'text':'retained via HTTP'}]}
+        with mock.patch.object(server,'ROOT',self.root),mock.patch.object(engine,'generate',side_effect=AssertionError('must not infer')):
+            http=serve(service,port=0)
+            def post(path,body):
+                request=urllib.request.Request(f'http://127.0.0.1:{http.server_port}/v1/video/'+path,
+                    data=json.dumps({**body,'owner':OWNER}).encode(),
+                    headers={'Content-Type':'application/json','Authorization':'Bearer fixture-secret'})
+                try:
+                    with urllib.request.urlopen(request,timeout=10) as response:
+                        return response.status,json.loads(response.read())
+                except urllib.error.HTTPError as error:
+                    return error.code,json.loads(error.read())
+            try:
+                status,source=post('sources',{'data':base64.b64encode(b'original').decode()})
+                self.assertEqual(status,200)
+                status,task=post('tasks',{'source_id':source['id'],'config':{'plan':PLAN,'asr':True},'initial_speech':speech})
+                self.assertEqual(status,200,task)
+                status,saved=post('tasks/get',{'id':task['id']})
+                self.assertEqual(status,200,saved)
+                self.assertEqual(saved['revision'],0)
+                self.assertEqual(saved['state']['speech'],speech)
+                wrong=copy.deepcopy(saved['state'])
+                wrong['speech']['cues'][0]['text']='incorrect replacement'
+                status,rejected=post('tasks/checkpoint',{'id':task['id'],'revision':0,'state':wrong})
+                self.assertEqual(status,400,rejected)
+                self.assertIn('Committed speech evidence',rejected['error']['message'])
+                self.assertEqual(post('tasks/get',{'id':task['id']})[1]['state']['speech'],speech)
+            finally:
+                http.shutdown()
+                http.server_close()
+
 if __name__=='__main__':unittest.main()

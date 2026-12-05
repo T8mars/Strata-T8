@@ -413,12 +413,18 @@ class VideoStore:
                 self.active[identity] -= 1
                 if not self.active[identity]:self.active.pop(identity)
 
-    def create(self, owner, source, config, context):
+    def create(self, owner, source, config, context, *, initial_speech=None):
         if not isinstance(config, dict) or set(config)-{'plan','question','mode','sampling','name','asr','continuity'}:
             raise ValueError('Invalid video task configuration')
         validate_plan(config.get('plan'))
         if not isinstance(config.get('question', ''), str) or len(config.get('question', '')) > 16384:
             raise ValueError('Video task question exceeds its budget')
+        state = {'notes':[], 'times':[], 'empty_segments':0, 'phase':'observe'}
+        if initial_speech is not None:
+            if config.get('asr') is not True:
+                raise ValueError('Initial speech requires an audio-enabled video task')
+            state['speech'] = initial_speech
+            validate_state(state, config['plan'])
         with self.lock, self.source(source, owner, verify=True) as (_, record):
             if len(list(self.root.glob('*.task.json'))) >= 128:
                 raise ValueError('Too many saved video tasks; clear an older task')
@@ -426,7 +432,7 @@ class VideoStore:
             fingerprint = digest({'source':record['sha256'], 'config':config, 'context':context})
             task = {'id':identity, 'owner':self._owner(owner), 'source_id':source, 'source_sha256':record['sha256'],
                     'config':config, 'context':context, 'fingerprint':fingerprint, 'revision':0,
-                    'state':{'notes':[], 'times':[], 'empty_segments':0, 'phase':'observe'},
+                    'state':state,
                     'expires':self.clock()+TTL}
             record.update(persistent=True, expires=task['expires'])
             self._record_space({self._path(source, '.source.json'):record,
@@ -456,9 +462,17 @@ class VideoStore:
             if type(revision) is not int or revision != task['revision']:
                 raise ValueError('Video progress changed in another page; reload saved tasks')
             validate_state(state, task['config']['plan'])
-            old = task['state'].get('notes', [])
+            previous = task['state']
+            old = previous.get('notes', [])
             if len(state.get('notes', [])) < len(old) or state.get('notes', [])[:len(old)] != old:
                 raise ValueError('Committed video windows cannot be rewritten')
+            original_times = previous.get('times', [])
+            if state.get('times', [])[:len(original_times)] != original_times:
+                raise ValueError('Committed frame times cannot be rewritten')
+            if 'speech' in previous and state.get('speech') != previous['speech']:
+                raise ValueError('Committed speech evidence cannot be rewritten')
+            if previous.get('phase') == 'complete' and state != previous:
+                raise ValueError('Completed video evidence cannot be rewritten')
             task.update(state=state, revision=revision+1, expires=self.clock()+TTL, owner=self._owner(owner), context=context)
             source = self._record(task['source_id'], owner, '.source.json')
             source['expires'] = task['expires']

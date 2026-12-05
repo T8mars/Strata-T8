@@ -924,3 +924,81 @@ test('verbose valid summaries compact to a result without reobserving or losing 
   assert.equal(t.notes.length,4);assert.ok(t.notes.every(n=>n.text===original));
   assert.equal(t.coverage.analysis_completed,true);
 });
+
+
+function thirdAuditResumeUI(ui,task) {
+  ui.context.document={createElement:()=>element()};
+  ui.context.StrataVideoTasks={token:()=> 'a'.repeat(64),call:async(path,body)=>{
+    if(path.endsWith('/list'))return {tasks:[{...task,completed:task.state.notes.length,phase:task.state.phase}]};
+    if(path.endsWith('/checkpoint'))return {...task,revision:body.revision+1,state:structuredClone(body.state)};
+    return structuredClone(task);
+  }};
+  vm.runInContext(source.slice(source.indexOf("if ($('video-task-refresh'))"),source.indexOf("$('video-mode').addEventListener")),ui.context);
+  return (async()=>{await ui.fields['video-task-refresh'].onclick();await ui.fields['video-task-list'].children[0].children[1].onclick();})();
+}
+function thirdAuditTask(phase) {
+  const plan=V.plan({source:{duration_s:4}},{sampling_fps:2,max_frames:4});
+  const notes=phase==='complete'?plan.segments.map(s=>({start_s:s.start_s,end_s:s.end_s,frames:1,text:'saved visual'})):[];
+  return {id:'task',source_id:'source',revision:7,
+    config:{plan,question:'分析动作',mode:'frames',name:'clip.mp4',sampling:{segmented:true,sampling_fps:2,max_frames:4,end_s:4}},
+    state:{notes,times:notes.map(n=>n.start_s),empty_segments:0,phase,...(phase==='complete'?{evidence:'observed saved evidence'}:{})}};
+}
+test('third audit opens a completed task even when decoding a frame would fail',async()=>{
+  const ui=videoPage();installChat(ui);
+  const task=thirdAuditTask('complete');const original=ui.context.fetch;
+  ui.context.fetch=async(url,options)=>{
+    if(url==='v1/video/sample'){ui.calls.push({url});return {ok:false,json:async()=>({error:{message:'decoder unavailable'}})};}
+    return original(url,options);
+  };
+  await thirdAuditResumeUI(ui,task);
+  assert.equal(ui.run('attachments.length'),1);
+  await ui.run('send()');
+  assert.equal(ui.calls.filter(c=>c.url==='v1/video/sample').length,0);
+  assert.equal(ui.calls.filter(c=>c.body?.stream).length,1);
+  assert.match(ui.calls.find(c=>c.body?.stream).body.messages[0].content,/observed saved evidence/);
+});
+test('third audit samples a zero-progress saved task only when Send starts analysis',async()=>{
+  const ui=videoPage();installChat(ui);
+  await thirdAuditResumeUI(ui,thirdAuditTask('observe'));
+  assert.equal(ui.calls.filter(c=>c.url==='v1/video/sample').length,0);
+  await ui.run('send()');
+  assert.deepEqual(ui.calls.filter(c=>c.url==='v1/video/sample').map(c=>c.body.start_s),[0,2]);
+  assert.equal(ui.calls.filter(c=>c.body?.stream).length,1);
+});
+test('third audit saves timed speech atomically at creation even if the task request is interrupted',async()=>{
+  const ui=videoPage();
+  ui.fields['video-processing'].value='segmented';ui.fields['video-duration'].value='2';
+  await ui.run("addVideo({name:'timed.mp4',size:100})");
+  ui.context.fixtureSpeech={contract_version:1,timeline:'input',status:'complete',source:'provided_subtitle',
+    cues:[{id:'manual-1',start_s:.5,end_s:1.75,text:'留下原对白'}]};
+  const seen=[];
+  ui.context.StrataVideoTasks={token:()=> 'a'.repeat(64),call:async(path,value)=>{
+    seen.push({path,value});
+    throw new Error('response interrupted after create');
+  }};
+  await assert.rejects(ui.run("Object.assign(attachments[0],{speech:fixtureSpeech,source_id:'temp-source',save_progress:true}); analyzeVideoSegments(attachments[0],'分析动作',{model:'fixture'},new AbortController().signal,()=>{})"),/response interrupted/);
+  assert.equal(seen.length,1);
+  assert.equal(seen[0].path,'v1/video/tasks');
+  assert.deepEqual(seen[0].value.initial_speech,ui.context.fixtureSpeech);
+});
+test('third audit truncated final SSE keeps observations and reports the answer was incomplete',async()=>{
+  const ui=videoPage();installChat(ui);
+  ui.fields['video-processing'].value='segmented';ui.fields['video-duration'].value='2';
+  await ui.run("addVideo({name:'dropped-stream.mp4',size:100})");
+  const original=ui.context.fetch;
+  ui.context.fetch=async(url,options)=>{
+    const body=JSON.parse(options.body);
+    if(!body.stream)return original(url,options);
+    let sent=false;
+    return {ok:true,body:{getReader:()=>({read:async()=>{
+      if(sent)return {done:true};sent=true;
+      return {done:false,value:new TextEncoder().encode('data: {"choices":[{"delta":{"content":"收到一半"}}]}\n\n')};
+    }})}};
+  };
+  await ui.run('send()');
+  const reply=ui.context.messages.at(-1);
+  assert.match(reply.text,/收到一半/);
+  assert.match(reply.text,/最终回答连接中断/);
+  assert.match(reply.text,/动作证据/);
+  assert.match(ui.context.messages[0].videoEvidence,/动作证据/);
+});

@@ -1295,6 +1295,7 @@ async function generateReply() {
   if (settings.mcp !== false && mcpInfo.tools > 0) body.strata_mcp = true;   // this server may run MCP tools for it
 
   let firstAt = null, thinkStart = null, usage = null, frame = 0;
+  let videoAnswerFailed = false;
   const paint = () => { frame = 0; updateAssistant(el, m, true); scrollDown(); };
   try {
     const speechVideo = messages[messages.length-2].videos?.[0];
@@ -1334,7 +1335,7 @@ async function generateReply() {
       throw new Error(msg);
     }
     const reader = r.body.getReader(), dec = new TextDecoder();
-    let buf = "";
+    let buf = "", streamDone = false, finishReason = null;
     for (;;) {
       const {value, done} = await reader.read();
       controller.signal.throwIfAborted();
@@ -1346,11 +1347,12 @@ async function generateReply() {
         buf = buf.slice(nl + 1);
         if (!line.startsWith("data:")) continue;              // ": keep-alive" comments while a long prompt is read
         const data = line.slice(5).trim();
-        if (data === "[DONE]") continue;
+        if (data === "[DONE]") { streamDone = true; continue; }
         let j;
         try { j = JSON.parse(data); } catch (e) { continue; }
         if (j.error) throw new Error(j.error.message || tr("toast.engineError", "the engine reported an error"));
         if (j.usage) usage = j.usage;
+        if (j.choices?.[0]?.finish_reason) finishReason = j.choices[0].finish_reason;
         if (j.strata_mcp) {
           onTool(m, j.strata_mcp);
           // an interjection waited for a running tool: it has its result now, so the answer can stop
@@ -1375,10 +1377,13 @@ async function generateReply() {
         if (!frame) frame = requestAnimationFrame(paint);
       }
     }
+    if (denseVideo && !streamDone) throw new Error('最终回答连接中断；已完成的分段记录仍然可用。');
+    if (denseVideo && finishReason === 'length') throw new Error('最终回答达到输出长度限制；已完成的分段记录仍然可用。');
   } catch (e) {
     if (e.name === "AbortError") m.stopped = true;
     else { m.error = e.message || String(e); toast("error", tr("toast.requestFailed", "The request failed"), m.error, 6000); }
     if (denseVideo) {
+      videoAnswerFailed = true;
       const state = denseVideo.analysis;
       m.text = (m.text || '') + `\n\n${m.stopped ? '视频分析已停止' : '视频分析未完成'}：已完成 ${state?.coverage?.completed_segments || 0}/${denseVideo.plan.segments.length} 段，已分析 ${state?.coverage?.sample_count || 0} 帧。` +
         (m.error ? `\n原因：${m.error}` : '') + (state?.notes?.length ? '\n\n已完成的分段观察：\n' + state.notes.map(n => `[${n.start_s.toFixed(3)}–${n.end_s.toFixed(3)} 秒]\n${n.text}`).join('\n\n') : '');
@@ -1411,7 +1416,7 @@ async function generateReply() {
   updateAssistant(el, m, false);
   saveChat();
   scrollDown();
-  settlePending(cut, !m.stopped && !m.error);
+  settlePending(cut, !m.stopped && !m.error && !videoAnswerFailed);
 }
 
 $("composer").onsubmit = (e) => { e.preventDefault(); send(); };
@@ -1612,7 +1617,8 @@ async function analyzeVideoSegments(video, question, body, signal, progress) {
     coverage:StrataVideoAnalysis.coverage(video.task.state.times,video.plan,video.task.state.notes.length,video.task.state.empty_segments),speech:video.task.state.speech};
   if(video.save_progress && !video.task) {
     if(!video.source_id||!tasks)throw new Error('保存进度需要支持原片复用的服务，请重新上传。');
-    video.task=await tasks.call('v1/video/tasks',{source_id:video.source_id,config:{plan:video.plan,question,mode,
+    video.task=await tasks.call('v1/video/tasks',{source_id:video.source_id,
+      ...(video.speech?{initial_speech:video.speech}:{}),config:{plan:video.plan,question,mode,
       sampling:{...video.sampling_options,generation:{model:body.model,max_tokens:body.max_tokens,temperature:body.temperature}},
       name:video.name,asr:!!video.speech,continuity:!!video.sampling_options.continuity}},headers,signal);
   }
@@ -1835,15 +1841,16 @@ if ($('video-task-refresh')) $('video-task-refresh').onclick=async()=>{
         if(busy){toast('warn','请先停止当前生成','保存的进度不会丢失。');return;}
         try {
           const saved=await StrataVideoTasks.call('v1/video/tasks/get',{id:task.id},headers);
+          if(busy){toast('warn','请先停止当前生成','保存的进度不会丢失。');return;}
           const config=saved.config,sampling={...config.sampling};delete sampling.generation;
-          const first=saved.state.notes.length<config.plan.segments.length?config.plan.segments[saved.state.notes.length]:config.plan.segments[0];
-          const response=await fetch('v1/video/sample',{method:'POST',headers:headers(true),body:JSON.stringify({
-            source_id:saved.source_id,owner:StrataVideoTasks.token(),mode:config.mode,...first,
-            ...(sampling.sampling_strategy?{sampling_strategy:sampling.sampling_strategy}:{}),allow_empty_segment:true})});
-          const sampled=await response.json();if(!response.ok)throw new Error(sampled.error?.message||'保存的原片无法读取。');
+          // The task handle already verifies the source. Decode only windows that
+          // the analysis actually needs, never a completed preview window.
+          const coverage=StrataVideoAnalysis.coverage(saved.state.times,config.plan,
+            saved.state.notes.length,saved.state.empty_segments);
           attachments=attachments.filter(a=>!a.kind.startsWith('video'));
-          attachments.push({kind:'video',name:config.name||'已保存的视频',...sampled,source_id:saved.source_id,
-            selected_mode:config.mode,sampling_options:sampling,plan:config.plan,save_progress:true,task:saved});
+          attachments.push({kind:'video',name:config.name||'已保存的视频',source_id:saved.source_id,
+            selected_mode:config.mode,sampling_options:sampling,plan:config.plan,save_progress:true,
+            task:saved,analysis:{coverage,notes:saved.state.notes}});
           $('video-fps').value=sampling.sampling_fps;$('video-start').value=sampling.start_s||0;
           $('video-duration').value=sampling.end_s===undefined?'':sampling.end_s-(sampling.start_s||0);$('video-processing').value='segmented';
           $('video-max-frames').value=sampling.max_frames+(sampling.continuity?1:0);
@@ -1918,7 +1925,7 @@ function renderAttachments() {
     const c = document.createElement("span");
     c.className = a.kind.startsWith('video') ? 'chip chip--video' : 'chip';
     c.innerHTML = icon(a.kind === "file" ? "attach" : "image", "st-icon st-icon--sm");
-    const coverage = a.manifest?.coverage;
+    const coverage = a.analysis?.coverage || a.manifest?.coverage;
     c.append(a.name + (coverage ? ` · ${videoCoverageText(a)}` : ''));
     const x = document.createElement("button");
     x.type = "button"; x.className = "st-btn st-btn--icon"; x.setAttribute("aria-label", tr("file.remove", "Remove"));

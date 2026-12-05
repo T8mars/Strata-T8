@@ -147,7 +147,7 @@
       if(segment.index<notes.length)continue;
       check(signal);
       notify({phase: 'sample', segment});
-      const sampled = segment.index === 0 ? first : await sample(segment);
+      const sampled = segment.index === 0 && first?.manifest ? first : await sample(segment);
       if(continuity && !previousFrame && segment.index>0) {
         const previousSample=await sample(p.segments[segment.index-1]);
         previousFrame=previousSample?.part?.frames?.at(-1)||null;
