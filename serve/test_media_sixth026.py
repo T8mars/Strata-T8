@@ -131,13 +131,14 @@ class DamagedSpeechCache(unittest.TestCase):
         self.complete_worker()
         self.manager.transcribe(io.BytesIO(b'fixture'))
         cancel = threading.Event()
-        read = Path.read_text
-        def corrupted(path, *args, **kwargs):
-            if path.parent.resolve() == (self.root/'.asr-cache').resolve():
+        read = Path.open
+        def corrupted(path, mode='r', *args, **kwargs):
+            if 'r' in mode and path.parent.resolve() == (self.root/'.asr-cache').resolve():
                 cancel.set()
-                return '{"junk":'+('['*10000)+'0'+(']'*10000)+'}'
-            return read(path, *args, **kwargs)
-        with mock.patch.object(Path, 'read_text', corrupted), \
+                data = '{"junk":'+('['*10000)+'0'+(']'*10000)+'}'
+                return io.BytesIO(data.encode()) if 'b' in mode else io.StringIO(data)
+            return read(path, mode, *args, **kwargs)
+        with mock.patch.object(Path, 'open', corrupted), \
                 mock.patch('subprocess.Popen', side_effect=AssertionError('cancelled cache must not start worker')):
             with self.assertRaises(InterruptedError):
                 self.manager.transcribe(io.BytesIO(b'fixture'), cancel=cancel)

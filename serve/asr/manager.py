@@ -123,6 +123,7 @@ class AsrManager:
                 raise
             except (ValueError,OSError,RecursionError):
                 pass  # Transcription does not depend on an optional cache.
+            check(cancel)  # Do not prepare a runtime or acquire a GPU after a cancelled read.
             python, build = config.runtime_paths(self.root,settings['device'])
             vad = config.vad_path(self.root, settings)
             self.update(phase='loading',cached=False)
