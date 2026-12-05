@@ -1002,3 +1002,130 @@ test('third audit truncated final SSE keeps observations and reports the answer 
   assert.match(reply.text,/动作证据/);
   assert.match(ui.context.messages[0].videoEvidence,/动作证据/);
 });
+
+test('fourth audit save progress from quick overview creates a real resumable plan',async()=>{
+  const ui=reusableVideoPage(), saved=[];
+  ui.fields['video-save-progress'].checked=true;
+  await ui.run("addVideo({name:'save-from-quick.mp4',size:100})");
+  assert.ok(ui.run('attachments[0].plan.segments.length')>0,'save progress must not silently remain a single-shot request');
+  const base=ui.context.StrataVideoTasks.call;
+  let task;
+  ui.context.StrataVideoTasks.call=async(path,value,...others)=>{
+    if(path==='v1/video/tasks'){
+      saved.push(value);
+      return task={id:'fixture-task',revision:0,state:{notes:[],times:[],phase:'observe',empty_segments:0}};
+    }
+    if(path==='v1/video/tasks/checkpoint')return task={...task,revision:task.revision+1,state:structuredClone(value.state)};
+    return base(path,value,...others);
+  };
+  const answer=await ui.run("analyzeVideoSegments(attachments[0],'save me',{model:'fixture'},new AbortController().signal,()=>{})");
+  assert.equal(saved.length,1);
+  assert.equal(task.state.phase,'complete');
+  assert.equal(answer.coverage.window_end_s,12);
+});
+test('fourth audit successful restore clears an unrelated failed upload so Send works',async()=>{
+  const ui=videoPage();installChat(ui);
+  await ui.run("addVideo({name:'too-big.mp4',size:129*1024**2})");
+  assert.match(ui.run('videoUploadError'),/128 MiB/);
+  await thirdAuditResumeUI(ui,thirdAuditTask('complete'));
+  assert.equal(ui.run('videoUploadError'),'');
+  await ui.run('send()');
+  assert.ok(ui.calls.find(c=>c.body?.stream));
+});
+test('fourth audit later saved-task selection wins if the old reply arrives last',async()=>{
+  const ui=videoPage();installChat(ui);ui.context.document={createElement:()=>element()};
+  const first=thirdAuditTask('complete'), second=thirdAuditTask('complete');
+  first.id='older-selection';first.config.name='first.mp4';
+  second.id='latest-selection';second.config.name='second.mp4';
+  const pending=new Map();
+  ui.context.StrataVideoTasks={call:async(path,value)=>{
+    if(path.endsWith('/list'))return {tasks:[first,second].map(t=>({...t,completed:t.state.notes.length,phase:'complete'}))};
+    return new Promise(resolve=>pending.set(value.id,resolve));
+  }};
+  vm.runInContext(source.slice(source.indexOf("if ($('video-task-refresh'))"),source.indexOf("$('video-mode').addEventListener")),ui.context);
+  await ui.fields['video-task-refresh'].onclick();
+  const rows=ui.fields['video-task-list'].children;
+  const firstClick=rows[0].children[1].onclick(),secondClick=rows[1].children[1].onclick();
+  pending.get(second.id)(second);await secondClick;
+  pending.get(first.id)(first);await firstClick;
+  assert.deepEqual(Array.from(ui.run('attachments.map(a=>a.task.id)')),[second.id]);
+});
+test('fourth audit restore does not discard a new video while the file is sampling',async()=>{
+  const ui=videoPage();installChat(ui);
+  ui.run("attachments.push({kind:'video_pending',name:'current-upload.mp4',controller:new AbortController()})");
+  await thirdAuditResumeUI(ui,thirdAuditTask('complete'));
+  assert.deepEqual(Array.from(ui.run('attachments.map(a=>a.name)')),['current-upload.mp4']);
+  assert.ok(ui.notices.some(n=>n[0]==='warn'));
+});
+test('fourth audit completed ASR clears the pending status poll',async()=>{
+  const ui=videoPage();const pending=new Map(),cleared=[];
+  ui.context.setTimeout=fn=>{const token=pending.size+1;pending.set(token,fn);return token;};
+  ui.context.clearTimeout=token=>{cleared.push(token);pending.delete(token);};
+  const original=ui.context.fetch;let publish;
+  ui.context.fetch=async(url,options)=>{
+    if(url!=='v1/video/transcribe')return original(url,options);
+    return new Promise(resolve=>{publish=resolve;});
+  };
+  const answer=ui.run("prepareVideoSpeech({encoded:'bytes',plan:{start_s:0,end_s:2}},new AbortController().signal,()=>{})");
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(pending.size,1);
+  const stale=pending.values().next().value;
+  publish({ok:true,json:async()=>({contract_version:1,timeline:'input',status:'no_speech',cues:[]})});
+  await answer;
+  assert.equal(cleared.length,1);
+  await stale();
+  assert.equal(ui.calls.filter(c=>c.url==='v1/asr/status').length,1);
+});
+
+test('fourth boundary quick preset or explicit single mode opts out of previously enabled saving',()=>{
+  const ui=videoPage();
+  ui.fields['video-save-progress'].checked=true;
+  ui.fields['video-save-progress'].onchange();
+  assert.equal(ui.fields['video-processing'].value,'segmented');
+  assert.equal(ui.run('videoSamplingOptions().segmented'),true);
+  ui.fields['video-preset'].value='8';
+  ui.fields['video-preset'].onchange();
+  assert.equal(ui.fields['video-processing'].value,'single');
+  assert.equal(ui.fields['video-save-progress'].checked,false);
+  assert.equal(ui.run('videoSamplingOptions().segmented'),undefined);
+  ui.fields['video-save-progress'].checked=true;
+  ui.fields['video-save-progress'].onchange();
+  ui.fields['video-processing'].value='single';
+  ui.fields['video-processing'].onchange();
+  assert.equal(ui.fields['video-save-progress'].checked,false);
+});
+test('fourth boundary a pending restore leaves video attached after a slow response',async()=>{
+  for(const race of ['a file was added','a message started generating']){
+    const ui=videoPage();installChat(ui);ui.context.document={createElement:()=>element()};
+    const task=thirdAuditTask('complete');let deliver;
+    ui.context.StrataVideoTasks={call:async(path)=>path.endsWith('/list')?
+      {tasks:[{...task,completed:task.state.notes.length,phase:'complete'}]}:
+      new Promise(resolve=>{deliver=resolve;})};
+    vm.runInContext(source.slice(source.indexOf("if ($('video-task-refresh'))"),source.indexOf("$('video-mode').addEventListener")),ui.context);
+    await ui.fields['video-task-refresh'].onclick();
+    const restoring=ui.fields['video-task-list'].children[0].children[1].onclick();
+    if(race==='a file was added')ui.run("attachments.push({kind:'video',name:'keep.mp4'})");
+    else ui.context.busy={controller:new AbortController()};
+    deliver(task);await restoring;
+    assert.equal(ui.run('attachments.some(a=>!!a.task)'),false,race);
+    if(race==='a file was added')assert.equal(ui.run('attachments[0].name'),'keep.mp4');
+  }
+});
+test('fourth boundary stopping ASR clears the watcher and never sends delayed status',async()=>{
+  const ui=videoPage();let timer,cleared=0;
+  ui.context.setTimeout=fn=>{timer=fn;return 42;};
+  ui.context.clearTimeout=id=>{if(id===42)cleared++;};
+  const original=ui.context.fetch;
+  ui.context.fetch=async(url,options)=>url==='v1/video/transcribe'?
+    new Promise((_resolve,reject)=>options.signal.addEventListener('abort',()=>reject(new DOMException('Cancelled','AbortError')),{once:true})):
+    original(url,options);
+  ui.context.signalOwner=new AbortController();
+  const answer=ui.run("prepareVideoSpeech({encoded:'bytes',plan:{start_s:0,end_s:2}},signalOwner.signal,()=>{})");
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(typeof timer,'function');
+  ui.context.signalOwner.abort();
+  await assert.rejects(answer,{name:'AbortError'});
+  assert.equal(cleared,1);
+  await timer();
+  assert.equal(ui.calls.filter(c=>c.url==='v1/asr/status').length,1);
+});
