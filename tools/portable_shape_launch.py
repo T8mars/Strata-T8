@@ -55,14 +55,15 @@ def preflight_temporal(portable, data, model, backend):
     temporal_files(root, arch=arch, backend=item['backend'], variant=item.get('variant'))
 
 
-def configure_shape(portable,data,model,context,backend,vision,port,native_video,speed,vision_tokens=None,q4_sidecars=None):
+def build_shape_config(portable,data,model,context,backend,vision,port,native_video,speed,vision_tokens=None,
+                       q4_sidecars=None, *, old=None, system=None):
+    """Build an offline engine config without saving user settings or selecting a web model."""
     if speed:raise ValueError('This family does not use DeepSeek speed tuning')
     if vision=='gpu':raise ValueError('Use the model-specific CPU reader for this shape; GPU vision is not verified')
     root=portable.ROOT; data=Path(data).resolve()
-    state=portable.read_state();cfg_path=portable.config_path({'portable_config':'strata-'+model['model_name']+'.json'})
-    old=portable.read_config(cfg_path) if cfg_path.exists() else {}
+    old = old or {}
     vision,q4_temporal=temporal_settings(model,old,vision,native_video)
-    system=portable.fingerprint(data)
+    if system is None:system=portable.fingerprint(data)
     item,card,arch=hardware(backend,model,system,frozen(root))
     with tempfile.TemporaryDirectory(prefix='.shape-config-',dir=root) as tmp:
         out=Path(tmp)/'configuration.json'
@@ -83,6 +84,15 @@ def configure_shape(portable,data,model,context,backend,vision,port,native_video
     if cfg['model_name']!=model['model_name'] or cfg['t8_component_sha256']!=item['sha256']:
         raise ValueError('Configuration identity mismatch')
     if vision_tokens and 'vision' in cfg:cfg['vision']['max_tokens']=int(vision_tokens)
+    return cfg
+
+
+def configure_shape(portable,data,model,context,backend,vision,port,native_video,speed,vision_tokens=None,q4_sidecars=None):
+    data=Path(data).resolve()
+    state=portable.read_state();cfg_path=portable.config_path({'portable_config':'strata-'+model['model_name']+'.json'})
+    old=portable.read_config(cfg_path) if cfg_path.exists() else {}
+    system=portable.fingerprint(data)
+    cfg=build_shape_config(portable,data,model,context,backend,vision,port,native_video,speed,vision_tokens,q4_sidecars,old=old,system=system)
     for name in ('api_key','host'):
         if name in old:cfg[name]=old[name]
     original=cfg_path.read_bytes() if cfg_path.is_file() else None

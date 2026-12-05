@@ -169,4 +169,37 @@ class OptionalPackaging(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'SHA256 mismatch'):rt.stage_for_package(source,fresh)
             self.assertFalse(fresh.exists())
 
+class ManagedQwen4(unittest.TestCase):
+    def test_managed_shape_uses_same_builder_without_selecting_web_model(self):
+        from tools import managed_config, portable_shape_launch
+        with tempfile.TemporaryDirectory() as tmp:
+            directory=Path(tmp).resolve(); root=directory/'pkg'; root.mkdir()
+            data=directory/'weights'; data.mkdir()
+            output=directory/'profile/service.json'
+            model={'family':'qwen4-35b-a3b','t8_shape_engine':True,
+                   'model_name':'qwen4-35b-a3b-openuncensored-q4_k_m'}
+            web=root/'portable-settings.json'; web.write_bytes(b'that file is not touched')
+            cfg={'t8_runtime':'strata-0.2.26','lib_dirs':[str(root/'signed')],
+                 'cwd':str(root/'vendor/terminal'),'args':['--max-context','4096','--qwen4-video'],
+                 'vision':{'qwen4_temporal':True}}
+            argv=['managed_config','--data-dir',str(data),'--output',str(output),
+                  '--vision','cpu','--context','4096','--qwen4-temporal']
+            portable=managed_config.portable
+            with patch.object(sys,'argv',argv), patch.object(portable,'ROOT',root), patch.object(portable,'STATE',web), \
+                 patch.object(portable,'environment_check'),patch.object(portable,'isolate_setup'), \
+                 patch.object(portable,'model_delivery',return_value=model), \
+                 patch.object(portable,'read_state',side_effect=AssertionError('Do not consult web model state')), \
+                 patch.object(portable_shape_launch,'build_shape_config',return_value=cfg) as build:
+                self.assertEqual(managed_config.main(),0)
+                build.assert_called_once_with(portable,data,model,4096,None,'cpu',None,True,None)
+            staged=json.loads(output.read_bytes())
+            self.assertEqual(staged['managed_server_entry'],'tools/portable_modern_server.py')
+            self.assertEqual(staged['cwd'],str(root/'vendor/terminal'))
+            self.assertEqual(staged['args'],['--max-context','4096','--qwen4-video'])
+            self.assertEqual(staged['lib_dirs'],[str(root/'signed')])
+            self.assertEqual(staged['host'],'127.0.0.1')
+            self.assertEqual(staged['parallel'],1)
+            self.assertEqual(web.read_bytes(),b'that file is not touched')
+
+
 if __name__=='__main__':unittest.main()

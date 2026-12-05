@@ -85,6 +85,7 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--vision', choices=['no', 'gpu', 'cpu'], default='gpu')
     parser.add_argument('--context', type=int, default=32768)
+    parser.add_argument('--qwen4-temporal', action='store_true', help='Opt in to the pinned Qwen4 video reader in CPU vision mode')
     args = parser.parse_args()
     if not 1024 <= args.context <= 131072:
         parser.error('--context must be between 1024 and 131072')
@@ -97,7 +98,15 @@ def main():
     model = portable.model_delivery(data)
     deepseek = model['family'] == 'deepseek41'
     context = min(args.context, 8192) if deepseek else args.context
-    if deepseek:
+    modern = bool(model.get('t8_shape_engine'))
+    if args.qwen4_temporal and (not modern or args.vision != 'cpu'):
+        raise RuntimeError('Managed Qwen4 temporal video requires the supported OpenUncensored model and CPU vision mode')
+    if modern:
+        from tools.portable_shape_launch import build_shape_config,server_entry
+        config = build_shape_config(portable,data,model,context,None,args.vision,None,args.qwen4_temporal,None)
+        config['managed_server_entry'] = server_entry(portable.ROOT,config).relative_to(portable.ROOT).as_posix()
+        libraries = config['lib_dirs']
+    elif deepseek:
         from tools.portable_deepseek import build_config
         _, config = build_config(portable, data, context=context, vision=args.vision)
         engine = portable.ROOT/'engine-dsv41'
@@ -116,20 +125,22 @@ def main():
         config['exe'] = str(engine/'strata.exe')
         libraries = (portable.upstream.hip_lib_dirs(engine) if backend == 'hip' else
                      [engine, *portable.upstream.cuda_lib_dirs(portable.upstream.config_toolkit(config))])
-    config.update(cwd=str(portable.ROOT), lazy_load=True, host='127.0.0.1', parallel=1,
+    config.update(cwd=config.get('cwd',str(portable.ROOT)) if modern else str(portable.ROOT),
+                  lazy_load=True, host='127.0.0.1', parallel=1,
                   before_load=None, min_free_vram_mib=0, idle_unload_s=0,
                   log=str(args.output.with_suffix('.engine.log')), api_monitor=False)
     config.pop('api_key', None)
     if 'model_name' in model:
         config['model_name'] = portable.model_api_id(model)
     config['lib_dirs'] = [str(p) for p in libraries]
-    config['args'] = single_request_args(config['args'], context)
-    if args.vision != 'no':
-        portable.attach_vision(config, model, args.vision)
-    else:
-        config.pop('vision', None)
-        if not deepseek:
-            config['args'] = [value for value in config['args'] if value != '--vision']
+    if not modern:
+        config['args'] = single_request_args(config['args'], context)
+        if args.vision != 'no':
+            portable.attach_vision(config, model, args.vision)
+        else:
+            config.pop('vision', None)
+            if not deepseek:
+                config['args'] = [value for value in config['args'] if value != '--vision']
     args.output.parent.mkdir(parents=True, exist_ok=True)
     portable.save_json(args.output, config)
     print(f'Managed profile ready: {args.output}', flush=True)
