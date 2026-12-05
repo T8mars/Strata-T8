@@ -495,6 +495,54 @@ HTTPServer(('127.0.0.1',int(sys.argv[1])),H).serve_forever()
             self.assertIsNone(old.poll())
             self.assertEqual(self.app.job['state'],'ready')
 
+    def test_qwen4_offline_import_failure_keeps_current_api_serving(self):
+        payload=self.payload()
+        start,_=self.fake_popen()
+        broken,_=self.fake_popen(fail=True)
+        with mock.patch.object(ui.subprocess,'Popen',side_effect=start):
+            self.assertEqual(self.request('/api/import',payload)[0],202)
+            self.assertEqual(self.wait_job(),'ready')
+        old=self.app.process
+        old_url=self.app.snapshot()['api_connection']['base_url']
+        before=portable.STATE.read_bytes()
+        q4=dict(path=str(Path(payload['path']).resolve()),family='qwen4-35b-a3b',
+            label='fixture Qwen4',api_model_id='qwen4-35b-a3b-openuncensored-q4_k_m',
+            shape_engine=True,vision_available=False,text_only=True,qwen4_temporal=False,qwen4_sidecars=False)
+        with (mock.patch.object(ui,'model_summary',return_value=q4),
+              mock.patch.object(ui.subprocess,'Popen',side_effect=broken)):
+            self.assertEqual(self.request('/api/import',payload)[0],202)
+            self.wait_job()
+        self.assertIs(self.app.process,old)
+        self.assertIsNone(old.poll())
+        self.assertEqual(portable.STATE.read_bytes(),before)
+        status=self.request('/api/status')[2]
+        self.assertIs(status['running'],True)
+        self.assertEqual(status['job']['state'],'ready')
+        self.assertIn('配置未完成',status['job']['error'])
+        self.assertEqual(status['api_connection']['base_url'],old_url)
+
+    def test_qwen4_successful_switch_keeps_old_process_until_configuration_returns(self):
+        payload=self.payload()
+        spawn,created=self.fake_popen()
+        with mock.patch.object(ui.subprocess,'Popen',side_effect=spawn):
+            self.assertEqual(self.request('/api/import',payload)[0],202)
+            self.assertEqual(self.wait_job(),'ready')
+        old=self.app.process
+        q4=dict(path=str(Path(payload['path']).resolve()),family='qwen4-35b-a3b',
+            label='fixture Qwen4',api_model_id='qwen4-35b-a3b-openuncensored-q4_k_m',
+            shape_engine=True,vision_available=False,text_only=True,qwen4_temporal=False,qwen4_sidecars=False)
+        observations=[]
+        def compare(command,**kwargs):
+            observations.append(('import' in command,old.poll() is None))
+            return spawn(command,**kwargs)
+        with (mock.patch.object(ui,'model_summary',return_value=q4),
+              mock.patch.object(ui.subprocess,'Popen',side_effect=compare)):
+            self.assertEqual(self.request('/api/import',payload)[0],202)
+            self.assertEqual(self.wait_job(),'ready',self.app.job)
+        self.assertEqual(observations,[(True,True),(False,False)])
+        self.assertEqual(len(created),4)
+        self.assertIsNot(self.app.process,old)
+
     def test_switch_reports_actual_api_port_when_windows_retains_old_port(self):
         payload = self.payload()
         spawn, _ = self.fake_popen()

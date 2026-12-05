@@ -24,6 +24,11 @@
           <div class="directory-actions"><button type="button" id="check" class="text-button">检查目录</button><button type="button" id="scan" class="text-button">发现本机模型</button></div>
           <div id="candidates" class="candidates" hidden aria-label="本机发现的模型"></div>
           <div id="check-result" class="check-result" hidden role="status"></div>
+          <div id="checked-api-model" hidden>
+            <label for="checked-api-model-id">检查后的 API 模型 ID</label>
+            <div class="path-row"><input id="checked-api-model-id" type="text" readonly spellcheck="false"><button id="copy-checked-api-model" type="button" class="button secondary">复制 ID</button></div>
+            <p class="field-help" id="checked-api-copy-status" role="status"></p>
+          </div>
           <div id="q4-sidecars" hidden><label><input type="checkbox" id="q4-mtp">Qwen4 本地 MTP 草稿器</label><label><input type="checkbox" id="q4-loop">Qwen4 Loop（两步）</label><p class="field-help">默认关闭，不会下载文件。Windows 下一次只启用一项；Loop 对关闭思考的请求无效。</p></div>
           <label id="runtime-lane-field" hidden>Qwen 引擎<select id="runtime-lane"><option value="compat">兼容引擎（支持原有工作流、原生时序视频）</option><option value="standard">新版通用引擎（需安装匹配组件，无原生时序）</option></select></label>
           <details class="advanced" id="shape-install" hidden><summary>新版模型专用引擎（下载 / 离线导入）</summary>

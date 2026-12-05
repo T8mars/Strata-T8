@@ -15,6 +15,47 @@ from tools import portable_vendor_payload as payload
 
 
 class Adapter(unittest.TestCase):
+    def test_qwen4_preparation_serializes_shared_cache_publishers(self):
+        code = r"""
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+from types import SimpleNamespace
+from unittest.mock import patch
+from tools import portable_shape_worker as w
+
+with TemporaryDirectory() as tmp:
+    cache=Path(tmp)/'shared-cache'; cache.mkdir()
+    entered=Event();release=Event();second_requested=Event()
+    attempts=[]
+    model={'entry':'main.gguf','gguf_layout':'single-file-ple','files':[{'sha256':'fixture'}]}
+    def fake_prepare(folder, source, pack, trunk):
+        attempts.append(folder);entered.set()
+        assert release.wait(8),'fixture preparation never released'
+        for name in ('native_experts.txt','index.txt','dense.bin','tokenizer/vocab.json','tokenizer/merges.txt'):
+            f=pack/name;f.parent.mkdir(parents=True,exist_ok=True);f.write_bytes(b'valid')
+        path=folder/trunk;path.write_bytes(b'GGUFdummy');return path
+    def second():
+        second_requested.set()
+        return w.qwen4_pack(cache,Path(tmp),model)
+    with patch.object(w,'prepare_qwen4_local',side_effect=fake_prepare), patch.object(w.shutil,'disk_usage',return_value=SimpleNamespace(free=10**13)):
+        with ThreadPoolExecutor(2) as pool:
+            a=pool.submit(w.qwen4_pack,cache,Path(tmp),model)
+            if not entered.wait(8):
+                a.result(timeout=1)
+                raise AssertionError('first writer did not enter fixture conversion')
+            b=pool.submit(second)
+            assert second_requested.wait(8)
+            import time
+            time.sleep(.65)
+            release.set()
+            assert a.result(timeout=8)==b.result(timeout=8)
+    assert len(attempts)==1,attempts
+    print('shared cache conversions:',len(attempts))
+"""
+        subprocess.run([sys.executable,'-B','-c',code],check=True,cwd=ROOT)
+
     def test_portable_setup_matches_upstream_data_folder_contract(self):
         # isolate_setup intentionally patches urlopen; keep it in its own process.
         script = """import portable as p, setup as s

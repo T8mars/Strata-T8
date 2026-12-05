@@ -62,6 +62,55 @@ function reusableVideoPage() {
     {ok:true,json:async()=>({source_handles:true})}:original(url,options);
   return {...ui,retained};
 }
+
+test('native single sample obeys the server segment budget but preserves the requested frame setting',async()=>{
+  const ui=videoPage();
+  ui.run('videoSegmentLimit=4');
+  ui.fields['video-max-frames'].value='64';
+  await ui.run("addVideo({name:'small-context.mp4',size:100})");
+  assert.equal(ui.calls.find(c=>c.url==='v1/video/sample').body.max_frames,4);
+  assert.equal(Number(ui.fields['video-max-frames'].value),64);
+  assert.equal(ui.saved.video_sampling.ui_max_frames,64);
+  ui.fields['video-mode'].value='frames';
+  assert.equal(ui.run('videoSamplingOptions().max_frames'),64);
+});
+
+test('long valid dialogue is split into bounded groups without dropping text or fabricating timestamps',()=>{
+  const text='例句“引号”\\尾😀'.repeat(1000);
+  const value={contract_version:1,timeline:'input',status:'complete',cues:[
+    {id:'speech-long',text,start_s:1.25,end_s:7.125,timing_method:'provided_subtitle',requires_review:true}]};
+  const groups=S.groups(value,900,0,10);
+  assert.ok(groups.length>1);
+  assert.ok(groups.every(group=>group.length<=900));
+  const parts=groups.flatMap(group=>group.split('\n').map(JSON.parse));
+  assert.ok(parts.every((part,i)=>part.id==='speech-long' && part.start_s===1.25 && part.end_s===7.125 &&
+    part.fragment_index===i+1 && part.fragment_count===parts.length && part.requires_review===true));
+  assert.equal(parts.map(part=>part.text).join(''),text);
+  assert.ok(S.evidence(value,0,10).length<4700);
+  assert.match(S.evidence(value,0,10),/节选/);
+});
+
+test('a clipped observation retries once with its original frames and output token limit',async()=>{
+  const ui=videoPage(),requests=[];
+  ui.fields['video-processing'].value='segmented';ui.fields['video-duration'].value='2';
+  await ui.run("addVideo({name:'needs-retry.mp4',size:100})");
+  const original=ui.context.fetch;
+  let alwaysClipped=false;
+  ui.context.fetch=async(url,options)=>{
+    if(url!=='v1/chat/completions')return original(url,options);
+    requests.push(JSON.parse(options.body));
+    return {ok:true,json:async()=>({choices:[{finish_reason:requests.length===1 || alwaysClipped ? 'length':'stop',message:{content:'观察到的画面'}}]})};
+  };
+  const analyze=()=>ui.run("analyzeVideoSegments(attachments[0],'分析',{},new AbortController().signal,()=>{})");
+  const outcome=await analyze();
+  assert.equal(outcome.coverage.analysis_completed,true);
+  assert.equal(requests.length,2);
+  assert.equal(requests[0].max_tokens,requests[1].max_tokens);
+  assert.deepEqual(requests[0].messages[0].content.at(-1),requests[1].messages[0].content.at(-1));
+  alwaysClipped=true;requests.length=0;
+  await assert.rejects(analyze(),/文字输出达到长度限制/);
+  assert.equal(requests.length,2);
+});
 test('failed sampling deletes only the newly uploaded reusable source',async()=>{
   const ui=reusableVideoPage(), original=ui.context.fetch;
   ui.context.fetch=async(url,options)=>url==='v1/video/sample'?
@@ -594,7 +643,9 @@ test('dense visual stages get only overlapping dialogue and final fusion uses un
   assert.equal(observations.length,6);
   assert.ok(observations[0].body.messages[0].content[0].text.includes('[u1'));
   assert.ok(!observations.at(-1).body.messages[0].content[0].text.includes('[u1'));
-  assert.equal(calls.filter(c=>typeof c.body.messages[0].content==='string' && c.body.messages[0].content.includes('按唯一ID去重')).length,1);
+  const fusion=calls.filter(c=>typeof c.body.messages[0].content==='string' && c.body.messages[0].content.includes('\n对白：\n'));
+  assert.equal(fusion.length,1);
+  assert.deepEqual(fusion[0].body.messages[0].content.split('\n对白：\n')[1].split('\n').map(row=>JSON.parse(row).id),['u1']);
   assert.equal(output.speech.cues.length,1);
 });
 

@@ -491,22 +491,27 @@ class ModelSetup:
             running = self.process is not None and self.process.poll() is None
             if not existing and not (running and normalized['port'] == self.backend_port):
                 free_port(normalized['port'], strict=True, exclude=[self.http.server_port])
-            self.job = {'state': 'starting' if existing else 'configuring', 'message': '正在启动服务…' if existing else ('正在停止当前服务并保存新配置…' if running else '正在检查并保存模型配置…'), 'error': None}
+            self.job = {'state': 'starting' if existing else 'configuring', 'message': '正在启动服务…' if existing else ('正在检查新配置并切换模型…' if running else '正在检查并保存模型配置…'), 'error': None}
             self._start_job(self._configure_and_start, (normalized, summary, launch))
 
     def _configure_and_start(self, data, summary, launch=False):
+        protected_backend = None
         try:
             if data is not None:
-                # Saving settings is the explicit switch action. Validate first,
-                # then stop only the child owned by this launcher.
-                owned_port = (self.process is not None and self.process.poll() is None
-                              and data['port'] == self.backend_port
-                              and getattr(self.options, 'port', None) is None)
-                self.stop_backend()
-                # Windows can retain closed connections on the old port. Keep
-                # switching usable without enabling unsafe address reuse or
-                # terminating an unrelated listener. Status reports the new port.
-                port = free_port(data['port'], strict=not owned_port, exclude=[self.http.server_port])
+                from tools.portable_qwen4_temporal_runtime import NATIVE_MODELS
+                active = self.process is not None and self.process.poll() is None
+                same_port = active and data['port'] == self.backend_port
+                owned_port = same_port and getattr(self.options, 'port', None) is None
+                if active and summary.get('api_model_id') in NATIVE_MODELS:
+                    # These pinned models prepare offline without starting the candidate.
+                    # Keep the serving instance until the importer has checked its inputs.
+                    protected_backend = self.process
+                    port = data['port'] if same_port else free_port(
+                        data['port'], strict=True, exclude=[self.http.server_port])
+                else:
+                    self.stop_backend()
+                    # Windows can retain closed connections on the old port.
+                    port = free_port(data['port'], strict=not owned_port, exclude=[self.http.server_port])
                 command = [sys.executable, '-X', 'utf8', '-u', str(self.root/'portable.py'), 'import',
                            '--data-dir', data['path'], '--port', str(port), '--context', str(data['context']),
                            '--native-video' if data['native_video'] else '--no-native-video']
@@ -529,14 +534,19 @@ class ModelSetup:
                     with self.lock:
                         if self.closed.is_set():
                             return
-                        self.configure_process = self._spawn(command, output)
-                    code = self.configure_process.wait()
-                    with self.lock:
-                        self.configure_process = None
+                        process = self.configure_process = self._spawn(command, output)
+                    try:
+                        code = process.wait()
+                    finally:
+                        with self.lock:self.configure_process = None
                 if code:
                     raise SetupError('配置未完成，原有设置已保留。\n'+self._tail(logpath))
-                self.current_config = self.portable.config_path(self.portable.read_state())
-                self.portable.read_config(self.current_config)
+                candidate = self.portable.config_path(self.portable.read_state())
+                self.portable.read_config(candidate)
+                if protected_backend is not None:
+                    protected_backend = None
+                    self.stop_backend()
+                self.current_config = candidate
                 self.model, self.current_error = summary, None
                 self.requested = None
                 if not launch and self.options is not None:
@@ -554,6 +564,9 @@ class ModelSetup:
                     if self.job['state'] == 'ready':
                         self.set_job('ready', f"服务已就绪。原端口 {data['port']} 暂不可用，已切换到 {self.backend_port}；外部客户端请使用下方最新 API 地址。")
         except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
+            if protected_backend is not None and self.process is protected_backend and protected_backend.poll() is None:
+                self.set_job('ready', '新模型未通过准备，原服务仍在运行。', str(error))
+                return
             try:
                 self.stop_backend()
             except (OSError, subprocess.SubprocessError) as failed:

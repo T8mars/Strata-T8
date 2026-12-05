@@ -5,6 +5,7 @@ let initialized = false, redirect = new URLSearchParams(location.search).get("en
 let updateStartedAt = 0;
 let selectedFamily = null, qwenSettings = null, shapeSelected = false, q4Temporal = false, previousModelId = null;
 let confirmedPort = null;
+let checkedModelPath = null;
 async function api(path, body) {
   const options = {headers: {"X-Strata-Setup-Token": token}, cache: "no-store"};
   if (body !== undefined) { options.method = "POST"; options.headers["Content-Type"] = "application/json"; options.body = JSON.stringify(body); }
@@ -22,6 +23,7 @@ async function api(path, body) {
 function fail(error) { $("error-detail").textContent = error.message || String(error); $("error-box").hidden = false; }
 function clearError() { $("error-box").hidden = true; }
 function markSelectedModel() {
+  if (checkedModelPath && checkedModelPath !== $("model-path").value.trim()) renderCheckedModelId();
   for (const card of $("candidates").querySelectorAll(".candidate")) {
     const selected = card.dataset.path === $("model-path").value.trim();
     card.classList.toggle("selected", selected); card.querySelector('.candidate-select').setAttribute("aria-pressed", String(selected));
@@ -91,6 +93,18 @@ async function copyModelField(field, status, available = () => true) {
 async function copyApiValue(id) {
   await copyModelField($(id), $('api-copy-status'), () => !$('api-connection').hidden);
 }
+function renderCheckedModelId(model = null) {
+  if (!$('checked-api-model')) return;
+  const id = model?.api_model_id;
+  const valid = typeof id === 'string' && id.trim() && id.length <= 200 && model.path === $('model-path').value.trim();
+  $('checked-api-model').hidden = !valid;
+  $('checked-api-model-id').value = valid ? id : '';
+  $('checked-api-copy-status').textContent = '';
+  checkedModelPath = valid ? model.path : null;
+}
+if ($('copy-checked-api-model')) $('copy-checked-api-model').onclick = () => copyModelField(
+  $('checked-api-model-id'), $('checked-api-copy-status'),
+  () => !$('checked-api-model').hidden && checkedModelPath === $('model-path').value.trim());
 function render(current) {
   state = current;
   const first = !initialized;
@@ -157,12 +171,13 @@ function render(current) {
   $("log-box").hidden = !current.log_tail; $("log-detail").textContent = current.log_tail || "";
   if (current.prepared_model && current.prepared_model.path !== preparedPath) {
     preparedPath = current.prepared_model.path; $("model-path").value = preparedPath; $("check-result").hidden = false;
+    markSelectedModel();
     $("check-result").textContent = "模型已准备好，可保存设置并进入。";
   }
   if (first && redirect && current.configured && !current.running && current.job.state === "idle") {
     api("/api/start", {}).catch(e => { redirect = false; fail(e); });
   }
-  if (chat && redirect && !choosing) { redirect = false; window.location.assign(chat); }
+  if (chat && redirect && !choosing && !current.job.error) { redirect = false; window.location.assign(chat); }
 }
 async function poll() {
   if (polling) return;
@@ -240,8 +255,9 @@ async function scan() {
 async function check() {
   clearError();
   const requested = $("model-path").value.trim();
-  try { const result = await api("/api/check", {path: requested}); if ($("model-path").value.trim() !== requested) return; $("model-path").value = result.model.path; applyModelCapabilities(result.model); markSelectedModel(); $("check-result").textContent = "检查通过 · " + result.model.label + (result.model.text_only ? " · 当前目录仅支持文本；使用视觉需添加与此模型匹配的投影器" : " · 模型与辅助文件完整") + (result.model.vision_issue ? " · " + result.model.vision_issue : ""); $("check-result").hidden = false; }
-  catch (e) { if ($("model-path").value.trim() !== requested) return; $("check-result").hidden = true; fail(e); }
+  renderCheckedModelId();
+  try { const result = await api("/api/check", {path: requested}); if ($("model-path").value.trim() !== requested) return; $("model-path").value = result.model.path; applyModelCapabilities(result.model); markSelectedModel(); renderCheckedModelId(result.model); $("check-result").textContent = "检查通过 · " + result.model.label + (result.model.text_only ? " · 当前目录仅支持文本；使用视觉需添加与此模型匹配的投影器" : " · 模型与辅助文件完整") + (result.model.vision_issue ? " · " + result.model.vision_issue : ""); $("check-result").hidden = false; }
+  catch (e) { if ($("model-path").value.trim() !== requested) return; $("check-result").hidden = true; renderCheckedModelId(); fail(e); }
 }
 function applyModelCapabilities(model) {
   $('deepseek-options').hidden = model.family !== 'deepseek41';
@@ -291,7 +307,7 @@ function applyModelCapabilities(model) {
   $('native-video').disabled = (shapeSelected && !q4Temporal) || standard || model.family === 'deepseek41';
   selectedFamily = model.family || 'qwen'; // Older launchers omit the family for Qwen cards.
 }
-$("model-path").oninput = () => { $("check-result").hidden = true; markSelectedModel(); clearError(); };
+$("model-path").oninput = () => { $("check-result").hidden = true; renderCheckedModelId(); markSelectedModel(); clearError(); };
 $("scan").onclick = scan; $("check").onclick = check;
 $("browse").onclick = async () => {
   clearError(); choosing = true; if (state) render(state); let selected = false;

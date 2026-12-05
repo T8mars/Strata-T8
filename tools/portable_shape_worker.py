@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT=Path(__file__).resolve().parents[1]
 TERMINAL=ROOT/'vendor'/'strata'/'terminal'
@@ -53,7 +54,36 @@ def prepare_qwen4_local(folder, source, pack, trunk_name):
     return trunk
 
 
+@contextlib.contextmanager
+def qwen4_prepare_lock(cache, timeout=600):
+    from strata_control.winproc import try_lock, unlock
+    path=cache/'.qwen4-prepare.lock'
+    if path.resolve()!=cache.resolve()/path.name:
+        raise ValueError('Linked Qwen4 preparation lock')
+    with path.open('a+b') as handle:
+        deadline=time.monotonic()+timeout
+        announced=False
+        while not try_lock(handle.fileno(),exclusive=True):
+            if time.monotonic()>=deadline:
+                raise TimeoutError('Another Strata process is still preparing this Qwen4 cache; retry after it finishes.')
+            if not announced:
+                print('[Strata] Waiting for the other Qwen4 cache preparation ...',flush=True)
+                announced=True
+            time.sleep(.15)
+        try:
+            yield
+        finally:
+            unlock(handle.fileno())
+
+
 def qwen4_pack(cache,folder,model,adopt=False):
+    # GUI and managed nodes can use the same content-addressed cache. Recheck
+    # the ready marker under the lock so a second process reuses the first pack.
+    with qwen4_prepare_lock(cache):
+        return _qwen4_pack(cache,folder,model,adopt)
+
+
+def _qwen4_pack(cache,folder,model,adopt=False):
     from strata_control import qwen4_family as q
     # The upstream recipe reads the real tensors and layout; the known build
     # key supplies only the names for the trunk and a conservative disk budget.
