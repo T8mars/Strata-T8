@@ -2,14 +2,47 @@
 from __future__ import annotations
 import argparse
 import concurrent.futures
+from contextlib import contextmanager
+import errno
 import hashlib
 import json
 import os
 import re
+import sys
 from pathlib import Path
 import threading
 import time
 import urllib.request
+
+
+@contextmanager
+def target_lock(target):
+    lock = target.with_name(target.name + '.download.lock')
+    if lock.is_symlink() or getattr(lock,'is_junction',lambda:False)():
+        raise ValueError('Linked download lock')
+    # The OS releases the lock on close or process exit. Keep the tiny file
+    # rather than unlinking a lock that another process may already have open.
+    with lock.open('a+b') as handle:
+        try:
+            if os.name == 'nt':
+                import msvcrt
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(),msvcrt.LK_NBLCK,1)
+            else:
+                import fcntl
+                fcntl.flock(handle.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except OSError as error:
+            if error.errno in (errno.EACCES,errno.EAGAIN,errno.EDEADLK):
+                raise RuntimeError(f'Download already in progress for {target.name}; retry after it finishes.') from error
+            raise
+        yield
+
+
+def write_verified_stamp(stamp,value):
+    try:
+        stamp.write_text(json.dumps(value,indent=2),encoding='utf-8')
+    except OSError as error:
+        print(f'[Strata] File verified; could not save {stamp.name}: {error}',file=sys.stderr,flush=True)
 
 
 def download(url: str, target: Path, size: int, sha256: str, workers=8, chunk_mib=128):
@@ -18,6 +51,11 @@ def download(url: str, target: Path, size: int, sha256: str, workers=8, chunk_mi
     if type(size) is not int or size <= 0 or not isinstance(sha256, str) or not re.fullmatch('[0-9a-f]{64}', sha256):
         raise ValueError('Expected a positive file size and SHA-256')
     target.parent.mkdir(parents=True, exist_ok=True)
+    with target_lock(target):
+        return _download_locked(url,target,size,sha256,workers,chunk_mib)
+
+
+def _download_locked(url,target,size,sha256,workers,chunk_mib):
     stamp = target.with_name(target.name + '.verified.json')
     if target.exists() and stamp.exists():
         try:
@@ -32,7 +70,7 @@ def download(url: str, target: Path, size: int, sha256: str, workers=8, chunk_mi
         with target.open('rb') as stream:
             actual = hashlib.file_digest(stream, 'sha256').hexdigest()
         if actual == sha256:
-            stamp.write_text(json.dumps({'sha256': sha256, 'mtime_ns': target.stat().st_mtime_ns}), encoding='utf-8')
+            write_verified_stamp(stamp,{'sha256': sha256, 'mtime_ns': target.stat().st_mtime_ns})
             print(f'Existing file verified: {target}', flush=True)
             return
     partial = target.with_name(target.name + '.part')
@@ -132,8 +170,13 @@ def download(url: str, target: Path, size: int, sha256: str, workers=8, chunk_mi
         save()
         raise ValueError(f'SHA-256 mismatch for {target}: {digest}')
     os.replace(partial, target)
-    stamp.write_text(json.dumps({'sha256': sha256, 'size': size, 'mtime_ns': target.stat().st_mtime_ns, 'source': url}, indent=2), encoding='utf-8')
-    state.unlink(missing_ok=True)
+    write_verified_stamp(stamp,{'sha256': sha256, 'size': size, 'mtime_ns': target.stat().st_mtime_ns, 'source': url})
+    try:
+        state.unlink(missing_ok=True)
+    except OSError as error:
+        # The verified file is already published. A left-over checkpoint
+        # without its .part is ignored on any future download.
+        print(f'[Strata] File verified; could not remove {state.name}: {error}',file=sys.stderr,flush=True)
     print(f'Verified: {target}', flush=True)
 
 
