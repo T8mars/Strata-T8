@@ -101,6 +101,51 @@ class NetworkSettings(unittest.TestCase):
         with mock.patch.object(psutil,'net_if_addrs',return_value=addresses),mock.patch.object(psutil,'net_if_stats',return_value=stats):
             self.assertEqual(api_access.ipv4_addresses(),['192.168.0.5','10.4.5.6'])
 
+    def test_eighth_audit_failed_lan_restart_returns_to_previous_live_local_service(self):
+        local,owned=self.fake_popen(backend_model_id='local-before-network')
+        rejected,failed=self.fake_popen(fail_backend=True,backend_model_id='candidate-lan')
+        with mock.patch.object(ui.subprocess,'Popen',side_effect=local):
+            self.assertEqual(self.request('/api/import',self.payload())[0],202)
+            self.assertEqual(self.wait_job(),'ready')
+        old=self.app.process
+        old_state=portable.STATE.read_bytes()
+        host_attempts=[]
+        def launch(command,**kwargs):
+            bind=command[command.index('--host')+1];host_attempts.append(bind)
+            return (rejected if bind=='0.0.0.0' else local)(command,**kwargs)
+        with mock.patch.object(ui.subprocess,'Popen',side_effect=launch):
+            self.assertEqual(self.request('/api/network',{'scope':'lan','api_key':'fixture-rejected-lan-key'})[0],202)
+            self.assertEqual(self.wait_job(),'ready',self.app.job)
+        self.assertIsNotNone(old.poll())
+        self.assertIsNotNone(failed[0].poll())
+        self.assertEqual(host_attempts,['0.0.0.0','127.0.0.1'])
+        self.assertEqual(portable.STATE.read_bytes(),old_state)
+        snapshot=self.request('/api/status')[2]
+        self.assertEqual(snapshot['network']['scope'],'local')
+        self.assertTrue(snapshot['running'])
+        self.assertIn('服务未能启动',snapshot['job']['error'])
+        self.assertEqual(ui.json_reply(self.app.backend_port,'/health')['model'],'local-before-network')
+
+
+
+    def test_eighth_boundary_network_file_write_failure_retains_same_settings_and_reopens_local(self):
+        spawn,_=self.fake_popen(backend_model_id='working-after-save-failure')
+        with mock.patch.object(ui.subprocess,'Popen',side_effect=spawn):
+            self.assertEqual(self.request('/api/import',self.payload())[0],202)
+            self.assertEqual(self.wait_job(),'ready')
+            target=self.app.current_config
+            state_before=portable.STATE.read_bytes()
+            saving=portable.save_json
+            def save(path,value):
+                if path==target and value.get('host')=='0.0.0.0':raise PermissionError('fixture readonly LAN config')
+                return saving(path,value)
+            with mock.patch.object(portable,'save_json',side_effect=save):
+                self.assertEqual(self.request('/api/network',{'scope':'lan','api_key':'fixture-config-write-key'})[0],202)
+                self.assertEqual(self.wait_job(),'ready',self.app.job)
+        self.assertEqual(portable.STATE.read_bytes(),state_before)
+        self.assertEqual(self.app.snapshot()['network']['scope'],'local')
+        self.assertIn('readonly LAN config',self.app.job['error'])
+        self.assertEqual(ui.json_reply(self.app.backend_port,'/health')['model'],'working-after-save-failure')
 
 class LanAuthentication(unittest.TestCase):
     def test_headless_applies_saved_lan_key_and_ignores_an_inherited_key(self):

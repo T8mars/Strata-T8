@@ -543,6 +543,47 @@ HTTPServer(('127.0.0.1',int(sys.argv[1])),H).serve_forever()
         self.assertEqual(len(created),4)
         self.assertIsNot(self.app.process,old)
 
+
+    def test_eighth_audit_qwen4_launch_error_restores_old_profile_and_live_model(self):
+        payload=self.payload()
+        setup,created=self.fake_popen(backend_model_id='working-before-switch')
+        failed,bad=self.fake_popen(fail_backend=True,backend_model_id='failed-candidate')
+        with mock.patch.object(ui.subprocess,'Popen',side_effect=setup):
+            self.assertEqual(self.request('/api/import',payload)[0],202)
+            self.assertEqual(self.wait_job(),'ready',self.app.job)
+        original=self.app.process
+        old_config=self.app.current_config
+        config=portable.read_config(old_config)
+        config['fixture_marker']='previous exact model config'
+        portable.save_json(old_config,config)
+        before=portable.STATE.read_bytes()
+        summary=dict(path=str(Path(payload['path']).resolve()),family='qwen4-35b-a3b',label='candidate Qwen4',
+                     api_model_id='qwen4-35b-a3b-openuncensored-q4_k_m',shape_engine=True,
+                     vision_available=False,text_only=True,qwen4_temporal=False,qwen4_sidecars=False)
+        attempts=[]
+        def launch(command,**kwargs):
+            if 'import' in command:return setup(command,**kwargs)
+            attempts.append(self.app.model.get('label'))
+            return (failed if len(attempts)==1 else setup)(command,**kwargs)
+        with (mock.patch.object(ui,'model_summary',return_value=summary),
+              mock.patch.object(ui.subprocess,'Popen',side_effect=launch),
+              mock.patch.object(self.app,'set_job',wraps=self.app.set_job) as transitions):
+            self.assertEqual(self.request('/api/import',payload)[0],202)
+            self.assertEqual(self.wait_job(),'ready',self.app.job)
+        recovered=[c.args for c in transitions.call_args_list if c.args[0]=='ready']
+        self.assertEqual(len(recovered),1)
+        self.assertIn('服务未能启动',recovered[0][2])
+        self.assertIsNotNone(original.poll())
+        self.assertIsNotNone(bad[0].poll())
+        self.assertEqual(len(attempts),2)
+        self.assertIsNot(self.app.process,original)
+        self.assertEqual(portable.STATE.read_bytes(),before)
+        self.assertEqual(portable.read_config(old_config)['fixture_marker'],'previous exact model config')
+        current=self.request('/api/status')[2]
+        self.assertTrue(current['running'])
+        self.assertIn('服务未能启动',current['job']['error'])
+        self.assertEqual(ui.json_reply(self.app.backend_port,'/health')['model'],'working-before-switch')
+
     def test_switch_reports_actual_api_port_when_windows_retains_old_port(self):
         payload = self.payload()
         spawn, _ = self.fake_popen()

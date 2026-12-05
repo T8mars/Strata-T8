@@ -432,20 +432,61 @@ class ModelSetup:
             config = self.portable.read_config(self.current_config) if self.current_config else {}
             return api_access.load(self.portable,config)
 
+    def _recover_service_change(self, original, snapshots, error, *, subject):
+        still_running = original is not None and self.process is original and original.poll() is None
+        stop_error = None
+        if original is not None and not still_running:
+            try:
+                self.stop_backend()
+            except (OSError, subprocess.SubprocessError) as failed:
+                stop_error = str(failed)
+        try:
+            with self.lock:
+                for path, previous in snapshots:
+                    if previous is None:
+                        path.unlink(missing_ok=True)
+                    elif not path.exists() or path.read_bytes() != previous:
+                        self.portable.atomic_bytes(path, previous)
+        except OSError as failed:
+            self.set_job('error', f'{subject}失败，请检查配置文件。', f'{error}\n配置恢复失败：{failed}')
+            return
+        if stop_error is not None:
+            self.set_job('error', '原设置已保留，但未能确认新服务停止。', f'{error}\n停止服务失败：{stop_error}')
+            return
+        if original is None or self.closed.is_set():
+            self.set_job('error', f'{subject}未应用，原设置已保留。', str(error))
+            return
+        ready_notice = (f'{subject}未应用，原服务仍可使用。', str(error))
+        if not still_running:
+            try:
+                # Publish the recovery warning in the initial ready state;
+                # an intermediate clean "ready" could redirect a waiting page.
+                self._start_backend(ready_notice=ready_notice)
+            except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as failed:
+                detail = f'{error}\n原服务重启失败：{failed}'
+                try:
+                    self.stop_backend()
+                except (OSError, subprocess.SubprocessError) as stop_failed:
+                    detail += f'\n停止重启进程失败：{stop_failed}'
+                self.set_job('error', '原设置已保留，但原服务未能重启，可手动重试。', detail)
+                return
+        elif not self.closed.is_set():
+            self.set_job('ready', *ready_notice)
+
     def save_network(self,data):
         with self.lock:
             if self.closed.is_set() or self.job['state'] in ('preparing','configuring','starting','stopping','updating'):
                 raise SetupError('请先完成当前操作。')
             settings = api_access.normalize(data,self.network_settings())
-            running = self.process is not None and self.process.poll() is None
+            original = self.process if self.process is not None and self.process.poll() is None else None
             state_path = self.portable.STATE
-            previous_state = state_path.read_bytes() if state_path.exists() else None
             path = self.current_config
-            previous_config = path.read_bytes() if path and path.exists() else None
+            snapshots = [(file, file.read_bytes() if file.exists() else None)
+                         for file in (state_path, path) if file is not None]
             self.job={'state':'configuring','message':'正在保存 API 访问设置；已运行的服务将自动重启…','error':None}
         def work():
             try:
-                if running:self.stop_backend()
+                if original is not None:self.stop_backend()
                 if self.closed.is_set():return
                 with self.lock:
                     state=self.portable.read_state();state['portable_api']=settings
@@ -453,25 +494,10 @@ class ModelSetup:
                     if path:
                         config=self.portable.read_config(path)
                         self.portable.save_json(path,api_access.apply(config,settings))
-                if running and not self.closed.is_set():self._start_backend()
+                if original is not None and not self.closed.is_set():self._start_backend()
                 else:self.set_job('idle','API 访问设置已保存，启动模型服务后生效。')
             except Exception as error:
-                stop_error = None
-                if running:
-                    try:self.stop_backend()
-                    except (OSError, subprocess.SubprocessError) as failed:
-                        stop_error = str(failed)
-                with self.lock:
-                    try:
-                        if previous_state is None:state_path.unlink(missing_ok=True)
-                        else:self.portable.atomic_bytes(state_path,previous_state)
-                        if path and previous_config is not None:self.portable.atomic_bytes(path,previous_config)
-                    except OSError as restore_error:
-                        self.set_job('error','API 设置保存失败，请检查配置文件。',f'{error}\n配置恢复失败：{restore_error}');return
-                    if stop_error is not None:
-                        self.set_job('error','原配置已恢复，但未能确认服务停止，请重试停止服务。',f'{error}\n停止服务失败：{stop_error}')
-                    else:
-                        self.set_job('error','API 设置未应用，原设置已保留。',str(error))
+                self._recover_service_change(original, snapshots, error, subject='API 设置')
         self._start_job(work)
 
     def begin(self, data=None, *, existing=False, launch=False):
@@ -496,6 +522,7 @@ class ModelSetup:
 
     def _configure_and_start(self, data, summary, launch=False):
         protected_backend = None
+        previous_profile = None
         try:
             if data is not None:
                 from tools.portable_qwen4_temporal_runtime import NATIVE_MODELS
@@ -506,6 +533,9 @@ class ModelSetup:
                     # These pinned models prepare offline without starting the candidate.
                     # Keep the serving instance until the importer has checked its inputs.
                     protected_backend = self.process
+                    snapshots = [(file, file.read_bytes() if file.exists() else None)
+                                 for file in (self.portable.STATE, self.current_config) if file is not None]
+                    previous_profile = (self.current_config, self.model, self.current_error, self.requested, self.options)
                     port = data['port'] if same_port else free_port(
                         data['port'], strict=True, exclude=[self.http.server_port])
                 else:
@@ -544,7 +574,6 @@ class ModelSetup:
                 candidate = self.portable.config_path(self.portable.read_state())
                 self.portable.read_config(candidate)
                 if protected_backend is not None:
-                    protected_backend = None
                     self.stop_backend()
                 self.current_config = candidate
                 self.model, self.current_error = summary, None
@@ -564,6 +593,11 @@ class ModelSetup:
                     if self.job['state'] == 'ready':
                         self.set_job('ready', f"服务已就绪。原端口 {data['port']} 暂不可用，已切换到 {self.backend_port}；外部客户端请使用下方最新 API 地址。")
         except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
+            if previous_profile is not None:
+                with self.lock:
+                    self.current_config, self.model, self.current_error, self.requested, self.options = previous_profile
+                self._recover_service_change(protected_backend, snapshots, error, subject='新模型')
+                return
             if protected_backend is not None and self.process is protected_backend and protected_backend.poll() is None:
                 self.set_job('ready', '新模型未通过准备，原服务仍在运行。', str(error))
                 return
@@ -700,7 +734,7 @@ class ModelSetup:
         except (OSError,ValueError,RuntimeError,KeyError) as error:
             self.set_job('error','模型准备未完成。',str(error))
 
-    def _start_backend(self):
+    def _start_backend(self, *, ready_notice=None):
         config = self.portable.read_config(self.current_config)
         data = self.portable.data_path(self.requested)
         current = self.portable.fingerprint(data)
@@ -761,7 +795,7 @@ class ModelSetup:
                     name = status.get('model', config.get('model_name', 'qwen3.8-flash-next'))
                     if isinstance(name, str) and name.strip() and len(name) <= 200 and not any(ord(c) < 32 or ord(c) == 127 for c in name):
                         self.backend_model_id = name
-                    self.set_job('ready', '服务已就绪，可以进入聊天。')
+                    self.set_job('ready', *(ready_notice or ('服务已就绪，可以进入聊天。', None)))
                     return
             except (OSError, ValueError, RuntimeError):
                 pass

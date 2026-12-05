@@ -355,5 +355,108 @@ class VideoTasks(unittest.TestCase):
         self.assertEqual(len(got['cues']),1)
         self.assertEqual(got['cues'][0]['text'],'first paragraph\nsecond paragraph')
         self.assertEqual(got['cues'][0]['end_s'],.001)
+    def test_eighth_audit_failed_task_publication_does_not_promote_private_video_retention(self):
+        from serve import video_tasks
+        uploaded=self.store.upload(OWNER,base64.b64encode(b'fixture original').decode(),persistent=False)
+        marker=self.store.root/(uploaded['id']+'.source.json')
+        before=marker.read_bytes()
+        write=video_tasks._atomic
+        def publish(path,data):
+            if path.name.endswith('.task.json'):raise PermissionError('fixture cannot publish task')
+            return write(path,data)
+        with mock.patch.object(video_tasks,'_atomic',side_effect=publish):
+            with self.assertRaisesRegex(PermissionError,'cannot publish task'):
+                self.store.create(OWNER,uploaded['id'],{'plan':PLAN},'engine-a')
+        self.assertEqual(marker.read_bytes(),before)
+        self.assertEqual(self.store.list(OWNER),{'tasks':[]})
+        task=self.store.create(OWNER,uploaded['id'],{'plan':PLAN},'engine-a')
+        self.assertEqual(self.store.get(OWNER,task['id'],'engine-a')['revision'],0)
+        self.assertTrue(json.loads(marker.read_bytes())['persistent'])
+
+    def test_eighth_audit_locked_expired_task_is_not_advertised_as_recoverable(self):
+        _,old=self.create()
+        self.time[0]+=300
+        _,latest=self.create()
+        self.time[0]+=86401-300
+        marker=self.store.root/(old['id']+'.task.json')
+        remove=Path.unlink
+        def unlink(path,*args,**kwargs):
+            if path==marker:raise PermissionError('fixture expired task locked')
+            return remove(path,*args,**kwargs)
+        with mock.patch.object(Path,'unlink',new=unlink):
+            visible=self.store.list(OWNER)['tasks']
+            self.assertTrue(marker.is_file())
+            self.assertEqual([t['id'] for t in visible],[latest['id']])
+        self.store.cleanup()
+        self.assertFalse(marker.exists())
+
+    def test_eighth_audit_disappearing_sibling_during_quota_count_keeps_new_checkpoint(self):
+        _,task=self.create()
+        stale=self.store.root/'other-worker-finished.tmp'
+        stale.write_bytes(b'not a saved document')
+        old_lstat=Path.lstat
+        deleted=False
+        def lstat(path,*args,**kwargs):
+            nonlocal deleted
+            if path==stale and not deleted:
+                deleted=True
+                path.unlink()
+                raise FileNotFoundError('fixture sibling vanished')
+            return old_lstat(path,*args,**kwargs)
+        with mock.patch.object(Path,'lstat',new=lstat):
+            observed=self.store.checkpoint(OWNER,task['id'],0,self.state(),'engine-a')
+        self.assertTrue(deleted)
+        self.assertEqual(observed['revision'],1)
+        self.assertEqual(self.store.get(OWNER,task['id'],'engine-a')['state'],self.state())
+
+
+
+    def test_eighth_boundary_twelve_second_decode_checkpoints_retry_failed_commit(self):
+        from serve import video_tasks
+        path=self.root/'long-fixture.mp4'
+        write_video(path,[i/24 for i in range(288)],rate=24)
+        source=self.store.upload(OWNER,base64.b64encode(path.read_bytes()).decode(),persistent=False)
+        task=self.store.create(OWNER,source['id'],{'plan':PLAN,'mode':'frames'},'engine-a')
+        notes=[];times=[];revision=0
+        for segment in PLAN['segments']:
+            request={**segment,'mode':'frames','allow_empty_segment':True}
+            with self.store.source(source['id'],OWNER) as (original,_):
+                sampled=sample_video(original,sampling_options(request))
+            origin=sampled['manifest']['source']['time_origin_s']
+            frame_times=[row['source_timestamp_s']-origin for row in sampled['part']['frames']]
+            notes.append({'start_s':segment['start_s'],'end_s':segment['end_s'],'frames':len(frame_times),'text':'fixture visible evidence'})
+            times.extend(frame_times)
+            checkpoint={'notes':notes,'times':times,'empty_segments':0,'phase':'observe'}
+            if segment['index']==1:
+                write=video_tasks._atomic
+                def unavailable(record,state):
+                    if record.name.endswith('.task.json'):raise PermissionError('fixture mid-video write blocked')
+                    return write(record,state)
+                with mock.patch.object(video_tasks,'_atomic',side_effect=unavailable):
+                    with self.assertRaisesRegex(PermissionError,'mid-video write blocked'):
+                        self.store.checkpoint(OWNER,task['id'],revision,checkpoint,'engine-a')
+                previous=self.store.get(OWNER,task['id'],'engine-a')
+                self.assertEqual(previous['revision'],revision)
+                self.assertEqual(len(previous['state']['notes']),1)
+            saved=self.store.checkpoint(OWNER,task['id'],revision,checkpoint,'engine-a')
+            revision=saved['revision']
+        final=self.store.get(OWNER,task['id'],'engine-a')
+        self.assertEqual(final['revision'],3)
+        self.assertEqual(len(final['state']['times']),24)
+        self.assertEqual(final['state']['times'][0],0)
+        self.assertGreater(final['state']['times'][-1],11)
+
+    def test_eighth_boundary_real_windows_lock_keeps_expired_record_off_the_list(self):
+        import os
+        if os.name!='nt':self.skipTest('requires Windows file sharing semantics')
+        _,old=self.create()
+        marker=self.store.root/(old['id']+'.task.json')
+        with marker.open('rb') as holding:
+            self.time[0]+=86401
+            self.assertEqual(self.store.list(OWNER)['tasks'],[])
+            self.assertTrue(marker.is_file(),'this fixture must keep the expired record locked')
+            self.assertGreater(len(holding.read()),0)
+        self.store.cleanup()
+        self.assertFalse(marker.exists())
 
 if __name__=='__main__':unittest.main()

@@ -12,6 +12,7 @@ import math
 import os
 from pathlib import Path
 import re
+import stat
 import threading
 import time
 import uuid
@@ -323,11 +324,22 @@ class VideoStore:
             raise ValueError('Video handle has expired or belongs to another browser')
         return record
 
+    def _occupied(self, exclude=()):
+        total = 0
+        for path in self.root.iterdir():
+            if path in exclude:
+                continue
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                continue  # A different process may just have reclaimed this file.
+            if stat.S_ISREG(info.st_mode):
+                total += info.st_size
+        return total
+
     def _record_space(self, records):
         """Called under the store lock before replacing any of these records."""
-        total = sum(p.stat().st_size for p in self.root.iterdir()
-                    if p not in records and p.is_file() and not p.is_symlink())
-        total += sum(len(_json_bytes(value)) for value in records.values())
+        total = self._occupied(records) + sum(len(_json_bytes(value)) for value in records.values())
         if total > self.quota:
             raise ValueError('Local video storage is full; clear saved tasks first')
 
@@ -373,7 +385,7 @@ class VideoStore:
             raise ValueError('Video source exceeds 128 MiB')
         with self.lock:
             self.cleanup()
-            occupied = sum(p.stat().st_size for p in self.root.iterdir() if p.is_file() and not p.is_symlink())
+            occupied = self._occupied()
             if occupied + len(encoded)*3//4 > self.quota or len(list(self.root.glob('*.source.json'))) >= 128:
                 raise ValueError('Local video storage is full; clear saved tasks first')
             identity, hasher, size = uuid.uuid4().hex, hashlib.sha256(), 0
@@ -450,11 +462,21 @@ class VideoStore:
                     'config':config, 'context':context, 'fingerprint':fingerprint, 'revision':0,
                     'state':state,
                     'expires':self.clock()+TTL}
-            record.update(persistent=True, expires=task['expires'])
-            self._record_space({self._path(source, '.source.json'):record,
-                                self._path(identity, '.task.json'):task})
-            _atomic(self._path(source, '.source.json'), record)
-            _atomic(self._path(identity, '.task.json'), task)
+            source_path = self._path(source, '.source.json')
+            task_path = self._path(identity, '.task.json')
+            promoted = {**record, 'persistent':True, 'expires':task['expires']}
+            self._record_space({source_path:promoted, task_path:task})
+            _atomic(source_path, promoted)
+            try:
+                _atomic(task_path, task)
+            except BaseException as error:
+                # Keep the original retention when the task was not published.
+                if not task_path.exists():
+                    try:
+                        _atomic(source_path, record)
+                    except OSError as restore_error:
+                        raise OSError(f'Video task publication failed and source retention could not be restored: {restore_error}') from error
+                raise
             return self._public(task)
 
     @staticmethod
@@ -525,12 +547,13 @@ class VideoStore:
         with self.lock:
             self.cleanup()
             result = []
+            now = self.clock()
             for path in self.root.glob('*.task.json'):
                 try:
                     task = self._stored(path, '.task.json')
                 except (ValueError, OSError):
                     continue
-                if task.get('owner') == hashed:
+                if task.get('owner') == hashed and task['expires'] > now:
                     result.append({'id':task['id'], 'config':task['config'], 'revision':task['revision'],
                                    'completed':len(task['state'].get('notes', [])), 'phase':task['state'].get('phase'),
                                    'expires':task['expires']})
