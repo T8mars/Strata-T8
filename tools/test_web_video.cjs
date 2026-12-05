@@ -1417,3 +1417,109 @@ test('tenth audit a failed model switch never redirects into a previous model la
   ui.run("render({...state,job:{state:'ready',message:'启动正常'}})");
   assert.equal(ui.navigations.length,1);
 });
+
+function eleventhAuditTaskPanel(ui, call) {
+  ui.context.document={createElement:()=>element()};
+  ui.context.StrataVideoTasks={token:()=> 'a'.repeat(64),call};
+  ui.run(source.slice(source.indexOf("if ($('video-task-refresh'))"),source.indexOf("$('video-mode').addEventListener")));
+  return ui.fields['video-task-refresh'].onclick;
+}
+
+test('eleventh audit only the newest saved task refresh can render its rows',async()=>{
+  const ui=videoPage();installChat(ui);
+  const queued=[], older=thirdAuditTask('complete'), newest=thirdAuditTask('observe');
+  older.config.name='old-list.mp4'; newest.config.name='new-list.mp4';
+  const refresh=eleventhAuditTaskPanel(ui,()=>new Promise(resolve=>queued.push(resolve)));
+  const first=refresh(), second=refresh();
+  queued[1]({tasks:[{...newest,completed:0,phase:'observe'}]});await second;
+  queued[0]({tasks:[{...older,completed:2,phase:'complete'}]});await first;
+  const rows=ui.fields['video-task-list'].children;
+  assert.equal(rows.length,1);
+  assert.match(rows[0].children[0].textContent,/new-list\.mp4/);
+});
+
+test('eleventh audit clearing a saved task beats its delayed restore response',async()=>{
+  const ui=videoPage();installChat(ui);
+  const task=thirdAuditTask('complete');let deliver;const paths=[];
+  const refresh=eleventhAuditTaskPanel(ui,async path=>{
+    paths.push(path);
+    if(path.endsWith('/list'))return {tasks:[{...task,completed:2,phase:'complete'}]};
+    if(path.endsWith('/delete'))return {deleted:true};
+    if(path.endsWith('/get'))return new Promise(resolve=>deliver=resolve);
+    throw Error(path);
+  });
+  await refresh();
+  const row=ui.fields['video-task-list'].children[0], restoring=row.children[1].onclick();
+  await row.children[2].onclick();
+  deliver(task);await restoring;
+  assert.deepEqual(paths,['v1/video/tasks/list','v1/video/tasks/get','v1/video/tasks/delete']);
+  assert.equal(ui.run('attachments.length'),0);
+});
+
+test('eleventh audit editing the composer during restore preserves the new draft',async()=>{
+  const ui=videoPage();installChat(ui);
+  const task=thirdAuditTask('complete');let deliver;
+  const refresh=eleventhAuditTaskPanel(ui,async path=>path.endsWith('/list')?
+    {tasks:[{...task,completed:2,phase:'complete'}]}:new Promise(resolve=>deliver=resolve));
+  await refresh();
+  const restoring=ui.fields['video-task-list'].children[0].children[1].onclick();
+  ui.fields.input.value='新的草稿，不能被覆盖';
+  deliver(task);await restoring;
+  assert.equal(ui.fields.input.value,'新的草稿，不能被覆盖');
+  assert.equal(ui.run('attachments.length'),0);
+});
+
+test('eleventh audit existing text attachments do not silently follow a saved analysis',async()=>{
+  const ui=videoPage();installChat(ui);
+  const task=thirdAuditTask('complete');
+  ui.run("attachments.push({kind:'file',name:'private draft.txt',text:'not part of the original question'})");
+  let lookups=0;
+  const refresh=eleventhAuditTaskPanel(ui,async path=>{
+    if(path.endsWith('/list'))return {tasks:[{...task,completed:2,phase:'complete'}]};
+    lookups++;return task;
+  });
+  await refresh();await ui.fields['video-task-list'].children[0].children[1].onclick();
+  assert.equal(lookups,0);
+  assert.equal(ui.run('attachments.length'),1);
+  assert.equal(ui.run('attachments[0].name'),'private draft.txt');
+  assert.ok(ui.notices.some(n=>n[0]==='warn'));
+});
+
+test('eleventh audit switching saved clips updates or hides the subtitle export',async()=>{
+  const ui=videoPage();installChat(ui);
+  const saved=thirdAuditTask('complete'), visual=thirdAuditTask('complete');
+  const speech={contract_version:1,timeline:'selected_window',status:'complete',cues:[{id:'saved-cue',start_s:.5,end_s:1,text:'第二个视频的对白'}]};
+  saved.config.plan=V.plan({source:{duration_s:10}},{sampling_fps:2,max_frames:8,start_s:5,end_s:9});
+  saved.state.notes=[{start_s:5,end_s:9,frames:1,text:'saved visual'}];saved.state.times=[5];saved.state.speech=speech;
+  saved.config.asr=true;visual.id='visual-only';
+  ui.run("lastVideoSpeech={cues:[{text:'第一个视频的对白'}]};$('video-speech-srt').value='第一个视频的对白';$('video-speech-preview').hidden=false");
+  const refresh=eleventhAuditTaskPanel(ui,async (path,body)=>path.endsWith('/list')?
+    {tasks:[saved,visual].map(t=>({...t,completed:t.state.notes.length,phase:'complete'}))}:structuredClone(body.id===saved.id?saved:visual));
+  await refresh();const rows=ui.fields['video-task-list'].children;
+  await rows[0].children[1].onclick();
+  assert.match(ui.fields['video-speech-srt'].value,/00:00:05,500 --> 00:00:06,000/);
+  assert.match(ui.fields['video-speech-srt'].value,/第二个视频的对白/);
+  assert.doesNotMatch(ui.fields['video-speech-srt'].value,/第一个视频的对白/);
+  assert.equal(ui.fields['video-speech-preview'].hidden,false);
+  await rows[1].children[1].onclick();
+  assert.equal(ui.fields['video-speech-srt'].value,'');
+  assert.equal(ui.fields['video-speech-preview'].hidden,true);
+  assert.equal(ui.run('lastVideoSpeech'),null);
+});
+
+test('eleventh audit setup distinguishes an unavailable backup without claiming version mismatch',async()=>{
+  const ui=setupPage();
+  ui.context.fetch=async url=>{
+    assert.equal(url,'/api/update/backups');
+    return {ok:true,json:async()=>({backups:[
+      {id:'missing-backup',from_version:'0.2.25-t8.1',to_version:'0.2.26-t8.1',available:false},
+      {id:'present-backup',from_version:'0.2.24-t8.1',to_version:'0.2.26-t8.1',available:true}
+    ]})};
+  };
+  await ui.nodes['backup-list'].onclick();
+  const [blocked,valid]=ui.nodes['backup-versions'].children.map(row=>row.children[1]);
+  assert.equal(blocked.disabled,true);
+  assert.equal(blocked.textContent,'当前不可回退');
+  assert.equal(valid.disabled,false);
+  assert.equal(valid.textContent,'回退到此版本');
+});

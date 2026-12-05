@@ -1469,7 +1469,8 @@ $("export-btn").onclick = () => {
 const TEXT_EXT = /\.(txt|md|markdown|rst|tex|py|pyi|ipynb|js|mjs|cjs|ts|tsx|jsx|vue|svelte|json|jsonl|csv|tsv|log|ya?ml|toml|ini|cfg|conf|env|xml|html?|css|scss|less|c|cc|cpp|cxx|h|hh|hpp|cu|cuh|rs|go|java|kt|kts|swift|rb|php|pl|lua|r|jl|scala|sql|sh|bash|zsh|fish|ps1|psm1|bat|cmd|diff|patch|gradle|cmake|mk|dockerfile|gitignore|proto|graphql)$/i;
 const MAX_TEXT_FILE = 512 * 1024;
 let videoFrameLimit = 64;
-let videoSegmentLimit = 16, videoUploadError = '', videoRestoreRequest = 0;
+let videoSegmentLimit = 16, videoUploadError = '', videoRestoreRequest = 0, videoTaskListRequest = 0;
+const videoTaskDeletes = new Set();
 function videoSamplingOptions() {
   const max_frames = Number($('video-max-frames').value), sampling_fps = Number($('video-fps').value);
   const start = Number($('video-start').value || 0), durationText = $('video-duration').value.trim();
@@ -1622,6 +1623,12 @@ $('video-asr-enabled').onchange = () => {
 };
 $('video-timed-transcript').oninput = updateVideoSampling;
 let lastVideoSpeech=null;
+function showVideoSpeech(result, selectedStart=0) {
+  const srt=result ? StrataSpeech.srt(result,selectedStart) : '';
+  lastVideoSpeech=result;
+  $('video-speech-preview').hidden=!result?.cues.length;
+  $('video-speech-srt').value=srt;
+}
 $('video-speech-use').onclick=()=>{
   $('video-timed-transcript').value=$('video-speech-srt').value;
   $('video-asr-status').textContent='下次分析使用校对字幕，不重复转录。';updateVideoSampling();
@@ -1774,9 +1781,7 @@ async function prepareVideoSpeech(video,signal,progress) {
   StrataSpeech.validate(result);
   const labels={complete:'转录完成',partial:'部分转录，请检查缺失范围',no_track:'视频没有音轨',silence:'所选范围为数字静音',no_speech:'未识别到对白'};
   $('video-asr-status').textContent=`${labels[result.status]} · ${result.cues.length} 段，段级近似时间。`;
-  lastVideoSpeech=result;
-  $('video-speech-preview').hidden=!result.cues.length;
-  $('video-speech-srt').value=StrataSpeech.srt(result,(video.plan||video.manifest.sampling).start_s);
+  showVideoSpeech(result,(video.plan||video.manifest.sampling).start_s);
   return result;
 }
 async function addVideo(file, replace = null, signal = null) {
@@ -1788,9 +1793,7 @@ async function addVideo(file, replace = null, signal = null) {
   let sampling;
   try { sampling = videoSamplingOptions(); } catch (e) { videoUploadError = e.message; renderAttachments(); toast('warn', '视频采样设置无效', e.message); return; }
   const mode=$('video-mode').value;
-  lastVideoSpeech=null;
-  $('video-speech-preview').hidden=true;
-  $('video-speech-srt').value='';
+  showVideoSpeech(null);
   $('video-asr-status').textContent=$('video-timed-transcript').value.trim() ? '已提供时标字幕，请确认它对应当前视频。' : $('video-asr-enabled').checked ? '发送后转录当前视频所选范围。' : '自动转录已关闭。';
   videoUploadError = '';
   rememberVideoSampling(sampling);
@@ -1873,27 +1876,35 @@ function isTextFile(f) {
          TEXT_EXT.test(f.name) || /(^|[\\/])(makefile|dockerfile|readme|license)$/i.test(f.name);
 }
 if ($('video-task-refresh')) $('video-task-refresh').onclick=async()=>{
-  const list=$('video-task-list');list.replaceChildren();
+  const list=$('video-task-list'), listRequest=++videoTaskListRequest;
+  list.replaceChildren();
+  const currentList=()=>listRequest===videoTaskListRequest;
   function canRestore() {
     if(busy){toast('warn','请先停止当前生成','保存的进度不会丢失。');return false;}
-    if(attachments.some(a=>a.kind.startsWith('video')&&!a.task)){
-      toast('warn','当前已有视频附件','移除当前视频后，再恢复保存的任务。');return false;
+    if(attachments.some(a=>a.kind!=='video' || !a.task)){
+      toast('warn','当前已有附件','请先移除当前草稿的附件，再恢复保存的任务。');return false;
     }
     return true;
   }
   try {
     const result=await StrataVideoTasks.call('v1/video/tasks/list',{},headers);
+    if(!currentList())return;
     if(!result.tasks.length){list.textContent='没有保存的任务。';return;}
     for(const task of result.tasks) {
       const row=document.createElement('p'),label=document.createElement('span');
       label.textContent=`${task.config.name||'视频'} · ${task.completed}/${task.config.plan.segments.length} 段 · ${task.phase==='complete'?'已完成':'可恢复'} `;
       const resume=document.createElement('button');resume.type='button';resume.className='st-btn st-btn--secondary';resume.textContent='恢复';
+      let deleted=false;
+      const canUseRow=()=>currentList() && !deleted && !videoTaskDeletes.has(task.id);
       resume.onclick=async()=>{
-        if(!canRestore())return;
-        const request=++videoRestoreRequest;
+        if(!canUseRow() || !canRestore())return;
+        const request=++videoRestoreRequest, draft=$('input').value;
         try {
           const saved=await StrataVideoTasks.call('v1/video/tasks/get',{id:task.id},headers);
-          if(request!==videoRestoreRequest || !canRestore())return;
+          if(request!==videoRestoreRequest || !canUseRow() || !canRestore())return;
+          if($('input').value!==draft){
+            toast('warn','已保留你刚编辑的草稿','如需继续保存的视频任务，请重新点击恢复。');return;
+          }
           const config=saved.config,sampling={...config.sampling};delete sampling.generation;
           // The task handle already verifies the source. Decode only windows that
           // the analysis actually needs, never a completed preview window.
@@ -1910,18 +1921,32 @@ if ($('video-task-refresh')) $('video-task-refresh').onclick=async()=>{
           $('video-continuity').checked=!!sampling.continuity;$('video-save-progress').checked=true;
           $('video-source-reuse').checked=true;
           $('video-timed-transcript').value='';$('input').value=config.question;
+          showVideoSpeech(saved.state.speech || null,config.plan.start_s);
+          $('video-asr-status').textContent=saved.state.speech ? '使用已保存的时标对白。' :
+            config.asr ? '发送后按此任务设置转录。' : '此任务不含对白转录。';
           videoUploadError='';
           renderAttachments();updateVideoSampling();toast('info','进度已恢复','点击发送，继续未完成的分段并汇总。');
-        }catch(error){if(request===videoRestoreRequest)toast('warn','无法恢复视频任务',error.message);}
+        }catch(error){if(request===videoRestoreRequest && canUseRow())toast('warn','无法恢复视频任务',error.message);}
       };
       const remove=document.createElement('button');remove.type='button';remove.className='st-btn st-btn--secondary';remove.textContent='清除';
-      remove.onclick=async()=>{if(busy){toast('warn','请先停止当前生成','任务仍在使用原片和保存进度。');return;}
-        try{await StrataVideoTasks.call('v1/video/tasks/delete',{id:task.id},headers);
-          attachments=attachments.filter(a=>a.task?.id!==task.id);renderAttachments();updateVideoSampling();row.remove();}
-        catch(error){toast('warn','无法清除任务',error.message);}};
+      remove.onclick=async()=>{
+        if(!canUseRow())return;
+        if(busy){toast('warn','请先停止当前生成','任务仍在使用原片和保存进度。');return;}
+        videoTaskDeletes.add(task.id);resume.disabled=remove.disabled=true;
+        try {
+          await StrataVideoTasks.call('v1/video/tasks/delete',{id:task.id},headers);
+          deleted=true;
+          if(attachments.some(a=>a.task?.id===task.id)) {
+            attachments=attachments.filter(a=>a.task?.id!==task.id);
+            showVideoSpeech(null);renderAttachments();updateVideoSampling();
+          }
+          if(currentList())row.remove();else await $('video-task-refresh').onclick();
+        } catch(error) {toast('warn','无法清除任务',error.message);}
+        finally {videoTaskDeletes.delete(task.id);resume.disabled=remove.disabled=deleted;}
+      };
       row.append(label,resume,remove);list.append(row);
     }
-  }catch(error){list.textContent=error.message;}
+  }catch(error){if(currentList())list.textContent=error.message;}
 };
 $('video-mode').addEventListener('change', () => {
   for (const attachment of attachments) {

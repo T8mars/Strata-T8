@@ -408,7 +408,7 @@ if ($('backup-list')) $('backup-list').onclick=async()=>{
     for(const backup of result.backups) {
       const row=document.createElement('p'),text=document.createElement('span'),button=document.createElement('button');
       text.textContent=`${backup.to_version} → ${backup.from_version} `;button.type='button';button.className='text-button backup-restore';button.dataset.restoreAvailable=String(backup.available);
-      button.textContent=backup.available?'回退到此版本':'当前版本不匹配';button.disabled=!backup.available;
+      button.textContent=backup.available?'回退到此版本':'当前不可回退';button.disabled=!backup.available;
       button.onclick=async()=>{clearError();button.disabled=true;redirect=false;
         await requestUpdate('/api/update/restore',{id:backup.id},'正在确认回退程序就绪，进度见更新窗口和 logs/update-helper.log。');};
       row.append(text,button);list.append(row);

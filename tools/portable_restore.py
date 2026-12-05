@@ -76,7 +76,12 @@ def list_backups(root):
             value=update_json(path.read_bytes())
             if not isinstance(value,dict):continue
             if value.get('id')!=path.stem or value.get('root')!=str(root):continue
-            available=value.get('installed_manifest_sha256')==current and backup_destination(root,path.stem).is_dir()
+            available=False
+            if value.get('installed_manifest_sha256')==current:
+                backup=backup_destination(root,path.stem)
+                # Avoid advertising a restore that the verified reader will
+                # reject immediately. Full file checks still run on restore.
+                available=value.get('backup')==str(backup) and (backup/'PACKAGE-MANIFEST.json').is_file()
             result.append({'id':path.stem,'from_version':value['from_version'],'to_version':value['to_version'],'available':available})
         except (OSError,ValueError,KeyError,TypeError):continue
     return {'backups':result}
