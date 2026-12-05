@@ -1623,6 +1623,16 @@ $('video-asr-enabled').onchange = () => {
 };
 $('video-timed-transcript').oninput = updateVideoSampling;
 let lastVideoSpeech=null;
+function videoSpeechStatus(result, saved=false) {
+  const labels={complete:'转录完成',partial:'部分转录，请检查缺失范围',no_track:'视频没有音轨',silence:'所选范围为数字静音',no_speech:'未识别到对白'};
+  const gap=result.status==='silence' && result.audio?.audio_covered_samples===0 && result.audio?.gap_samples>0;
+  const label=gap ? '所选范围没有音轨样本' : labels[result.status];
+  const count=n=>Number.isSafeInteger(n) && n>0 ? n : 0;
+  const clipped=count(result.time_correction?.clipped_cues), dropped=count(result.time_correction?.dropped_cues);
+  const review=clipped || dropped ? ` 时标修正：已裁剪 ${clipped} 条、丢弃 ${dropped} 条，请复核。` :
+    result.requires_review===true ? ' 请复核对白及其时间。' : '';
+  return `${saved ? '使用已保存的时标对白。' : ''}${label} · ${result.cues.length} 段，段级近似时间。${review}`;
+}
 function showVideoSpeech(result, selectedStart=0) {
   const srt=result ? StrataSpeech.srt(result,selectedStart) : '';
   lastVideoSpeech=result;
@@ -1779,8 +1789,7 @@ async function prepareVideoSpeech(video,signal,progress) {
   const result=await response.json();
   if(!response.ok)throw new Error(result.error?.message||'语音转录失败；视频分析尚未开始。');
   StrataSpeech.validate(result);
-  const labels={complete:'转录完成',partial:'部分转录，请检查缺失范围',no_track:'视频没有音轨',silence:'所选范围为数字静音',no_speech:'未识别到对白'};
-  $('video-asr-status').textContent=`${labels[result.status]} · ${result.cues.length} 段，段级近似时间。`;
+  $('video-asr-status').textContent=videoSpeechStatus(result);
   showVideoSpeech(result,(video.plan||video.manifest.sampling).start_s);
   return result;
 }
@@ -1793,8 +1802,6 @@ async function addVideo(file, replace = null, signal = null) {
   let sampling;
   try { sampling = videoSamplingOptions(); } catch (e) { videoUploadError = e.message; renderAttachments(); toast('warn', '视频采样设置无效', e.message); return; }
   const mode=$('video-mode').value;
-  showVideoSpeech(null);
-  $('video-asr-status').textContent=$('video-timed-transcript').value.trim() ? '已提供时标字幕，请确认它对应当前视频。' : $('video-asr-enabled').checked ? '发送后转录当前视频所选范围。' : '自动转录已关闭。';
   videoUploadError = '';
   rememberVideoSampling(sampling);
   const controller = new AbortController();
@@ -1844,6 +1851,8 @@ async function addVideo(file, replace = null, signal = null) {
     if (!controller.signal.aborted && attachments.includes(pending)) {
       attachments.splice(attachments.indexOf(pending), 1, {kind: 'video', name: file.name, file, ...result});
       createdSource=null;
+      showVideoSpeech(null);
+      $('video-asr-status').textContent=$('video-timed-transcript').value.trim() ? '已提供时标字幕，请确认它对应当前视频。' : $('video-asr-enabled').checked ? '发送后转录当前视频所选范围。' : '自动转录已关闭。';
       toast('info', segmented ? '视频已准备好，发送后逐段分析' : '视频采样完成', videoCoverageText(result));
     }
   } catch (error) {
@@ -1922,7 +1931,7 @@ if ($('video-task-refresh')) $('video-task-refresh').onclick=async()=>{
           $('video-source-reuse').checked=true;
           $('video-timed-transcript').value='';$('input').value=config.question;
           showVideoSpeech(saved.state.speech || null,config.plan.start_s);
-          $('video-asr-status').textContent=saved.state.speech ? '使用已保存的时标对白。' :
+          $('video-asr-status').textContent=saved.state.speech ? videoSpeechStatus(saved.state.speech,true) :
             config.asr ? '发送后按此任务设置转录。' : '此任务不含对白转录。';
           videoUploadError='';
           renderAttachments();updateVideoSampling();toast('info','进度已恢复','点击发送，继续未完成的分段并汇总。');

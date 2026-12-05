@@ -471,7 +471,8 @@ class VideoStore:
                     'expires':self.clock()+TTL}
             source_path = self._path(source, '.source.json')
             task_path = self._path(identity, '.task.json')
-            promoted = {**record, 'persistent':True, 'expires':task['expires']}
+            # A shared source must outlive every task, even if the wall clock moved back.
+            promoted = {**record, 'persistent':True, 'expires':max(record['expires'], task['expires'])}
             self._record_space({source_path:promoted, task_path:task})
             _atomic(source_path, promoted)
             try:
@@ -537,9 +538,10 @@ class VideoStore:
                         valid=False
                     if not valid:
                         raise ValueError('Committed audio fusion reduction cannot be rewritten')
-            task.update(state=state, revision=revision+1, expires=self.clock()+TTL, owner=self._owner(owner), context=context)
+            expires = max(task['expires'], self.clock()+TTL)
+            task.update(state=state, revision=revision+1, expires=expires, owner=self._owner(owner), context=context)
             source = self._record(task['source_id'], owner, '.source.json')
-            source['expires'] = task['expires']
+            source['expires'] = max(source['expires'], expires)
             self._record_space({self._path(identity, '.task.json'):task,
                                 self._path(task['source_id'], '.source.json'):source})
             _atomic(self._path(task['source_id'], '.source.json'), source)

@@ -36,6 +36,43 @@ class VideoTasks(unittest.TestCase):
         return source,task
     def state(self):
         return {'notes':[{'start_s':0,'end_s':4,'frames':2,'text':'first window'}], 'times':[0,3], 'empty_segments':0,'phase':'observe'}
+    def test_thirteenth_create_does_not_shorten_shared_source_after_clock_rewind(self):
+        source,_ = self.create()
+        self.time[0] += 120
+        current = self.store.create(OWNER,source['id'],{'plan':PLAN},'engine-a')
+        self.time[0] -= 60
+        self.store.create(OWNER,source['id'],{'plan':PLAN},'engine-a')
+        self.time[0] = current['expires'] - 1
+        self.store.cleanup()
+        self.assertEqual(self.store.get(OWNER,current['id'],'engine-a')['id'],current['id'])
+        self.time[0] += 2
+        self.store.cleanup()
+        self.assertFalse(self.store._path(source['id'],'.media').exists())
+
+    def test_thirteenth_checkpoint_does_not_shorten_task_or_shared_source(self):
+        source,first = self.create()
+        self.time[0] += 120
+        latest = self.store.create(OWNER,source['id'],{'plan':PLAN},'engine-a')
+        self.time[0] -= 220
+        saved = self.store.checkpoint(OWNER,first['id'],0,self.state(),'engine-a')
+        self.assertEqual(saved['revision'],1)
+        self.assertEqual(saved['expires'],first['expires'])
+        self.time[0] = latest['expires'] - 1
+        self.store.cleanup()
+        self.assertEqual(self.store.get(OWNER,latest['id'],'engine-a')['id'],latest['id'])
+
+    def test_thirteenth_normal_checkpoint_renews_and_eventually_expires(self):
+        source,task = self.create()
+        self.time[0] += 180
+        saved = self.store.checkpoint(OWNER,task['id'],0,self.state(),'engine-a')
+        self.assertEqual(saved['expires'],task['expires']+180)
+        self.time[0] = task['expires'] + 1
+        self.store.cleanup()
+        self.assertEqual(self.store.get(OWNER,task['id'],'engine-a')['revision'],1)
+        self.time[0] = saved['expires']
+        self.store.cleanup()
+        self.assertFalse(self.store._path(source['id'],'.media').exists())
+
     def test_restart_resumes_only_committed_progress(self):
         source,task=self.create()
         saved=self.store.checkpoint(OWNER,task['id'],0,self.state(),'engine-a')

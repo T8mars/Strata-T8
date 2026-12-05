@@ -1523,3 +1523,71 @@ test('eleventh audit setup distinguishes an unavailable backup without claiming 
   assert.equal(valid.disabled,false);
   assert.equal(valid.textContent,'回退到此版本');
 });
+
+test('thirteenth audit failed resampling preserves the old attachment and edited subtitle preview',async()=>{
+  const ui=videoPage();
+  await ui.run("addVideo({name:'original.mp4',size:100})");
+  const old=ui.context.attachments[0];
+  ui.context.speechFixture={contract_version:1,timeline:'input',status:'complete',
+    cues:[{id:'u1',start_s:1,end_s:2,text:'原字幕'}]};
+  ui.run("showVideoSpeech(speechFixture); $('video-speech-srt').value='我正在校对的字幕'; $('video-asr-status').textContent='正在校对'");
+  const original=ui.context.fetch;
+  ui.context.fetch=async (url, options)=>url==='v1/video/sample' ?
+    {ok:false,json:async()=>({error:{message:'decode failed'}})} : original(url,options);
+  await ui.run('addVideo(attachments[0].file,attachments[0])');
+  assert.equal(ui.context.attachments[0],old);
+  assert.equal(ui.fields['video-speech-srt'].value,'我正在校对的字幕');
+  assert.equal(ui.fields['video-speech-preview'].hidden,false);
+  assert.equal(ui.fields['video-asr-status'].textContent,'正在校对');
+});
+
+test('thirteenth audit a successful video replacement retires the previous subtitle preview',async()=>{
+  const ui=videoPage();
+  await ui.run("addVideo({name:'original.mp4',size:100})");
+  ui.context.speechFixture={contract_version:1,timeline:'input',status:'complete',
+    cues:[{id:'u1',start_s:1,end_s:2,text:'原字幕'}]};
+  ui.run("showVideoSpeech(speechFixture); $('video-speech-srt').value='我正在校对的字幕'");
+  await ui.run("addVideo({name:'replacement.mp4',size:100},attachments[0])");
+  assert.equal(ui.context.attachments[0].name,'replacement.mp4');
+  assert.equal(ui.fields['video-speech-srt'].value,'');
+  assert.equal(ui.fields['video-speech-preview'].hidden,true);
+  assert.equal(ui.run('lastVideoSpeech'),null);
+});
+
+async function thirteenthASR(result) {
+  const ui=videoPage(), original=ui.context.fetch;
+  ui.context.fetch=async (url,options)=>url==='v1/video/transcribe' ?
+    {ok:true,json:async()=>({contract_version:1,timeline:'selected_window',cues:[],...result})} : original(url,options);
+  await ui.run("prepareVideoSpeech({encoded:'fixture',plan:{start_s:0,end_s:2}},new AbortController().signal,()=>{})");
+  return ui.fields['video-asr-status'].textContent;
+}
+test('thirteenth audit audio gaps are not called digital silence',async()=>{
+  assert.match(await thirteenthASR({status:'silence',audio:{audio_covered_samples:0,gap_samples:32000}}),
+    /所选范围没有音轨样本/);
+});
+
+test('thirteenth audit real covered digital silence keeps its label',async()=>{
+  assert.match(await thirteenthASR({status:'silence',audio:{audio_covered_samples:32000,gap_samples:0}}),
+    /所选范围为数字静音/);
+});
+
+test('thirteenth audit transcribed time corrections and generic review warning are visible',async()=>{
+  const cues=[{id:'u1',start_s:0,end_s:1,text:'开始'}];
+  assert.match(await thirteenthASR({status:'complete',cues,requires_review:true,time_correction:{clipped_cues:1,dropped_cues:2}}),
+    /已裁剪 1 条、丢弃 2 条，请复核/);
+  assert.match(await thirteenthASR({status:'complete',cues,requires_review:true}),/请复核对白及其时间/);
+});
+
+test('thirteenth audit restoring a saved transcript keeps the existing review warning',async()=>{
+  const ui=videoPage();installChat(ui);
+  const saved=thirdAuditTask('complete');
+  saved.config.asr=true;
+  saved.state.speech={contract_version:1,timeline:'selected_window',status:'complete',requires_review:true,
+    time_correction:{clipped_cues:1,dropped_cues:0},cues:[{id:'u1',start_s:.5,end_s:1,text:'已保存的对白'}]};
+  const refresh=eleventhAuditTaskPanel(ui,async url=>url.endsWith('/list')?
+    {tasks:[{...saved,completed:saved.state.notes.length,phase:'complete'}]}:structuredClone(saved));
+  await refresh();
+  await ui.fields['video-task-list'].children[0].children[1].onclick();
+  assert.match(ui.fields['video-speech-srt'].value,/已保存的对白/);
+  assert.match(ui.fields['video-asr-status'].textContent,/使用已保存的时标对白.*已裁剪 1 条、丢弃 0 条，请复核/);
+});
