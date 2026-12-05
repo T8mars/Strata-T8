@@ -372,8 +372,11 @@ class VideoStore:
         with self.lock:
             self._record(identity,owner,'.source.json')
             if identity in self.active:raise ValueError('Video source is in use')
+            now = self.clock()
             for path in self.root.glob('*.task.json'):
-                if self._stored(path, '.task.json')['source_id']==identity:raise ValueError('Clear the saved task before deleting its source')
+                task = self._stored(path, '.task.json')
+                if task['source_id'] == identity and task['expires'] > now:
+                    raise ValueError('Clear the saved task before deleting its source')
             self._remove_source_files(identity)
             return {'deleted':True}
 
@@ -455,7 +458,11 @@ class VideoStore:
             validate_state(state, config['plan'])
         with self.lock, self.source(source, owner, verify=True) as (_, record):
             if len(list(self.root.glob('*.task.json'))) >= 128:
-                raise ValueError('Too many saved video tasks; clear an older task')
+                # A tab can reuse an uploaded video long after opening the
+                # task list. Free expired slots before rejecting a new task.
+                self.cleanup()
+                if len(list(self.root.glob('*.task.json'))) >= 128:
+                    raise ValueError('Too many saved video tasks; clear an older task')
             identity = uuid.uuid4().hex
             fingerprint = digest({'source':record['sha256'], 'config':config, 'context':context})
             task = {'id':identity, 'owner':self._owner(owner), 'source_id':source, 'source_sha256':record['sha256'],
@@ -576,7 +583,8 @@ class VideoStore:
             siblings = [self._stored(p, '.task.json') for p in self.root.glob('*.task.json') if p != selected and not p.is_symlink()]
             selected.unlink()
             result = {'deleted':True}
-            if not any(s.get('source_id') == source for s in siblings):
+            now = self.clock()
+            if not any(s['source_id'] == source and s['expires'] > now for s in siblings):
                 if source_record is None:
                     # The task is authorized, but its reference alone cannot
                     # authorize deleting a payload with missing ownership data.

@@ -70,6 +70,61 @@ class VideoTasks(unittest.TestCase):
         source,task=self.create()
         (self.root/'.video-tasks'/(source['id']+'.media')).write_bytes(b'modified')
         with self.assertRaises(ValueError):self.store.get(OWNER,task['id'],'engine-a')
+    def test_ninth_create_reclaims_expired_task_slots_without_reopening_list(self):
+        source, old = self.create()
+        task_path = self.store._path(old['id'], '.task.json')
+        record = json.loads(task_path.read_text(encoding='utf-8'))
+        # Fill the real 128-task boundary using individually valid records.
+        for index in range(127):
+            identity = f'{index:032x}'
+            target = self.store._path(identity, '.task.json')
+            self.assertFalse(target.exists())
+            target.write_text(json.dumps({**record, 'id':identity}), encoding='utf-8')
+        self.assertEqual(len(list(self.store.root.glob('*.task.json'))), 128)
+        self.time[0] = old['expires'] - 60
+        # Upload a different source while all original task records are still valid
+        # BEFORE the saved-task deadline, so upload's cleanup cannot help.
+        new = self.store.upload(OWNER, 'ZnJlc2ggc291cmNl')
+        self.time[0] += 120
+        self.assertLess(self.time[0], new['expires'])
+        recovered = self.store.create(OWNER, new['id'], {'plan':PLAN}, 'engine-a')
+        self.assertEqual(recovered['revision'], 0)
+        self.assertEqual(len(list(self.store.root.glob('*.task.json'))), 1)
+        self.assertFalse(self.store._path(source['id'], '.media').exists())
+
+    def test_ninth_expired_task_cannot_block_direct_source_cleanup(self):
+        source, old = self.create()
+        self.time[0] += 600
+        current = self.store.create(OWNER, source['id'], {'plan':PLAN}, 'engine-a')
+        current_path = self.store._path(current['id'], '.task.json')
+        # Simulate the most recent task's record being cleared independently
+        # (e.g. manual recovery); the source still has a valid lease.
+        current_path.unlink()
+        self.time[0] = old['expires'] + 1
+        self.assertLess(self.time[0], current['expires'])
+        self.assertTrue(self.store._path(old['id'], '.task.json').exists())
+        media = self.store._path(source['id'], '.media')
+        self.assertTrue(media.exists())
+        self.assertEqual(self.store.delete_source(OWNER, source['id']), {'deleted':True})
+        self.assertFalse(media.exists())
+
+    def test_ninth_clearing_last_live_task_does_not_orphan_its_source(self):
+        source, old = self.create()
+        self.time[0] += 600
+        current = self.store.create(OWNER, source['id'], {'plan':PLAN}, 'engine-a')
+        self.time[0] = old['expires'] + 1
+        self.assertTrue(self.store._path(old['id'], '.task.json').exists())
+        media = self.store._path(source['id'], '.media')
+        self.assertTrue(media.exists())
+        self.assertEqual(self.store.delete(OWNER, current['id']), {'deleted':True})
+        self.assertFalse(media.exists(), 'an expired sibling must not retain the media')
+
+    def test_ninth_live_task_still_prevents_direct_source_cleanup(self):
+        source, task = self.create()
+        with self.assertRaisesRegex(ValueError, 'Clear the saved task'):
+            self.store.delete_source(OWNER, source['id'])
+        self.assertEqual(self.store.get(OWNER,task['id'],'engine-a')['source_id'], source['id'])
+
     def test_expiry_quota_and_cancel_leave_no_partial_source(self):
         source,task=self.create();self.time[0]+=86401;self.store.cleanup()
         self.assertEqual(list((self.root/'.video-tasks').glob('*')),[])

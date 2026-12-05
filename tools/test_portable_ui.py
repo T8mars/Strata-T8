@@ -544,6 +544,61 @@ HTTPServer(('127.0.0.1',int(sys.argv[1])),H).serve_forever()
         self.assertIsNot(self.app.process,old)
 
 
+    def test_ninth_legacy_import_failure_recovers_previous_service(self):
+        self._ninth_legacy_switch_failure(import_failure=True)
+
+    def test_ninth_legacy_start_failure_recovers_previous_service(self):
+        self._ninth_legacy_switch_failure(import_failure=False)
+
+    def _ninth_legacy_switch_failure(self, *, import_failure):
+        payload = self.payload()
+        working, recovered_processes = self.fake_popen(backend_model_id='previous-working-legacy')
+        broken, failed_processes = self.fake_popen(fail=import_failure, fail_backend=not import_failure)
+        with mock.patch.object(ui.subprocess, 'Popen', side_effect=working):
+            self.assertEqual(self.request('/api/import', payload)[0], 202)
+            self.assertEqual(self.wait_job(), 'ready', self.app.job)
+        old = self.app.process
+        before_state = portable.STATE.read_bytes()
+        old_config = self.app.current_config
+        config = portable.read_config(old_config)
+        config['ninth_marker'] = 'old configuration bytes must survive'
+        portable.save_json(old_config, config)
+        attempts = []
+        def spawn(command, **kwargs):
+            attempts.append('import' if 'import' in command else 'serve')
+            is_candidate = len(attempts) <= (1 if import_failure else 2)
+            return (broken if is_candidate else working)(command, **kwargs)
+        with mock.patch.object(ui.subprocess, 'Popen', side_effect=spawn):
+            self.assertEqual(self.request('/api/import', payload)[0], 202)
+            result = self.wait_job()
+        print(f'legacy failure: import={import_failure} final={result} attempted={attempts}')
+        self.assertEqual(result, 'ready', self.app.job)
+        self.assertEqual(attempts, ['import', 'serve'] if import_failure else ['import', 'serve', 'serve'])
+        self.assertIsNotNone(old.poll())
+        self.assertTrue(all(p.poll() is not None for p in failed_processes))
+        status = self.request('/api/status')[2]
+        self.assertIn('配置未完成' if import_failure else '服务未能启动', status['job']['error'])
+        self.assertEqual(status['api_connection']['model_id'], 'previous-working-legacy')
+        self.assertEqual(ui.json_reply(self.app.backend_port, '/health')['model'], 'previous-working-legacy')
+        self.assertEqual(portable.STATE.read_bytes(), before_state)
+        self.assertEqual(portable.read_config(old_config)['ninth_marker'], config['ninth_marker'])
+
+    def test_ninth_missing_job_log_during_snapshot_does_not_break_status(self):
+        logfile = self.app._log_path('ninth.log')
+        logfile.write_text('old log', encoding='utf-8')
+        self.app.job_log = logfile
+        opened = Path.open
+        def rotate(path, *args, **kwargs):
+            if path == logfile:
+                path.unlink()
+            return opened(path, *args, **kwargs)
+        with mock.patch.object(Path, 'open', new=rotate):
+            code, _, status = self.request('/api/status')
+        print(f'status while log is rotated: {code}')
+        self.assertEqual(code, 200)
+        self.assertEqual(status['job']['state'], 'idle')
+        self.assertEqual(status['log_tail'], '')
+
     def test_eighth_audit_qwen4_launch_error_restores_old_profile_and_live_model(self):
         payload=self.payload()
         setup,created=self.fake_popen(backend_model_id='working-before-switch')

@@ -394,6 +394,12 @@ class ModelSetup:
                                                    if self.backend_api_key_required is None else self.backend_api_key_required),
                               'lan_base_urls': [f'http://{ip}:{self.backend_port}/v1' for ip in api_access.ipv4_addresses()]
                                   if network['scope'] == 'lan' and (self.backend_config or {}).get('host') == '0.0.0.0' else []}
+            log_tail = ''
+            if self.job_log is not None:
+                try:
+                    log_tail = self._tail(self.job_log)
+                except OSError:
+                    pass  # A rotated or unreadable log must not break status polling.
             return {'version': self.version, 'app_root': str(self.root), 'instance_id': self.instance_id,
                     'job': dict(self.job), 'model': self.model,
                     'configured': self.current_config is not None, 'running': running,
@@ -404,7 +410,7 @@ class ModelSetup:
                     'api_connection': connection,
                     'network': api_access.public(network),
                     'update': dict(self.update),
-                    'log_tail': self._tail(self.job_log) if self.job_log and self.job_log.is_file() else ''}
+                    'log_tail': log_tail}
 
     def _spawn(self, args, log):
         from serve.winjob import contain
@@ -421,7 +427,7 @@ class ModelSetup:
 
     def _tail(self, path):
         with Path(path).open('rb') as f:
-            f.seek(max(0, Path(path).stat().st_size-LOG_LIMIT))
+            f.seek(max(0, os.fstat(f.fileno()).st_size-LOG_LIMIT))
             return f.read(LOG_LIMIT).decode('utf-8', 'replace')
 
     def network_settings(self):
@@ -529,13 +535,15 @@ class ModelSetup:
                 active = self.process is not None and self.process.poll() is None
                 same_port = active and data['port'] == self.backend_port
                 owned_port = same_port and getattr(self.options, 'port', None) is None
-                if active and summary.get('api_model_id') in NATIVE_MODELS:
-                    # These pinned models prepare offline without starting the candidate.
-                    # Keep the serving instance until the importer has checked its inputs.
+                keep_serving = active and summary.get('api_model_id') in NATIVE_MODELS
+                if active:
                     protected_backend = self.process
                     snapshots = [(file, file.read_bytes() if file.exists() else None)
                                  for file in (self.portable.STATE, self.current_config) if file is not None]
                     previous_profile = (self.current_config, self.model, self.current_error, self.requested, self.options)
+                if keep_serving:
+                    # Pinned models prepare offline. Other importers still get
+                    # exclusive access to runtime resources, but can now roll back.
                     port = data['port'] if same_port else free_port(
                         data['port'], strict=True, exclude=[self.http.server_port])
                 else:
@@ -573,7 +581,7 @@ class ModelSetup:
                     raise SetupError('配置未完成，原有设置已保留。\n'+self._tail(logpath))
                 candidate = self.portable.config_path(self.portable.read_state())
                 self.portable.read_config(candidate)
-                if protected_backend is not None:
+                if keep_serving:
                     self.stop_backend()
                 self.current_config = candidate
                 self.model, self.current_error = summary, None
@@ -598,8 +606,9 @@ class ModelSetup:
                     self.current_config, self.model, self.current_error, self.requested, self.options = previous_profile
                 self._recover_service_change(protected_backend, snapshots, error, subject='新模型')
                 return
-            if protected_backend is not None and self.process is protected_backend and protected_backend.poll() is None:
-                self.set_job('ready', '新模型未通过准备，原服务仍在运行。', str(error))
+            if protected_backend is not None:
+                # Reading the backup failed before anything stopped or changed.
+                self.set_job('ready', '无法备份原配置，未切换模型。', str(error))
                 return
             try:
                 self.stop_backend()
