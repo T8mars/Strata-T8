@@ -270,4 +270,90 @@ class VideoTasks(unittest.TestCase):
         self.store.checkpoint(OWNER,task['id'],1,completed,'engine-a')
         self.assertEqual(self.store.get(OWNER,task['id'],'engine-a')['state'],completed)
 
+    def test_sixth_audit_persisted_fusion_cannot_be_rewritten_or_reverted(self):
+        _,task=self.create()
+        notes=[{'start_s':s['start_s'],'end_s':s['end_s'],'frames':1,'text':'observed'} for s in PLAN['segments']]
+        original={'notes':notes,'times':[0,4,8],'empty_segments':0,'phase':'fusion','evidence':'visual',
+                  'fusion':['good 1','good 2','good 3','good 4'],
+                  'fusion_reduce':{'round':0,'next':['accepted pair']}}
+        self.store.checkpoint(OWNER,task['id'],0,original,'engine-a')
+        for variant in ('replace accepted','replace raw group','step backwards','skip pending pair'):
+            with self.subTest(variant=variant):
+                _,trial=self.create()
+                self.store.checkpoint(OWNER,trial['id'],0,original,'engine-a')
+                bad=copy.deepcopy(original)
+                if variant=='replace accepted':bad['fusion_reduce']['next'][0]='different'
+                if variant=='replace raw group':bad['fusion'][0]='different'
+                if variant=='step backwards':bad.update(phase='merge');bad.pop('fusion_reduce')
+                if variant=='skip pending pair':bad['fusion_reduce']={'round':1,'records':['accepted pair','missing pair'],'next':[]}
+                with self.assertRaisesRegex(ValueError,'Committed audio fusion'):
+                    self.store.checkpoint(OWNER,trial['id'],1,bad,'engine-a')
+                self.assertEqual(self.store.get(OWNER,trial['id'],'engine-a')['state'],original)
+        second=copy.deepcopy(original);second['fusion_reduce']['next'].append('second pair')
+        self.store.checkpoint(OWNER,task['id'],1,second,'engine-a')
+        advanced=copy.deepcopy(second);advanced['fusion_reduce']={'round':1,'records':second['fusion_reduce']['next'],'next':['combined']}
+        self.assertEqual(self.store.checkpoint(OWNER,task['id'],2,advanced,'engine-a')['revision'],3)
+
+    def test_sixth_audit_asr_positive_offset_clips_only_the_out_of_day_audio(self):
+        shifted=self.fixture_corrected_asr(.5,86399.25,86400)
+        self.assertEqual([c['id'] for c in shifted['cues']],['speech-0'])
+        self.assertAlmostEqual(shifted['cues'][0]['start_s'],86399.85)
+        self.assertEqual(shifted['cues'][0]['end_s'],86400)
+        self.assertEqual(shifted['cues'][0]['text'],'crosses boundary')
+        self.assertTrue(shifted['requires_review'])
+        self.assertEqual(shifted['time_correction'],{'clipped_cues':1,'dropped_cues':1})
+
+    def fixture_corrected_asr(self,offset,start,end):
+        import contextlib
+        from types import SimpleNamespace
+        import numpy
+        from serve.asr import manager, config
+        raw={'status':'finalized','text':'crosses boundary outside the bound','audio_samples_16k':12000,
+             'segments':[{'segment_id':0,'start_sample':1600,'end_sample':7200,'text':'crosses boundary'},
+                         {'segment_id':1,'start_sample':8000,'end_sample':10400,'text':'outside the bound'}]}
+        clock={'status':'ready','window_start_s':start,'window_end_s':end,'pcm':numpy.zeros(12000,dtype=numpy.float32)}
+        worker=manager.AsrManager(self.root)
+        def spawn(argv,**kwargs):
+            job=json.loads(Path(argv[-1]).read_text(encoding='utf-8'))
+            Path(job['result']).write_text(json.dumps(raw),encoding='utf-8')
+            return SimpleNamespace(poll=lambda:0,returncode=0)
+        with contextlib.ExitStack() as stack:
+            for path,value in (
+                ('serve.media_jobs.extract_audio',clock), ('serve.asr.config.availability',{'supported':True}),
+                ('serve.asr.manager.resource_lease',contextlib.nullcontext()),
+            ):stack.enter_context(mock.patch(path,return_value=value))
+            stack.enter_context(mock.patch.object(worker,'_signature',return_value={}))
+            stack.enter_context(mock.patch.object(worker,'_runtime_signature',return_value='fixture-cpu'))
+            stack.enter_context(mock.patch.object(manager.subprocess,'Popen',side_effect=spawn))
+            stack.enter_context(mock.patch('serve.winjob.contain'))
+            return worker.transcribe(__import__('io').BytesIO(b'synthetic wave'),{'offset_ms':round(offset*1000)})
+
+    def test_sixth_boundary_negative_offset_keeps_overlap_and_reports_clipping(self):
+        shifted=self.fixture_corrected_asr(-.5,.1,.85)
+        self.assertEqual([c['id'] for c in shifted['cues']],['speech-0','speech-1'])
+        self.assertAlmostEqual(shifted['cues'][0]['start_s'],0)
+        self.assertAlmostEqual(shifted['cues'][0]['end_s'],.05)
+        self.assertAlmostEqual(shifted['cues'][1]['start_s'],.1)
+        self.assertEqual(shifted['time_correction'],{'clipped_cues':1,'dropped_cues':0})
+        outside=self.fixture_corrected_asr(-.9,.2,.95)
+        self.assertEqual(outside['cues'],[])
+        self.assertTrue(outside['requires_review'])
+        self.assertEqual(outside['time_correction'],{'clipped_cues':0,'dropped_cues':2})
+
+    def test_sixth_boundary_srt_multiline_cue_round_trips_without_becoming_three_cues(self):
+        import shutil
+        import subprocess
+        from serve.asr.contract import subtitle_text
+        node=shutil.which('node')
+        if node is None:self.skipTest('browser JS runtime is not installed')
+        script=Path(__file__).with_name('web')/'speech-analysis.js'
+        value={'contract_version':1,'timeline':'input','status':'complete',
+               'cues':[{'id':'one','start_s':.0001,'end_s':.0002,'text':'first paragraph\r\n  \r\n \r\nsecond paragraph'}]}
+        code="process.stdout.write(require(process.argv[1]).srt(JSON.parse(process.argv[2])));"
+        payload=subprocess.check_output([node,'-e',code,str(script),json.dumps(value)],encoding='utf-8',timeout=20)
+        got=subtitle_text(payload)
+        self.assertEqual(len(got['cues']),1)
+        self.assertEqual(got['cues'][0]['text'],'first paragraph\nsecond paragraph')
+        self.assertEqual(got['cues'][0]['end_s'],.001)
+
 if __name__=='__main__':unittest.main()

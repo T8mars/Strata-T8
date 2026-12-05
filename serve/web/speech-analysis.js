@@ -80,11 +80,20 @@
   function srt(value,selectedStart=0) {
     validate(value);
     const origin=value.timeline==='selected_window'?selectedStart:0;
-    const stamp=seconds=>{
-      const ms=Math.round(seconds*1000);
-      return [Math.floor(ms/3600000),Math.floor(ms/60000)%60,Math.floor(ms/1000)%60].map(n=>String(n).padStart(2,'0')).join(':')+','+String(ms%1000).padStart(3,'0');
-    };
-    return value.cues.map((cue,i)=>`${i+1}\n${stamp(cue.start_s+origin)} --> ${stamp(cue.end_s+origin)}\n${cue.text}`).join('\n\n');
+    if(!Number.isFinite(origin) || origin<0 || origin>86400)throw new Error('无效的字幕时钟起点。');
+    const stamp=ms=>[Math.floor(ms/3600000),Math.floor(ms/60000)%60,Math.floor(ms/1000)%60]
+      .map(n=>String(n).padStart(2,'0')).join(':')+','+String(ms%1000).padStart(3,'0');
+    const rows=[];
+    for(const cue of value.cues){
+      const start=cue.start_s+origin,end=Math.min(86400,cue.end_s+origin);
+      if(start>=end)continue;
+      let a=Math.round(start*1000),b=Math.round(end*1000);
+      if(a===b){if(b<86400000)b++;else a--;}
+      // SRT uses a blank line to end a cue. Keep the original text in JSON.
+      const text=cue.text.trim().replace(/\r\n?/g,'\n').split('\n').filter(line=>line.trim()).join('\n');
+      rows.push(`${rows.length+1}\n${stamp(a)} --> ${stamp(b)}\n${text}`);
+    }
+    return rows.join('\n\n');
   }
   const api={validate,overlap,evidence,groups,srt};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.StrataSpeech=api;

@@ -167,15 +167,24 @@ class AsrManager:
                 if not result_path.is_file() or result_path.stat().st_size > 2*1024**2:
                     raise RuntimeError('ASR worker returned a missing or oversized transcript')
                 raw = json.loads(result_path.read_text(encoding='utf-8'))
-                result = from_confucius(raw,origin_s=max(0,origin))
-                # A negative manual offset clips cues explicitly instead of moving the entire transcript origin.
-                if origin < 0:
-                    result['cues'] = [{**cue,'start_s':max(0,cue['start_s']+origin),'end_s':cue['end_s']+origin}
-                                      for cue in result['cues'] if cue['end_s']+origin>0]
-                    result = transcript(result)
+                result = from_confucius(raw)
+                cues,clipped,dropped=[],0,0
+                # First validate the worker's own clock. Then project onto the
+                # supported input timeline without letting one edge cue fail the job.
+                for cue in result['cues']:
+                    start,end=cue['start_s']+origin,cue['end_s']+origin
+                    bounded_start,bounded_end=max(0,start),min(86400,end)
+                    if bounded_start>=bounded_end:
+                        dropped+=1
+                        continue
+                    clipped+=int(start!=bounded_start or end!=bounded_end)
+                    cues.append({**cue,'start_s':bounded_start,'end_s':bounded_end})
+                result = transcript({**result,'cues':cues})
+                if clipped or dropped:
+                    result['time_correction']={'clipped_cues':clipped,'dropped_cues':dropped}
                 result.update({'audio':details,'model':settings['quantization'],'device':settings['device'],'model_digests':signature,
-                               'cache_key':key,'cache_hit':False,'requires_review':bool(raw.get('forced_boundaries') or
-                                   any(cue.get('requires_review') for cue in result['cues']))})
+                               'cache_key':key,'cache_hit':False,'requires_review':bool(clipped or dropped or
+                                   raw.get('forced_boundaries') or any(cue.get('requires_review') for cue in result['cues']))})
             check(cancel)
             if result['status'] in ('complete','no_speech'):
                 atomic_json(cache,result)

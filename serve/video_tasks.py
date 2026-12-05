@@ -489,6 +489,25 @@ class VideoStore:
                 raise ValueError('Committed speech evidence cannot be rewritten')
             if previous.get('phase') == 'complete' and state != previous:
                 raise ValueError('Completed video evidence cannot be rewritten')
+            if previous.get('phase')=='fusion' and state.get('phase')!='complete':
+                raw=previous.get('fusion',[])
+                if (state.get('phase')!='fusion' or state.get('evidence')!=previous.get('evidence')
+                        or state.get('fusion',[])[:len(raw)]!=raw):
+                    raise ValueError('Committed audio fusion evidence cannot be rewritten')
+                old_reduce=previous.get('fusion_reduce')
+                if old_reduce is not None:
+                    new_reduce=state.get('fusion_reduce',{})
+                    old_round=old_reduce['round']
+                    if new_reduce.get('round')==old_round:
+                        valid=(new_reduce.get('records')==old_reduce.get('records') and
+                               new_reduce['next'][:len(old_reduce['next'])]==old_reduce['next'])
+                    elif new_reduce.get('round')==old_round+1:
+                        count=len(old_reduce.get('records',raw))
+                        valid=(len(old_reduce['next'])==(count+1)//2 and new_reduce['records']==old_reduce['next'])
+                    else:
+                        valid=False
+                    if not valid:
+                        raise ValueError('Committed audio fusion reduction cannot be rewritten')
             task.update(state=state, revision=revision+1, expires=self.clock()+TTL, owner=self._owner(owner), context=context)
             source = self._record(task['source_id'], owner, '.source.json')
             source['expires'] = task['expires']

@@ -1249,3 +1249,61 @@ test('fifth boundary Stop with a late successful response cannot leave a phantom
   assert.equal(ui.run('attachments[0]'),initial);
   assert.equal(ui.run("attachments.some(a=>a.kind==='video_pending')"),false);
 });
+
+test('sixth audit browser SRT preserves a nonempty grid interval within one day',()=>{
+  const make=(timeline,cues)=>({contract_version:1,timeline,status:'complete',cues});
+  const a=S.srt(make('input',[{id:'short',start_s:.0001,end_s:.0002,text:'短句'}]));
+  assert.match(a,/00:00:00,000 --> 00:00:00,001/);
+  const b=S.srt(make('selected_window',[
+    {id:'tail',start_s:0,end_s:.01,text:'保留在时间边界以内'},
+    {id:'outside',start_s:.1,end_s:.2,text:'已经完全越界'}]),86399.9997);
+  assert.match(b,/23:59:59,999 --> 24:00:00,000/);
+  assert.doesNotMatch(b,/完全越界/);
+});
+test('sixth audit restored task uses saved speech without changing the next video ASR preference',async()=>{
+  const ui=videoPage();installChat(ui);
+  const task=thirdAuditTask('complete');
+  task.config.asr=true;
+  task.state.speech={contract_version:1,timeline:'input',status:'complete',source:'provided_subtitle',
+    cues:[{id:'saved-dialogue',start_s:.1,end_s:.6,text:'人工字幕'}]};
+  task.state.evidence='保存的音画证据：人工字幕';
+  assert.equal(ui.fields['video-asr-enabled'].checked,false);
+  await thirdAuditResumeUI(ui,task);
+  assert.equal(ui.fields['video-asr-enabled'].checked,false,'restoring manual subtitles must not opt into automatic ASR');
+  await ui.run('send()');
+  const final=ui.calls.find(c=>c.body?.stream);
+  assert.match(JSON.stringify(final.body.messages),/人工字幕/);
+  assert.match(final.body.messages.at(-1).content,/引用对白ID/);
+  assert.ok(!ui.calls.some(c=>c.url==='v1/video/transcribe'));
+});
+test('sixth audit absent or out-of-window speech does not ask the model for nonexistent dialogue IDs',async()=>{
+  for(const scenario of ['no_track','out_of_window']){
+    const ui=videoPage();installChat(ui);
+    ui.fields['video-processing'].value='segmented';ui.fields['video-duration'].value='2';
+    ui.fields['video-asr-enabled'].checked=true;
+    const base=ui.context.fetch;
+    ui.context.fetch=async(url,options)=>url==='v1/video/transcribe'?
+      {ok:true,json:async()=>({contract_version:1,timeline:'input',status:scenario==='no_track'?'no_track':'complete',
+        cues:scenario==='no_track'?[]:[{id:'other-cue',start_s:5,end_s:6,text:'窗口外对白'}]})}:
+      base(url,options.body?options:{...options,body:'{}'});
+    await ui.run("addVideo({name:'no-aligned-speech.mp4',size:100})");
+    await ui.run('send()');
+    const final=ui.calls.find(c=>c.body?.stream);
+    assert.ok(final);
+    assert.doesNotMatch(final.body.messages.at(-1).content,/引用对白ID/);
+    assert.match(final.body.messages.at(-1).content,/没有可用对白/);
+    assert.doesNotMatch(JSON.stringify(final.body.messages),/窗口外对白|other-cue/);
+  }
+});
+
+test('sixth boundary restoring visual-only task preserves user default but does not start ASR',async()=>{
+  const ui=videoPage();installChat(ui);
+  const task=thirdAuditTask('complete');task.config.asr=false;
+  ui.fields['video-asr-enabled'].checked=true;
+  await thirdAuditResumeUI(ui,task);
+  assert.equal(ui.fields['video-asr-enabled'].checked,true);
+  await ui.run('send()');
+  assert.equal(ui.calls.filter(c=>c.url==='v1/video/transcribe').length,0);
+  assert.ok(ui.calls.find(c=>c.body?.stream));
+  assert.equal(ui.fields['video-asr-enabled'].checked,true);
+});
