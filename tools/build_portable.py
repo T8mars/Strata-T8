@@ -80,6 +80,9 @@ def runtime_ignore(directory, names):
     """Preserve every audited ASR file, including dependency modules named test."""
     excluded = set(shutil.ignore_patterns('__pycache__', '*.pyc', '*.log', 'stop_local.ps1',
         'native-cuda', 'ASR-CUDA.json', 'ASR-RUNTIME.json')(directory, names))
+    if Path(directory).resolve() == (ROOT/'runtime').resolve():
+        # The opt-in Qwen4 binaries are staged from an exact allowlist below.
+        excluded.add('qwen4-temporal')
     if not Path(directory).resolve().is_relative_to((ROOT/'runtime/asr').resolve()):
         excluded.update(shutil.ignore_patterns('test_*.py', '*_test.py')(directory, names))
     return excluded
@@ -118,6 +121,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--edition', choices=['Portable-NoModels', 'VisionReady-NoMainModel'], default='VisionReady-NoMainModel')
     parser.add_argument('--folder-only', action='store_true', help='Build the complete offline folder; publish via bounded component assets')
+    parser.add_argument('--include-qwen4-temporal', action='store_true',
+                        help='Include the pinned experimental Windows CUDA 13/sm_89 Qwen4 video runtime')
     options = parser.parse_args()
     edition = options.edition
     NAME = archive_name(META['version'], edition).removesuffix('.zip')
@@ -131,6 +136,10 @@ def main():
     if features.get('video_sampling_cpu'):
         from prepare_video_runtime import verify as verify_video_runtime
         verify_video_runtime(ROOT)
+    if options.include_qwen4_temporal:
+        from portable_qwen4_temporal_runtime import PACKAGE_TARGET, files as qwen4_runtime_files, stage_for_package
+        # Fail before touching any existing distribution target.
+        qwen4_runtime_files(ROOT, **PACKAGE_TARGET)
     backends = list(engine_assets(META))
     for backend in backends:
         validate_engine_build(json.loads((ROOT/backend/'BUILD.json').read_text(encoding='utf-8')),
@@ -174,6 +183,8 @@ def main():
         shutil.copy2(ROOT/file, TARGET/file)
     (TARGET/'meta.json').write_text(json.dumps({**META, 'edition': edition, 'weights': weights, 'models_included': weights['vision']}, indent=2), encoding='utf-8')
     features['bundled_vision_weights'] = weights['vision']
+    if options.include_qwen4_temporal:
+        features['qwen4_native_runtime'] = stage_for_package(ROOT,TARGET)
     (TARGET/'features.json').write_text(json.dumps(features, indent=2), encoding='utf-8')
     shutil.copy2(ROOT/'START-PORTABLE.bat', TARGET/'START-HERE.bat')
     if features.get('portable_exe_launcher'):

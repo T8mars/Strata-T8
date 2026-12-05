@@ -27,6 +27,6 @@ API ID：`qwen4-35b-a3b-openuncensored-q4_k_m`。客户端以模型设置可复�
 
 在 VS 2022 x64 工具环境中用 CMake + Ninja 构建。语言引擎源为 `vendor/strata/engine`，开启 CUDA、Native Experts、Own CPU Quant、Q6K Experts，关闭其它可选模型目标和测试，指定 `CMAKE_CUDA_ARCHITECTURES=89`，目标 `strata`。视觉源为 `tools/vision`，`LLAMA_DIR` 指向 llama.cpp **`59b716523f1ba73be12a9f0f51eb4c072b7fa523`**，`STRATA_VISION_CUDA=OFF`、`STRATA_PORTABLE=ON`，目标 `strata-vision`。
 
-只有经过 QA 并写入 `data/portable-qwen4-temporal.json` 的二进制放在 `runtime/qwen4-temporal`；本机重编译文件不一定具有相同 SHA。不要替换已签名的上游 stock 组件。Native 路由复用它的已验证依赖和独立的本地二进制。
+只有经过 QA 并写入 `data/portable-qwen4-temporal.json` 的二进制放在 `runtime/qwen4-temporal`；本机重编译文件不一定具有相同 SHA。不要替换已签名的上游 stock 组件。Native 路由复用它的已验证依赖和独立的本地二进制。常规整合包不会复制这个实验组件；仅在明确使用 `--include-qwen4-temporal` 后打入两份固定 SHA 的程序，不包含任何 Qwen4 权重。
 
 本机已验证同一视觉权重下，反转输入顺序会改变编码；同帧重复与静态图一致。完成标准还包括真实主权重上的问答、正放/倒放、片尾覆盖和对白冲突测试。感谢 Strata、OpenUncensored、Qwen、llama.cpp 和 Confucius4-R2T2 项目。

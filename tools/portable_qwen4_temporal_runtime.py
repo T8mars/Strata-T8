@@ -2,21 +2,25 @@
 import hashlib
 import json
 from pathlib import Path
+import shutil
 
 MODEL = 'qwen4-35b-a3b-openuncensored-q4_k_m'
 PROTOCOL = 'qwen4-sqv1'
+RUNTIME_DIR = Path('runtime/qwen4-temporal')
+PIN = Path('data/portable-qwen4-temporal.json')
+PACKAGE_TARGET = {'arch':'sm_89','backend':'cuda','variant':'cuda13'}
 
 
 def files(root, *, arch, backend, variant):
     root = Path(root).resolve()
-    pin = root / 'data' / 'portable-qwen4-temporal.json'
-    if not pin.is_file():
+    pin = root / PIN
+    if pin.resolve() != pin or not pin.is_file():
         raise ValueError('Qwen4 native video runtime is not installed; sampled frames are a separate mode.')
     data = json.loads(pin.read_bytes())
     if (data.get('protocol') != PROTOCOL or backend != 'cuda' or variant != data.get('variant')
         or arch not in data.get('archs', ())):
         raise ValueError('Qwen4 native video runtime does not match this GPU/driver; no automatic fallback.')
-    folder = root/'runtime'/'qwen4-temporal'
+    folder = root / RUNTIME_DIR
     found = []
     for name in ('strata.exe','strata-vision.exe'):
         p = folder/name
@@ -30,3 +34,32 @@ def files(root, *, arch, backend, variant):
                 raise ValueError('Qwen4 native runtime SHA256 mismatch: '+name)
         found.append(p)
     return tuple(found)
+
+
+def stage_for_package(source, target):
+    """Copy the exact reviewed executables, not other contents of the build folder."""
+    source, target = Path(source).resolve(), Path(target).resolve()
+    if source == target or (target/RUNTIME_DIR).exists() or (target/RUNTIME_DIR).is_symlink():
+        raise ValueError('Qwen4 native package staging requires a fresh runtime directory')
+    verified = files(source, **PACKAGE_TARGET)
+    expected_pin = (source/PIN).read_bytes()
+    # The normal builder has already copied the tracked pin. An isolated staging
+    # check can reuse this helper without constructing a full distribution.
+    staged_pin = target/PIN
+    if staged_pin.exists():
+        if staged_pin.resolve() != staged_pin or staged_pin.read_bytes() != expected_pin:
+            raise ValueError('Qwen4 native runtime pin differs in staging')
+    else:
+        staged_pin.parent.mkdir(parents=True, exist_ok=True)
+        if staged_pin.resolve() != staged_pin:
+            raise ValueError('Qwen4 native runtime pin path is linked')
+        staged_pin.write_bytes(expected_pin)
+    runtime = target/RUNTIME_DIR
+    if runtime.resolve() != runtime:
+        raise ValueError('Qwen4 native runtime stage path is linked')
+    runtime.mkdir(parents=True, exist_ok=False)
+    for original in verified:
+        shutil.copy2(original, runtime/original.name)
+    files(target, **PACKAGE_TARGET)
+    return {'protocol':PROTOCOL, 'archs':[PACKAGE_TARGET['arch']],
+            'variant':PACKAGE_TARGET['variant'], 'experimental':True}

@@ -10,7 +10,7 @@ import tempfile
 import threading
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from PIL import Image
 from serve import qwen4_temporal as qt
 from serve.video import video_part
@@ -116,5 +116,34 @@ class OptIn(unittest.TestCase):
             temporal_settings(dict(model,vision_available=False),{},'cpu',True)
         with self.assertRaisesRegex(ValueError,'matching OpenUncensored'):
             temporal_settings(dict(model,model_name='orca-other'),{},'cpu',True)
+
+class OptionalPackaging(unittest.TestCase):
+    def test_optional_packager_ignores_runtime_tree_and_copies_only_pinned_files(self):
+        import hashlib
+        from tools import build_portable, portable_qwen4_temporal_runtime as rt
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp).resolve(); source=base/'source'; target=base/'out'
+            (source/rt.RUNTIME_DIR).mkdir(parents=True)
+            (source/rt.PIN).parent.mkdir()
+            approved={'strata.exe':b'language', 'strata-vision.exe':b'vision'}
+            pin={'protocol':rt.PROTOCOL,'variant':'cuda13','archs':['sm_89'],'files':{
+                name:{'size':len(data),'sha256':hashlib.sha256(data).hexdigest()} for name,data in approved.items()}}
+            (source/rt.PIN).write_text(json.dumps(pin),encoding='utf8')
+            for name,data in approved.items(): (source/rt.RUNTIME_DIR/name).write_bytes(data)
+            (source/rt.RUNTIME_DIR/'extra-model.gguf').write_bytes(b'GGUF excluded')
+            (source/'runtime'/'ordinary.txt').write_text('retained',encoding='utf8')
+            with patch.object(build_portable,'ROOT',source), patch.object(build_portable,'TARGET',target):
+                build_portable.copy_tree('runtime',build_portable.runtime_ignore)
+            self.assertEqual({p.name for p in (target/'runtime').iterdir()},{'ordinary.txt'})
+            features=rt.stage_for_package(source,target)
+            self.assertEqual(features,{'protocol':'qwen4-sqv1','archs':['sm_89'],'variant':'cuda13','experimental':True})
+            self.assertEqual({p.name:p.read_bytes() for p in (target/rt.RUNTIME_DIR).iterdir()},approved)
+            self.assertEqual((target/rt.PIN).read_bytes(),(source/rt.PIN).read_bytes())
+            with self.assertRaisesRegex(ValueError,'does not match'):rt.files(target,arch='sm_75',backend='cuda',variant='cuda13')
+            with self.assertRaisesRegex(ValueError,'fresh'):rt.stage_for_package(source,target)
+            (source/rt.RUNTIME_DIR/'strata.exe').write_bytes(b'mismatch')
+            fresh=base/'rejected'
+            with self.assertRaisesRegex(ValueError,'SHA256 mismatch'):rt.stage_for_package(source,fresh)
+            self.assertFalse(fresh.exists())
 
 if __name__=='__main__':unittest.main()
