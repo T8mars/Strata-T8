@@ -1637,9 +1637,15 @@ async function analyzeVideoSegments(video, question, body, signal, progress) {
   }
   async function checkpoint(state) {
     if(!video.task)return;
-    const preserved=video.task.state;
+    const saved={...video.task.state,...state,...(video.speech?{speech:video.speech}:{})};
+    if(saved.phase==='complete') {
+      // Only the final evidence and original transcript are needed after completion.
+      delete saved.fusion_reduce;
+      delete saved.fusion;
+      delete saved.merge_state;
+    }
     video.task=await tasks.call('v1/video/tasks/checkpoint',{id:video.task.id,revision:video.task.revision,
-      state:{...preserved,...state,...(video.speech?{speech:video.speech}:{})}},headers,signal);
+      state:saved},headers,signal);
   }
   if(video.task && video.speech && !video.task.state.speech)await checkpoint(video.task.state);
   async function infer(content, max_tokens) {
@@ -1690,16 +1696,23 @@ async function analyzeVideoSegments(video, question, body, signal, progress) {
       await checkpoint({notes:result.notes,times:video.task?.state.times||[],empty_segments:result.coverage.empty_segments,
         phase:'fusion',evidence:result.evidence,fusion:records});
     }
-    for(let round=0;records.join('\n\n').length>6000;round++) {
+    const savedReduction=video.task?.state.fusion_reduce;
+    let reduced=savedReduction?.records || records, accepted=savedReduction?.next || [];
+    for(let round=savedReduction?.round || 0;reduced.join('\n\n').length>6000;round++) {
       if(round>=10) throw new Error('音画融合未能压缩到预算，请缩短所选视频范围。');
-      const next=[];
-      for(let i=0;i<records.length;i+=2) {
-        const text=await infer('压缩音画证据，最多600字，保留对白ID、真实时间和不确定性，不添加新事实。\n'+records.slice(i,i+2).join('\n\n'),1024);
-        if(!text.trim() || text.length>3000)throw new Error('音画汇总超过预算。');next.push(text);
+      const next=[...accepted]; accepted=[];
+      if(next.length>Math.ceil(reduced.length/2))throw new Error('保存的音画汇总进度不一致。');
+      for(let i=next.length*2;i<reduced.length;i+=2) {
+        const text=await infer('压缩音画证据，最多600字，保留对白ID、真实时间和不确定性，不添加新事实。\n'+reduced.slice(i,i+2).join('\n\n'),1024);
+        if(!text.trim() || text.length>3000)throw new Error('音画汇总超过预算。');
+        signal.throwIfAborted();
+        next.push(text);
+        // Round zero reuses the stored source groups instead of duplicating them.
+        await checkpoint({phase:'fusion',fusion_reduce:{round,next:[...next],...(round?{records:reduced}:{})}});
       }
-      records.splice(0,records.length,...next);
+      reduced=next;
     }
-    result.evidence += '\n\n对白状态：'+video.speech.status+'；段级近似时间。\n'+records.join('\n\n');
+    result.evidence += '\n\n对白状态：'+video.speech.status+'；段级近似时间。\n'+reduced.join('\n\n');
     result.speech=video.speech;
   }
   await checkpoint({notes:result.notes,times:video.task?.state.times||[],empty_segments:result.coverage.empty_segments,
@@ -1806,6 +1819,7 @@ async function addVideo(file, replace = null, signal = null) {
     const response = await fetch('v1/video/sample', {method: 'POST', headers: headers(true), signal: controller.signal,
       body: JSON.stringify({...videoSourcePayload({source_id,encoded}), mode, ...requestSampling, ...(segmented ? {allow_empty_segment:true} : {})})});
     const result = await response.json();
+    controller.signal.throwIfAborted();
     if (!response.ok) throw new Error(result.error?.message || `HTTP ${response.status}`);
     if (result.part) result.part.mode = mode;
     if (segmented) { result.plan = StrataVideoAnalysis.plan(result.manifest, sampling); if(!source_id)result.encoded = encoded; }
@@ -1820,10 +1834,16 @@ async function addVideo(file, replace = null, signal = null) {
       toast('info', segmented ? '视频已准备好，发送后逐段分析' : '视频采样完成', videoCoverageText(result));
     }
   } catch (error) {
-    if (error.name !== 'AbortError') { videoUploadError = `视频上传失败：${error.message}`; toast('warn', 'Video could not be sampled', error.message); }
     const index = attachments.indexOf(pending);
-    if (index >= 0 && replace && !controller.signal.aborted) attachments.splice(index, 1, replace);
-    else attachments = attachments.filter((a) => a !== pending);
+    if (index >= 0) {
+      if (!controller.signal.aborted && error.name !== 'AbortError') {
+        videoUploadError = `视频上传失败：${error.message}`;
+        toast('warn', 'Video could not be sampled', error.message);
+      }
+      // Stopping Send keeps the old attachment; removing its pending chip doesn't.
+      if (replace && (!controller.signal.aborted || signal?.aborted)) attachments.splice(index, 1, replace);
+      else attachments.splice(index, 1);
+    }
   } finally {
     signal?.removeEventListener('abort',cancel);
     // Only this upload's uncommitted source is disposable. A reused source may

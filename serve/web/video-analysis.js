@@ -126,6 +126,7 @@
   async function run({plan: p, first, sample, observe, merge, signal, progress = () => {}, resume=null, checkpoint=null, continuity=false}) {
     const notes = resume?.notes ? structuredClone(resume.notes) : [], times = resume?.times ? [...resume.times] : [];
     let emptySegments = resume?.empty_segments || 0, previousFrame=null;
+    const resumedWindows=notes.length;
     if(notes.length>p.segments.length || times.length!==notes.reduce((sum,n)=>sum+n.frames,0) ||
        notes.some((n,i)=>n.start_s!==p.segments[i].start_s||n.end_s!==p.segments[i].end_s))throw new Error('保存的视频进度与当前计划不一致。');
     let offset = 0;
@@ -148,10 +149,6 @@
       check(signal);
       notify({phase: 'sample', segment});
       const sampled = segment.index === 0 && first?.manifest ? first : await sample(segment);
-      if(continuity && !previousFrame && segment.index>0) {
-        const previousSample=await sample(p.segments[segment.index-1]);
-        previousFrame=previousSample?.part?.frames?.at(-1)||null;
-      }
       check(signal);
       const frames = sampled?.part?.frames, sampling = sampled?.manifest?.sampling;
       if (p.source_rate && (frames?.length !== expected(segment) || sampling?.sampling_strategy !== 'source'))
@@ -177,6 +174,11 @@
       if (newTimes.some((time,i)=>!Number.isFinite(time) || time<segment.start_s-1e-6 || time>=segment.end_s+1e-6 ||
           (p.source_rate && time<=(i ? newTimes[i-1] : times.at(-1) ?? -Infinity))))
         throw new Error('分段帧时间戳无效。');
+      if(continuity && segment.index===resumedWindows && resumedWindows>0 && notes.at(-1).frames>0) {
+        const previousSample=await sample(p.segments[segment.index-1]);
+        previousFrame=previousSample?.part?.frames?.at(-1)||null;
+        check(signal);
+      }
       notify({phase: 'observe', segment});
       sampled.pixel_measurements = await measureFrames(sampled, signal);
       if(continuity) {
@@ -196,7 +198,7 @@
     const evidence = resume?.evidence || await compact(notes, merge, signal, notify,resume?.merge_state,
       checkpoint?async merge_state=>checkpoint({notes:structuredClone(notes),times:[...times],empty_segments:emptySegments,phase:'merge',merge_state}):null);
     check(signal);
-    await save('merge',evidence);
+    if(resume?.phase!=='fusion' || !resume.evidence)await save('merge',evidence);
     return {notes, evidence, coverage: coverage(times, p, notes.length, emptySegments)};
   }
   const api = {plan, run, coverage, pixelMeasurements};

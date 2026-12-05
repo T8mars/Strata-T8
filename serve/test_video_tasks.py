@@ -235,4 +235,39 @@ class VideoTasks(unittest.TestCase):
                 http.shutdown()
                 http.server_close()
 
+    def test_fifth_audit_fusion_reduction_checkpoint_survives_restart_and_checks_shape(self):
+        _, task=self.create()
+        records=['result '+str(i)+'x'*2990 for i in range(4)]
+        notes=[{'start_s':s['start_s'],'end_s':s['end_s'],'frames':1,'text':'observed'} for s in PLAN['segments']]
+        state={'notes':notes,'times':[0,4,8],'empty_segments':0,'phase':'fusion','evidence':'old visual notes',
+               'fusion':records,'fusion_reduce':{'round':0,'next':['already reduced']}}
+        saved=self.store.checkpoint(OWNER,task['id'],0,state,'engine-a')
+        restarted=VideoStore(self.root,clock=lambda:self.time[0])
+        self.assertEqual(restarted.get(OWNER,task['id'],'engine-a')['state'],saved['state'])
+        invalid=copy.deepcopy(state)
+        invalid['fusion_reduce']['next']=['one','two','surplus result']
+        with self.assertRaisesRegex(ValueError,'Invalid audio fusion reduction'):
+            self.store.checkpoint(OWNER,task['id'],1,invalid,'engine-a')
+        self.assertEqual(restarted.get(OWNER,task['id'],'engine-a')['revision'],1)
+
+    def test_fifth_boundary_fusion_revision_keeps_audio_and_final_evidence(self):
+        source=self.store.upload(OWNER,base64.b64encode(b'source').decode())
+        speech={'contract_version':1,'timeline':'input','status':'complete','source':'provided_subtitle',
+                'timing_precision':'provided','cues':[{'id':'s1','start_s':1,'end_s':2,'text':'timed dialogue'}]}
+        task=self.store.create(OWNER,source['id'],{'plan':PLAN,'asr':True},'engine-a',initial_speech=speech)
+        notes=[{'start_s':s['start_s'],'end_s':s['end_s'],'frames':1,'text':'record'} for s in PLAN['segments']]
+        state={'notes':notes,'times':[0,4,8],'empty_segments':0,'phase':'fusion','evidence':'visual','speech':speech,
+               'fusion':['group '+str(i) for i in range(7)],
+               'fusion_reduce':{'round':1,'records':['p1','p2','p3','p4'],'next':['accepted pair']}}
+        first=self.store.checkpoint(OWNER,task['id'],0,state,'engine-a')
+        self.assertEqual(first['state']['fusion_reduce']['records'],['p1','p2','p3','p4'])
+        bad=copy.deepcopy(state)
+        bad['fusion_reduce']['round']=2
+        with self.assertRaisesRegex(ValueError,'Invalid audio fusion reduction'):
+            self.store.checkpoint(OWNER,task['id'],1,bad,'engine-a')
+        completed={k:v for k,v in state.items() if k not in ('fusion','fusion_reduce')}
+        completed.update(phase='complete',evidence='final with timed dialogue')
+        self.store.checkpoint(OWNER,task['id'],1,completed,'engine-a')
+        self.assertEqual(self.store.get(OWNER,task['id'],'engine-a')['state'],completed)
+
 if __name__=='__main__':unittest.main()

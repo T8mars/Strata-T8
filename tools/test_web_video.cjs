@@ -1129,3 +1129,123 @@ test('fourth boundary stopping ASR clears the watcher and never sends delayed st
   await timer();
   assert.equal(ui.calls.filter(c=>c.url==='v1/asr/status').length,1);
 });
+
+test('fifth audit Stop during automatic resampling retains the prior attachment for another try',async()=>{
+  const ui=videoPage(),original=ui.context.fetch;
+  await ui.run("addVideo({name:'stop-keeps-original.mp4',size:100})");
+  const initial=ui.run('attachments[0]');
+  ui.fields['video-processing'].value='segmented';
+  ui.fields['video-duration'].value='6';
+  let processing;const started=new Promise(resolve=>{processing=resolve;});
+  ui.context.fetch=async(url,options)=>{
+    if(url!=='v1/video/sample')return original(url,options);
+    processing();
+    return new Promise((_resolve,reject)=>options.signal.addEventListener('abort',()=>reject(new DOMException('Cancelled','AbortError')),{once:true}));
+  };
+  const stop=ui.context.fixtureAbort=new AbortController();
+  const resample=ui.run('synchronizePendingVideo(fixtureAbort.signal)');
+  await started;stop.abort();
+  await assert.rejects(resample,{name:'AbortError'});
+  assert.equal(ui.run('attachments[0]'),initial);
+  assert.equal(ui.run('videoParametersChanged(attachments[0])'),true);
+  assert.equal(ui.run('videoUploadError'),'');
+  ui.context.fetch=original;
+  await ui.run('synchronizePendingVideo(new AbortController().signal)');
+  assert.equal(ui.run('attachments[0].plan.end_s'),6);
+});
+test('fifth audit delayed failure from removed upload cannot poison a new video',async()=>{
+  const ui=videoPage(),original=ui.context.fetch;
+  let resolveOld,enter;const started=new Promise(resolve=>{enter=resolve;});
+  ui.context.fetch=async(url,options)=>{
+    if(url!=='v1/video/sample'||resolveOld)return original(url,options);
+    return new Promise(resolve=>{resolveOld=resolve;enter();});
+  };
+  const pending=ui.run("addVideo({name:'remove-before-return.mp4',size:100})");
+  await started;
+  ui.run('attachments[0].controller.abort();attachments.splice(0,1)');
+  await ui.run("addVideo({name:'new-valid-video.mp4',size:100})");
+  resolveOld({ok:false,json:async()=>({error:{message:'late error from old upload'}})});
+  await pending;
+  assert.equal(ui.run('attachments[0].name'),'new-valid-video.mp4');
+  assert.equal(ui.run('videoUploadError'),'');
+});
+test('fifth audit continuity needs no second decode of a window known to be empty',async()=>{
+  const p=V.plan({source:{duration_s:3}},{sampling_fps:2,max_frames:2});
+  const gap=sample(p.segments[1],3);gap.part=null;gap.empty_segment=true;gap.manifest.frames=[];gap.manifest.coverage.sample_count=0;
+  const loaded=[],bridges=[];
+  const result=await V.run({plan:p,first:sample(p.segments[0],3),continuity:true,
+    sample:async s=>{loaded.push(s.index);return s.index===1?gap:sample(s,3);},
+    observe:async v=>{bridges.push(v.bridge_frame);return 'visible only';},merge:async()=> 'compact'});
+  assert.deepEqual(loaded,[1,2]);
+  assert.deepEqual(bridges,[null,null]);
+  assert.equal(result.coverage.completed_segments,3);
+  assert.equal(result.coverage.empty_segments,1);
+});
+test('fifth audit resumable dialogue reduction does not repeat accepted pairs after cancellation',async()=>{
+  const ui=reusableVideoPage(),calls=[];let task,interrupt=true,attempts=0;
+  ui.fields['video-processing'].value='segmented';
+  ui.fields['video-duration'].value='2';
+  await ui.run("addVideo({name:'long-dialogue.mp4',size:100})");
+  ui.context.speechFixture={contract_version:1,timeline:'input',status:'complete',
+    cues:Array.from({length:4},(_,i)=>({id:'cue-'+i,text:'人'.repeat(4250),start_s:i*.25,end_s:i*.25+.2}))};
+  ui.run('Object.assign(attachments[0],{speech:speechFixture,save_progress:true})');
+  const call=ui.context.StrataVideoTasks.call;
+  ui.context.StrataVideoTasks.call=async(path,value,...others)=>{
+    if(path==='v1/video/tasks')return task={id:'saved-fusion',revision:0,config:value.config,state:{
+      notes:[],times:[],empty_segments:0,phase:'observe',speech:structuredClone(value.initial_speech)}};
+    if(path==='v1/video/tasks/checkpoint')return task={...task,revision:task.revision+1,state:structuredClone(value.state)};
+    return call(path,value,...others);
+  };
+  const fetch=ui.context.fetch;
+  ui.context.fetch=async(url,options)=>{
+    if(url!=='v1/chat/completions')return fetch(url,options);
+    const content=JSON.parse(options.body).messages[0].content;
+    let text='observation';
+    if(typeof content==='string'&&content.startsWith('结合视频观察与这组对白'))text='融合'+content.match(/cue-\d/)[0]+'句'.repeat(2990);
+    if(typeof content==='string'&&content.startsWith('压缩音画证据')){
+      const pair=content.match(/cue-\d/g).join('+');calls.push(pair);attempts++;
+      if(interrupt && attempts===2)throw new DOMException('Cancelled','AbortError');
+      text='短汇总 '+pair;
+    }
+    return {ok:true,json:async()=>({choices:[{finish_reason:'stop',message:{content:text}}]})};
+  };
+  const execute=()=>ui.run("analyzeVideoSegments(attachments[0],'分析对白',{model:'fixture'},new AbortController().signal,()=>{})");
+  await assert.rejects(execute(),{name:'AbortError'});
+  interrupt=false;
+  const outcome=await execute();
+  assert.deepEqual(calls,['cue-0+cue-1','cue-2+cue-3','cue-2+cue-3']);
+  assert.match(outcome.evidence,/短汇总 cue-0\+cue-1/);
+  assert.match(outcome.evidence,/短汇总 cue-2\+cue-3/);
+  assert.equal(task.state.phase,'complete');
+  assert.equal(task.state.fusion_reduce,undefined);
+});
+
+test('fifth boundary true resume reuses exactly one genuine adjacent frame',async()=>{
+  const p=V.plan({source:{duration_s:3}},{sampling_fps:2,max_frames:2});
+  const notes=[{start_s:0,end_s:1,frames:2,text:'prior measurement'}], loaded=[], bridges=[];
+  const result=await V.run({plan:p,continuity:true,
+    resume:{notes,times:[0,.5],empty_segments:0,phase:'observe'},
+    sample:async s=>{loaded.push(s.index);return sample(s,3);},
+    observe:async v=>{bridges.push(v.bridge_frame?.source_timestamp_s);return 'later frames';},merge:async()=> 'compact'});
+  assert.deepEqual(loaded,[1,0,2]);
+  assert.deepEqual(bridges,[5.5,6.5]);
+  assert.equal(result.coverage.sample_count,6);
+});
+test('fifth boundary Stop with a late successful response cannot leave a phantom pending chip',async()=>{
+  const ui=videoPage(),original=ui.context.fetch;
+  await ui.run("addVideo({name:'slow-success.mp4',size:100})");
+  const initial=ui.run('attachments[0]');
+  ui.fields['video-duration'].value='3';
+  let ready, deliver;
+  const started=new Promise(resolve=>{ready=resolve;});
+  ui.context.fetch=async(url,options)=>{
+    if(url!=='v1/video/sample')return original(url,options);
+    return new Promise(resolve=>{deliver=async()=>resolve(await original(url,options));ready();});
+  };
+  const stop=ui.context.fixtureAbort=new AbortController();
+  const job=ui.run('synchronizePendingVideo(fixtureAbort.signal)');
+  await started;stop.abort(); await deliver();
+  await assert.rejects(job,{name:'AbortError'});
+  assert.equal(ui.run('attachments[0]'),initial);
+  assert.equal(ui.run("attachments.some(a=>a.kind==='video_pending')"),false);
+});

@@ -194,7 +194,7 @@ def validate_plan(plan):
 
 
 def validate_state(state, plan):
-    if not isinstance(state, dict) or set(state) - {'notes', 'times', 'empty_segments', 'speech', 'evidence', 'fusion', 'phase', 'memory', 'merge_state'}:
+    if not isinstance(state, dict) or set(state) - {'notes', 'times', 'empty_segments', 'speech', 'evidence', 'fusion', 'fusion_reduce', 'phase', 'memory', 'merge_state'}:
         raise ValueError('Invalid video checkpoint fields')
     _json_bytes(state)
     notes, times = state.get('notes', []), state.get('times', [])
@@ -240,6 +240,22 @@ def validate_state(state, plan):
     if 'fusion' in state and (not isinstance(state['fusion'], list) or len(state['fusion']) > 1024
                              or any(not isinstance(s, str) or len(s) > 3000 for s in state['fusion'])):
         raise ValueError('Invalid audio fusion checkpoint')
+    if 'fusion_reduce' in state:
+        value=state['fusion_reduce']
+        round_number=value.get('round') if isinstance(value,dict) else None
+        if (state.get('phase')!='fusion' or type(round_number) is not int or not 0<=round_number<10
+                or set(value)!=({'round','next','records'} if round_number else {'round','next'})):
+            raise ValueError('Invalid audio fusion reduction')
+        source=state.get('fusion',[])
+        expected=len(source)
+        for _ in range(round_number):
+            expected=(expected+1)//2
+        records=value.get('records',source)
+        accepted=value['next']
+        if (not isinstance(records,list) or len(records)!=expected or expected<2
+                or not isinstance(accepted,list) or len(accepted)>(expected+1)//2
+                or any(not isinstance(s,str) or not s.strip() or len(s)>3000 for s in records+accepted)):
+            raise ValueError('Invalid audio fusion reduction')
     if 'merge_state' in state:
         value=state['merge_state']
         if (not isinstance(value,dict) or set(value)!={'round','records','next'} or type(value['round']) is not int
