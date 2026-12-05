@@ -28,22 +28,31 @@ def inspect(folder,*,rows=None):
     if not matches:return None
     if len(matches)>1:raise ValueError('Select a directory with one build; more than one model matches.')
     row=dict(matches[0])
-    if row.get('ple_alternative'):
+    alternate=row.get('ple_alternative')
+    if alternate:
         primary,default=row['files']
-        if not (folder/default['file']).exists() and (folder/row['ple_alternative']['file']).exists():
-            row.update(files=[primary,row['ple_alternative']],ple='q8')
+        member(folder,primary)
+        # A partly copied Q4 can exist even when the alternative Q8 is complete.
+        # Check both on-disk contracts, preferring Q4 when it passes intake.
+        try:
+            member(folder,default)
+        except (ValueError, FileNotFoundError) as preferred_error:
+            try:
+                member(folder,alternate)
+            except (ValueError, FileNotFoundError) as alternate_error:
+                raise ValueError(f'No complete PLE file: Q4: {preferred_error}; Q8: {alternate_error}') from alternate_error
+            row.update(files=[primary,alternate],ple='q8')
         else:
             row['ple']='q4'
-    for spec in row['files']:member(folder,spec)
+    else:
+        for spec in row['files']:member(folder,spec)
     visual=None
     if row.get('vision'):
         try:
             visual=member(folder,row['vision'],required=False)
         except (OSError, ValueError) as exc:
-            if row.get('gguf_layout')!='single-file-ple':
-                raise
-            # The optional projector is not part of a Qwen4 text-only import.
-            # Report it separately; never allow the invalid file into vision.
+            # The projector is an optional add-on to a complete text model.
+            # Report its problem without making the text weights unavailable.
             row['vision_issue']=str(exc)
     available=bool(visual) and row.get('windows_images',True)
     return {**row,'gguf_dir':'.','text_only':not available,'vision_available':available,'t8_shape_engine':True,
