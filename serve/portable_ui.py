@@ -128,6 +128,7 @@ def model_summary(data, portable):
             'label': label, 'api_model_id': portable.model_api_id(model), 'shape_engine': bool(model.get('t8_shape_engine')),
             'bytes': sum(e['size'] for e in model.get('files', [])), 'complete': True,
             'text_only': model.get('text_only', False), 'vision_available': model.get('vision_available', False),
+            **({'vision_issue': model['vision_issue']} if model.get('vision_issue') else {}),
             'qwen4_temporal': model.get('model_name') in NATIVE_MODELS and bool(model.get('vision_available')),
             'qwen4_sidecars': model.get('qwen4_sidecars', False)}
 

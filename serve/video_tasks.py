@@ -35,7 +35,8 @@ def runtime_context(svc, root):
     names.update({'serve/portable_media.py', 'serve/portable_http_body.py'})
     if getattr(svc, 't8_component_server', False):
         names.update({'tools/portable_modern_server.py', 'data/portable-upstream.lock.json',
-                      'vendor/strata/terminal/serve/server.py'})
+                      'vendor/strata/terminal/serve/server.py', 'serve/qwen4_temporal.py',
+                      'data/portable-qwen4-temporal.json'})
     names.update(path.relative_to(root).as_posix() for path in (root / 'serve/asr').rglob('*.py'))
     for name in sorted(names):
         path = root / name
@@ -209,10 +210,16 @@ def validate_state(state, plan):
     if state.get('empty_segments', 0) != empty:
         raise ValueError('Invalid empty video window count')
     last = plan['segments'][len(notes)-1]['end_s'] if notes else plan['start_s']
-    if any(not _finite_number(t) or not plan['start_s'] <= t < last + 1e-6 for t in times):
+    if any(not _finite_number(t) or not plan['start_s'] - 1e-6 <= t < last + 1e-6 for t in times):
         raise ValueError('Invalid checkpoint frame times')
     if len(times) != sum(n['frames'] for n in notes):
         raise ValueError('Checkpoint frame count differs from committed windows')
+    offset = 0
+    for note in notes:
+        end = offset + note['frames']
+        if any(not note['start_s'] - 1e-6 <= t < note['end_s'] + 1e-6 for t in times[offset:end]):
+            raise ValueError('Checkpoint frame time belongs to a different video window')
+        offset = end
     if plan.get('source_rate') is True:
         budget = plan['segments'][0]['max_frames']
         if (any(note['frames'] != min(budget, plan['estimated_frames']-i*budget) for i,note in enumerate(notes))

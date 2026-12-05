@@ -89,12 +89,23 @@
     let records = resumed?.records || notes.map(record), savedNext=resumed?.next || [];
     for (let round = resumed?.round || 0; records.join('\n\n').length > MERGE_CHARS; round++) {
       if (round >= 10) throw new Error('分段记录未能压缩到上下文预算，请缩短视频窗口。');
-      const groups = [];
+      let groups = [];
       for (const text of records) {
         if (text.length > MERGE_CHARS) throw new Error('单段观察记录过长，请减少回答长度后重试。');
         const group = groups[groups.length - 1];
         if (!group || group.join('\n\n').length + text.length + 2 > MERGE_CHARS) groups.push([text]);
         else group.push(text);
+      }
+      // Two valid 3000-character summaries plus a separator may not fit.
+      // If none can be paired, shorten only the merge excerpts, not the
+      // saved per-window evidence, so each subsequent round still progresses.
+      if (groups.length === records.length && records.length > 1) {
+        const mark = '\n[… 过长记录只保留首尾，请勿推断省略部分 …]\n';
+        const limit = Math.floor((MERGE_CHARS - 2) / 2);
+        const part = Math.floor((limit - mark.length) / 2);
+        const excerpt = text => text.length <= limit ? text : text.slice(0, part) + mark + text.slice(-part);
+        groups = [];
+        for (let i = 0; i < records.length; i += 2) groups.push(records.slice(i, i + 2).map(excerpt));
       }
       const next = [...savedNext];savedNext=[];
       if(next.length>groups.length)throw new Error('保存的汇总进度不一致。');
@@ -117,6 +128,14 @@
     let emptySegments = resume?.empty_segments || 0, previousFrame=null;
     if(notes.length>p.segments.length || times.length!==notes.reduce((sum,n)=>sum+n.frames,0) ||
        notes.some((n,i)=>n.start_s!==p.segments[i].start_s||n.end_s!==p.segments[i].end_s))throw new Error('保存的视频进度与当前计划不一致。');
+    let offset = 0;
+    for (const note of notes) {
+      const end = offset + note.frames;
+      if (!Number.isInteger(note.frames) || note.frames < 0 || times.slice(offset, end).some(
+          t => !Number.isFinite(t) || t < note.start_s-1e-6 || t >= note.end_s+1e-6))
+        throw new Error('保存的帧时间戳不属于对应视频分段。');
+      offset = end;
+    }
     const save=async(phase,evidence)=>{if(checkpoint)await checkpoint({notes:structuredClone(notes),times:[...times],empty_segments:emptySegments,phase,...(evidence?{evidence}:{})});};
     const notify = (extra) => progress({...extra, completed: notes.length, total: p.segments.length,
       coverage: coverage(times, p, notes.length, emptySegments), notes});

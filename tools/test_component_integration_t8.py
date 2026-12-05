@@ -115,7 +115,16 @@ for row in rows:
     else:raise AssertionError(field)
    assert json.loads(out.read_bytes())==cfg
    if row.get('vision'):
-    spec=row['vision']; projector=d/spec['file']; projector.write_bytes(b'GGUFprojection')
+    spec=row['vision']; projector=d/spec['file']; projector.write_bytes(b'GGUF')
+    wrong_size=inspect(d,rows=[fixture]); assert wrong_size['text_only'] and projector.name in wrong_size['vision_issue']
+    with patch.object(w,'inspect',return_value=wrong_size):
+     w.configure(args)
+     assert 'vision' not in json.loads(out.read_bytes())
+     requested=types.SimpleNamespace(**vars(args)); requested.vision=True
+     try:w.configure(requested)
+     except ValueError as error:assert projector.name in str(error)
+     else:raise AssertionError('malformed projector was used for vision')
+    projector.write_bytes(b'GGUFprojection')
     fixture['vision']={**spec,'size':projector.stat().st_size,'sha256':hashlib.sha256(projector.read_bytes()).hexdigest()}
     visual=inspect(d,rows=[fixture]); assert visual['vision_available'] and not visual['text_only']
     (engine/'strata-vision.exe').touch()

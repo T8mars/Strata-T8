@@ -59,6 +59,30 @@ class Temporal(unittest.TestCase):
             reader.qwen4_temporal=False
             with self.assertRaisesRegex(ValueError,'negotiate'):pair.encode_native(reader,5)
 
+    def test_reused_pair_reports_its_own_grid_and_reencodes_incomplete_file(self):
+        a=qt.native_items(frames(['red','green'],[0,.1]),decoded)[1]['image_url']['url']
+        b=qt.native_items(frames(['blue','white'],[0,.1]),decoded)[1]['image_url']['url']
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); stdin=io.StringIO()
+            reader=SimpleNamespace(lock=threading.RLock(),_ensure_dir=lambda:False,alive=lambda:True,
+                qwen4_temporal=True,cache={},dir=root,max_tokens=32,proc=SimpleNamespace(stdin=stdin))
+            def reply(*_):
+                name=stdin.getvalue().strip().splitlines()[-1].split('"')[-2]
+                nx,ny=(2,1) if name.startswith(a.key) else (3,2)
+                rows=nx*ny
+                (root/name).write_bytes(struct.pack('<5i',qt.SQV1,rows,nx,ny,2048)+bytes(rows*2048*4))
+                return f'OK {rows} {nx} {ny} 1'
+            reader._readline=reply
+            path,_=a.encode_native(reader,5)
+            b.encode_native(reader,5)
+            self.assertEqual(reader.last_qwen4_grid['grid_thw'],[1,4,6])
+            a.encode_native(reader,5)
+            self.assertEqual(reader.last_qwen4_grid['grid_thw'],[1,2,4])
+            self.assertEqual(stdin.getvalue().count('ENCV '),2)
+            path.write_bytes(b'truncated')
+            self.assertEqual(a.encode_native(reader,5),(path,2))
+            self.assertEqual(stdin.getvalue().count('ENCV '),3)
+
     def test_source_index_exact_dense_and_vfr(self):
         from tools.test_strata_video import write_video
         from tools.strata_video import sample_video,validate_manifest

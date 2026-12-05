@@ -849,3 +849,27 @@ test('source PTS uses exact count, keeps tail and scoped dialogue, refuses lost 
   broken=structuredClone(byWindow);broken[1].part.frames[1].source_timestamp_s=broken[1].part.frames[0].source_timestamp_s;
   await assert.rejects(run(broken), /时间戳无效/);
 });
+
+test('resuming rejects sorted timestamp evidence from the wrong window without resampling', async()=>{
+  const p=V.plan({source:{duration_s:2,indexed_window_edges_s:[0,1,2],indexed_frame_count:4}},
+    {sampling_strategy:'source',max_frames:2,sampling_fps:2});
+  const notes=p.segments.map(s=>({start_s:s.start_s,end_s:s.end_s,frames:2,text:'already observed'}));
+  const opts={plan:p,sample:async()=>{throw new Error('must not resample');},
+    observe:async()=>{throw new Error('must not observe again');},merge:async()=> 'merged'};
+  await assert.rejects(V.run({...opts,resume:{notes,times:[0,1.3,1.5,1.7]}}),/不属于对应视频分段/);
+  const r=await V.run({...opts,resume:{notes,times:[-1e-12,.5,1,1.4]}});
+  assert.equal(r.coverage.sample_count,4);
+});
+
+test('verbose valid summaries compact to a result without reobserving or losing the original notes', async()=>{
+  const p=V.plan({source:{duration_s:4}},{sampling_fps:2,max_frames:2});
+  const original='观察'.repeat(1500);let merged=0, usedExcerpts=false;
+  const t=await V.run({plan:p,first:sample(p.segments[0]),sample:async s=>sample(s),
+    observe:async()=>original,merge:async prompt=>{
+      assert.ok(prompt.length<=6000);merged++;usedExcerpts||=prompt.includes('只保留首尾');
+      return '汇总'.repeat(1500);
+    }});
+  assert.equal(merged,3);assert.ok(usedExcerpts);
+  assert.equal(t.notes.length,4);assert.ok(t.notes.every(n=>n.text===original));
+  assert.equal(t.coverage.analysis_completed,true);
+});

@@ -57,6 +57,15 @@ class VideoTasks(unittest.TestCase):
         with self.assertRaises(ValueError):validate_state(state,PLAN)
         state=self.state();state['times']=[]
         with self.assertRaises(ValueError):validate_state(state,PLAN)
+
+    def test_saved_frame_time_belongs_to_its_committed_window(self):
+        plan={'start_s':0,'end_s':2,'source_rate':True,'estimated_frames':4,
+              'segments':[{'index':i,'start_s':i,'end_s':i+1,'max_frames':2,
+                           'sampling_strategy':'source','sampling_fps':2} for i in range(2)]}
+        notes=[{'start_s':i,'end_s':i+1,'frames':2,'text':'window'} for i in range(2)]
+        validate_state({'notes':notes,'times':[-1e-12,.5,1,1.4],'phase':'observe'},plan)
+        with self.assertRaisesRegex(ValueError,'different video window'):
+            validate_state({'notes':notes,'times':[0,1.3,1.5,1.7],'phase':'observe'},plan)
     def test_modified_original_invalidates_resume(self):
         source,task=self.create()
         (self.root/'.video-tasks'/(source['id']+'.media')).write_bytes(b'modified')

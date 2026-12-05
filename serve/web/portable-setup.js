@@ -240,7 +240,7 @@ async function scan() {
 async function check() {
   clearError();
   const requested = $("model-path").value.trim();
-  try { const result = await api("/api/check", {path: requested}); if ($("model-path").value.trim() !== requested) return; $("model-path").value = result.model.path; applyModelCapabilities(result.model); markSelectedModel(); $("check-result").textContent = "检查通过 · " + result.model.label + (result.model.text_only ? " · 当前目录仅支持文本；使用视觉需添加与此模型匹配的投影器" : " · 模型与辅助文件完整"); $("check-result").hidden = false; }
+  try { const result = await api("/api/check", {path: requested}); if ($("model-path").value.trim() !== requested) return; $("model-path").value = result.model.path; applyModelCapabilities(result.model); markSelectedModel(); $("check-result").textContent = "检查通过 · " + result.model.label + (result.model.text_only ? " · 当前目录仅支持文本；使用视觉需添加与此模型匹配的投影器" : " · 模型与辅助文件完整") + (result.model.vision_issue ? " · " + result.model.vision_issue : ""); $("check-result").hidden = false; }
   catch (e) { if ($("model-path").value.trim() !== requested) return; $("check-result").hidden = true; fail(e); }
 }
 function applyModelCapabilities(model) {

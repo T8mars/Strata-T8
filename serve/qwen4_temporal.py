@@ -9,6 +9,23 @@ WIDTH = 2048
 VIDEO_PAD = 248057
 
 
+def _read_grid(path, rows, limit):
+    with path.open('rb') as stream:
+        header = stream.read(20)
+    if len(header) != 20:
+        raise ValueError('Qwen4 temporal encoder returned an invalid SQV1 grid')
+    magic, written, nx, ny, width = struct.unpack('<5i', header)
+    if (magic != SQV1 or width != WIDTH or written != rows or not 1 <= rows <= limit
+            or min(nx, ny) < 1 or rows != nx * ny or path.stat().st_size != 20 + 4 * WIDTH * rows):
+        raise ValueError('Qwen4 temporal encoder returned an invalid SQV1 grid')
+    return nx, ny
+
+
+def _remember_grid(reader, rows, nx, ny):
+    reader.last_qwen4_grid = {"protocol":"SQV1","input_frames":2,"grid_thw":[1,ny*2,nx*2],
+                              "tokens":rows,"embedding_width":WIDTH}
+
+
 class TemporalPair(str):
     """An internal image slot for the chat renderer, replaced by real video tokens before inference."""
     def __new__(cls, first, second):
@@ -27,10 +44,16 @@ class TemporalPair(str):
                 reader.restart()
             if not reader.alive() or not getattr(reader, 'qwen4_temporal', False):
                 raise ValueError('Qwen4 native-video reader did not negotiate SQV1/2048')
+            limit = reader.max_tokens or 16384
             if self.key in reader.cache:
                 item = reader.cache.pop(self.key)
-                if item[0].is_file():
+                try:
+                    nx, ny = _read_grid(*item, limit)
+                except (ValueError, OSError):
+                    pass  # Missing or incomplete scratch entry: encode it again.
+                else:
                     reader.cache[self.key] = item
+                    _remember_grid(reader, item[1], nx, ny)
                     return item
             left, right, out = (reader.dir/(self.key+s) for s in ('.a.png','.b.png','.sqv'))
             try:
@@ -41,14 +64,9 @@ class TemporalPair(str):
                 if len(words) != 5 or words[0] != 'OK':
                     raise ValueError('Qwen4 temporal encode failed: '+' '.join(words)[:240])
                 rows, nx, ny = map(int,words[1:4])
-                with out.open('rb') as f:
-                    header = f.read(20)
-                if (not 1 <= rows <= (reader.max_tokens or 16384) or min(nx,ny)<1 or rows != nx*ny
-                    or header != struct.pack('<5i',SQV1,rows,nx,ny,WIDTH)
-                    or out.stat().st_size != 20+4*WIDTH*rows):
+                if _read_grid(out, rows, limit) != (nx, ny):
                     raise ValueError('Qwen4 temporal encoder returned an invalid SQV1 grid')
-                reader.last_qwen4_grid = {"protocol":"SQV1","input_frames":2,"grid_thw":[1,ny*2,nx*2],
-                                          "tokens":rows,"embedding_width":WIDTH}
+                _remember_grid(reader, rows, nx, ny)
                 reader.cache[self.key] = (out,rows)
                 return out,rows
             except (RuntimeError, BrokenPipeError, TimeoutError):

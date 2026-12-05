@@ -122,6 +122,8 @@ def configure(a):
     cache.mkdir(parents=True,exist_ok=True)
     vision=a.vision and model['vision_available']
     if a.vision and not vision:
+        if model.get('vision_issue'):
+            raise ValueError(model['vision_issue'])
         if not model.get('vision'):raise ValueError('This model is text only and has no supported vision projection.')
         raise ValueError('Missing matching vision file: '+model['vision']['file'])
     native=getattr(a,'qwen4_temporal',False)

@@ -38,6 +38,15 @@ class RecoveryContext(unittest.TestCase):
                 path.write_bytes(b'after edit')
                 self.assertNotEqual(before, self.signature())
 
+    def test_modern_native_recipe_and_runtime_pin_invalidate_saved_evidence(self):
+        self.service.t8_component_server = True
+        for name in ('serve/qwen4_temporal.py','data/portable-qwen4-temporal.json'):
+            with self.subTest(name=name):
+                path = self.write(name,b'before')
+                old = self.signature()
+                path.write_bytes(b'new runtime')
+                self.assertNotEqual(old,self.signature())
+
     def test_selected_asr_assets_invalidate_recovery_without_reading_weights(self):
         directory = self.root / 'speech-models'
         self.write('asr-settings.json', json.dumps({'model_dir':str(directory)}).encode())
