@@ -16,8 +16,8 @@
     "strata-engine-0.1.59-windows-x86_64-hip-rdna3.tar.gz": "418ea947b7bfc088677ac012eeaad7a3184444707801541e34b4abfe5f19b9da",
     "strata-engine-0.1.59-windows-x86_64-hip-rx9070.tar.gz": "a5ef46b93a2ccf3782f39fd1ac7cd03e3a65c906ced864083c21835aba6f806b"
   },
-  "revision": 1,
-  "version": "0.2.26-t8.1",
+  "revision": 2,
+  "version": "0.2.26-t8.2",
   "python_version": "3.12.10",
   "python_zip_sha256": "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3",
   "model_family": "qwen",

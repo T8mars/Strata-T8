@@ -1,3 +1,21 @@
+## Strata-T8 0.2.26-t8.2
+
+基于 [Strata v0.2.26](https://github.com/Niko1221/Strata/releases/tag/v0.2.26)，建议搭配 [ComfyUI-Strata-T8 1.3.5](https://github.com/T8mars/Comfyui-Strata-T8/releases/tag/v1.3.5)。保留模型目录、配置、API 协议 1 和现有工作流。
+
+- **视频与字幕**：修复下一段视频误用上次手动字幕、短音轨结束后的视频片段误报失败、延迟音轨被截断。历史中的完整分析可从已有证据重新生成。
+- **启动与更新**：修正过期引擎方案、离线引擎重装和回退列表；同一文件的下载使用进程锁，避免覆盖续传进度。已校验文件不会因辅助记录写入失败而被误报失败。
+- **模型导入**：Q4 PLE 配套文件不完整时可选完整 Q8 PLE；可选视觉投影器不合格时仍能导入完整文本模型。选中的文件仍进行完整校验。
+- **交互验收**：在隔离 Chrome 中验证模型 ID 复制、局域网密钥提示、视频时长和字幕预览。测试不包含新一轮真实模型推理。
+
+### 下载与升级
+
+- **VisionReady-NoMainModel**：内置 Windows EXE、Python 3.12.10、运行依赖、基础引擎、CPU 语音运行环境、Qwen3.8 视觉投影和配置。**不含主模型、ASR 权重、MTP 或 drafter**。
+- **Portable-NoModels**：同样包含程序和运行环境，但不带视觉权重。
+- **全新安装**：下载同一版本同一类型的全部 ZIP 分卷、清单和合并脚本，运行 `-ASSEMBLE.bat` 后解压；如提供完整 ZIP，直接解压。打开 **Strata-T8.exe**，在设置页选模型目录。组件 ZIP 供自动更新，不要逐个解压。
+- **已有安装**：从设置页检查更新；失败时保留原目录，按提示重试或手工解压到新目录。模型无需重新下载。各模型下载源和路径见[安装说明](https://github.com/T8mars/Strata-T8/blob/v0.2.26-t8.2/README-PORTABLE.zh-CN.md)。
+
+OpenUncensored／AtomicChat 的专用 Qwen4 原生时序引擎仍不内置于这两种标准发行包。**By T8star** · 感谢 Strata 上游和各依赖维护者。
+
 ## Strata-T8 0.2.26-t8.1
 
 同步上游 [Strata v0.2.26](https://github.com/Niko1221/Strata/releases/tag/v0.2.26)。这是 T8 的 Windows 便携版，保留独立 [ComfyUI-Strata-T8](https://github.com/T8mars/Comfyui-Strata-T8) 节点 1.3.4 的接口、模型切换、可复制 API 名称、带密钥的局域网访问、视频分段和可选语音转录。
