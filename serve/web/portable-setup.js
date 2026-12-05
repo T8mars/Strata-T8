@@ -2,10 +2,10 @@
 const $ = id => document.getElementById(id);
 const token = document.querySelector('meta[name="strata-setup-token"]').content;
 let initialized = false, redirect = new URLSearchParams(location.search).get("enter") === "1", state = null, polling = false, choosing = false, preparedPath = null;
-let updateStartedAt = 0;
+let updateStartedAt = 0, updateRequestSerial = 0, updatePosting = false;
 let selectedFamily = null, qwenSettings = null, shapeSelected = false, q4Temporal = false, previousModelId = null;
-let confirmedPort = null;
-let checkedModelPath = null;
+let confirmedPort = null, confirmedScope = 'local';
+let checkedModelPath = null, modelCheckSerial = 0;
 async function api(path, body) {
   const options = {headers: {"X-Strata-Setup-Token": token}, cache: "no-store"};
   if (body !== undefined) { options.method = "POST"; options.headers["Content-Type"] = "application/json"; options.body = JSON.stringify(body); }
@@ -41,14 +41,17 @@ function renderModelIds() {
   }
 }
 function localChatURL(value) {
-  try { const u = new URL(value); if (u.protocol === "http:" && u.hostname === "127.0.0.1" && u.port && u.pathname === "/" && !u.username && !u.password && !u.search && !u.hash) return u.href; } catch (e) {}
+  try { const u = new URL(value); if (u.protocol === "http:" && u.hostname === "127.0.0.1" && u.pathname === "/" && !u.username && !u.password && !u.search && !u.hash) return u.href; } catch (e) {}
   return null;
 }
 function renderApiConnection(current, chat) {
   const info = current.api_connection;
   const model = info?.model_id;
   const base = chat ? chat + 'v1' : null;
-  const visible = !!(current.running && !choosing && base && info?.base_url === base &&
+  // WHATWG URL serialization omits HTTP's default port, but the API may send :80 explicitly.
+  let matchesBase = false;
+  try { matchesBase = !!base && typeof info?.base_url === 'string' && new URL(info.base_url).href === base; } catch (_) {}
+  const visible = !!(current.running && !choosing && matchesBase &&
     typeof model === 'string' && model.trim() && model.length <= 200 && !/[\x00-\x1f\x7f]/.test(model));
   const nextModel = visible ? model : '';
   if ($('api-model-id').value !== nextModel || $('api-base-url').value !== (visible ? base : '')) $('api-copy-status').textContent = '';
@@ -69,7 +72,7 @@ function renderApiConnection(current, chat) {
 function validLanBase(value, port) {
   try {
     const u = new URL(value), a = u.hostname.split('.').map(Number);
-    return u.protocol === 'http:' && u.port === port && u.pathname === '/v1' && !u.search && !u.hash && !u.username && !u.password &&
+    return u.protocol === 'http:' && (u.port || '80') === (port || '80') && u.pathname === '/v1' && !u.search && !u.hash && !u.username && !u.password &&
       /^\d+\.\d+\.\d+\.\d+$/.test(u.hostname) && a.every(x => x >= 0 && x <= 255) &&
       (a[0] === 10 || (a[0] === 192 && a[1] === 168) || (a[0] === 172 && a[1] >= 16 && a[1] <= 31));
   } catch(e) { return false; }
@@ -106,6 +109,9 @@ if ($('copy-checked-api-model')) $('copy-checked-api-model').onclick = () => cop
   $('checked-api-model-id'), $('checked-api-copy-status'),
   () => !$('checked-api-model').hidden && checkedModelPath === $('model-path').value.trim());
 function render(current) {
+  if (updatePosting && state?.job.state === 'updating' && current.job.state !== 'updating') {
+    current = {...current, job:state.job};
+  }
   state = current;
   const first = !initialized;
   if (first) {
@@ -120,7 +126,7 @@ function render(current) {
     if (current.model) applyModelCapabilities(current.model);
     $("browse").hidden = !current.folder_picker;
     $("download-path").value = d.path || "";
-    $('api-scope').value = current.network?.scope || 'local';
+    $('api-scope').value = confirmedScope = current.network?.scope === 'lan' ? 'lan' : 'local';
     for (const option of $("vision").options) if (["gpu", "cpu"].includes(option.value)) {
       option.disabled = current.model?.family === 'deepseek41'
         ? option.value === 'cpu' || !current.model.vision_available : current.model?.shape_engine
@@ -135,6 +141,11 @@ function render(current) {
       if (Number($("port").value) === confirmedPort) $("port").value = String(actualPort);
       confirmedPort = actualPort;
     }
+  }
+  const actualScope = current.network?.scope;
+  if (actualScope === 'local' || actualScope === 'lan') {
+    if ($('api-scope').value === confirmedScope) $('api-scope').value = actualScope;
+    confirmedScope = actualScope;
   }
   const busy = ["preparing", "configuring", "starting", "stopping", "updating"].includes(current.job.state);
   const blocked = busy || choosing;
@@ -182,10 +193,14 @@ function render(current) {
 async function poll() {
   if (polling) return;
   polling = true;
-  try { const current = await api("/api/status"); render(current); }
+  const serial = updateRequestSerial, duringPost = updatePosting;
+  const fresh = () => !duringPost && !updatePosting && serial === updateRequestSerial;
+  try { const current = await api("/api/status"); if (fresh()) render(current); }
   catch (e) {
-    if (state?.job.state === 'updating') await reconnectAfterUpdate();
-    else fail(e);
+    if (fresh()) {
+      if (state?.job.state === 'updating') await reconnectAfterUpdate();
+      else fail(e);
+    }
   }
   finally { polling = false; }
   setTimeout(poll, state && ["preparing", "configuring", "starting", "stopping"].includes(state.job.state) ? 600 : 2500);
@@ -203,16 +218,20 @@ async function reconnectAfterUpdate() {
   }
 }
 async function requestUpdate(path, body, message) {
+  if (updatePosting) return;
+  updatePosting = true;
+  updateRequestSerial++;
   const previous = state;
   if (state) render({...state,job:{state:'updating',message}});
   try { await api(path,body); }
   catch(error) {
+    updatePosting = false;
     if (error.responseReceived) { if(previous)render(previous); fail(error); return; }
     // The launcher can exit after accepting the request but before its reply arrives.
     // Keep reconnecting in that case; a lost reply is not proof of a failed update.
     try { const current=await api('/api/status');render(current);if(!['updating','error'].includes(current.job?.state))fail(error); }
     catch(_) { await reconnectAfterUpdate(); }
-  }
+  } finally { updatePosting = false; }
 }
 async function scan() {
   clearError();
@@ -254,10 +273,21 @@ async function scan() {
 }
 async function check() {
   clearError();
-  const requested = $("model-path").value.trim();
+  const requested = $("model-path").value.trim(), serial = ++modelCheckSerial;
+  const fresh = () => serial === modelCheckSerial && $("model-path").value.trim() === requested;
   renderCheckedModelId();
-  try { const result = await api("/api/check", {path: requested}); if ($("model-path").value.trim() !== requested) return; $("model-path").value = result.model.path; applyModelCapabilities(result.model); markSelectedModel(); renderCheckedModelId(result.model); $("check-result").textContent = "检查通过 · " + result.model.label + (result.model.text_only ? " · 当前目录仅支持文本；使用视觉需添加与此模型匹配的投影器" : " · 模型与辅助文件完整") + (result.model.vision_issue ? " · " + result.model.vision_issue : ""); $("check-result").hidden = false; }
-  catch (e) { if ($("model-path").value.trim() !== requested) return; $("check-result").hidden = true; renderCheckedModelId(); fail(e); }
+  try {
+    const {model} = await api("/api/check", {path: requested});
+    if (!fresh()) return false;
+    $("model-path").value = model.path;
+    applyModelCapabilities(model); markSelectedModel(); renderCheckedModelId(model);
+    $("check-result").textContent = "检查通过 · " + model.label + (model.text_only ? " · 当前目录仅支持文本；使用视觉需添加与此模型匹配的投影器" : " · 模型与辅助文件完整") + (model.vision_issue ? " · " + model.vision_issue : "");
+    $("check-result").hidden = false;
+    return true;
+  } catch (e) {
+    if (fresh()) { $("check-result").hidden = true; renderCheckedModelId(); fail(e); }
+    return false;
+  }
 }
 function applyModelCapabilities(model) {
   $('deepseek-options').hidden = model.family !== 'deepseek41';
@@ -307,11 +337,11 @@ function applyModelCapabilities(model) {
   $('native-video').disabled = (shapeSelected && !q4Temporal) || standard || model.family === 'deepseek41';
   selectedFamily = model.family || 'qwen'; // Older launchers omit the family for Qwen cards.
 }
-$("model-path").oninput = () => { $("check-result").hidden = true; renderCheckedModelId(); markSelectedModel(); clearError(); };
+$("model-path").oninput = () => { modelCheckSerial++; $("check-result").hidden = true; renderCheckedModelId(); markSelectedModel(); clearError(); };
 $("scan").onclick = scan; $("check").onclick = check;
 $("browse").onclick = async () => {
   clearError(); choosing = true; if (state) render(state); let selected = false;
-  try { const result = await api('/api/browse', {}); if (result.path) { $("model-path").value = result.path; await check(); selected = $("error-box").hidden; } }
+  try { const result = await api('/api/browse', {}); if (result.path) { $("model-path").value = result.path; selected = await check(); } }
   catch (e) { fail(e); }
   finally { choosing = false; if (state) render(state); }
   if (selected) await importSelectedModel();
@@ -323,6 +353,7 @@ $("native-video").onchange = () => {
 };
 async function importSelectedModel() {
   if (choosing || !$("model-form").reportValidity()) return;
+  modelCheckSerial++;
   clearError(); redirect = true; choosing = true; if (state) render(state);
   try {
     const checked = await api('/api/check', {path:$('model-path').value.trim()});

@@ -1307,3 +1307,96 @@ test('sixth boundary restoring visual-only task preserves user default but does 
   assert.ok(ui.calls.find(c=>c.body?.stream));
   assert.equal(ui.fields['video-asr-enabled'].checked,true);
 });
+
+test('seventh audit setup keeps valid loopback and LAN API addresses on default HTTP port',()=>{
+  const ui=setupPage();
+  ui.run("render({...state, defaults:{...state.defaults,port:80},chat_url:'http://127.0.0.1:80/',api_connection:{model_id:'local-id',base_url:'http://127.0.0.1:80/v1',api_key_required:true,lan_base_urls:['http://192.168.0.9:80/v1','http://192.168.0.9:8080/v1','http://8.8.8.8:80/v1']}})");
+  assert.equal(ui.nodes['api-connection'].hidden,false);
+  assert.equal(ui.nodes['api-base-url'].value,'http://127.0.0.1/v1');
+  assert.equal(ui.nodes['lan-base-url'].value,'http://192.168.0.9:80/v1');
+  assert.equal(ui.nodes['api-model-id'].value,'local-id');
+  assert.equal(ui.nodes['enter-chat'].hidden,false);
+});
+test('seventh audit polling follows confirmed scope from another tab without replacing a local edit',()=>{
+  const ui=setupPage();
+  ui.run("render({...state,network:{scope:'lan',api_key_configured:true}})");
+  assert.equal(ui.nodes['api-scope'].value,'lan');
+  assert.equal(ui.nodes['clear-network-key'].disabled,true);
+  ui.nodes['api-scope'].value='local';
+  ui.run("render({...state,network:{scope:'lan',api_key_configured:true}})");
+  assert.equal(ui.nodes['api-scope'].value,'local');
+  assert.equal(ui.nodes['clear-network-key'].disabled,false);
+});
+test('seventh audit older model check cannot erase a newer result for the same folder',async()=>{
+  const ui=setupPage(),queued=[];
+  ui.nodes['model-path'].value='F:/fixtures/folder';
+  ui.context.fetch=async(path,options)=>new Promise(resolve=>queued.push({path,options,resolve}));
+  const earlier=ui.run('check()'),latest=ui.run('check()');
+  assert.equal(queued.length,2);
+  queued[1].resolve({ok:true,json:async()=>({model:{label:'Latest result',family:'qwen',api_model_id:'current-id',path:'F:/fixtures/folder'}})});
+  await latest;
+  queued[0].resolve({ok:false,json:async()=>({error:'Stale lookup error'})});
+  await earlier;
+  assert.equal(ui.nodes['checked-api-model-id'].value,'current-id');
+  assert.equal(ui.nodes['checked-api-model'].hidden,false);
+  assert.equal(ui.nodes['error-box'].hidden,true);
+});
+test('seventh audit status poll begun before update cannot re-enable its controls after acceptance',async()=>{
+  const ui=setupPage();
+  ui.context.setTimeout=()=>1;ui.context.clearTimeout=()=>{};
+  ui.run("render({...state,update:{state:'ready',supported:true,available:true,message:'Available'}})");
+  const snapshot=JSON.parse(ui.run('JSON.stringify(state)'));
+  let releasePoll,releaseUpdate;
+  ui.context.fetch=async path=>new Promise(resolve=>{
+    if(path==='/api/status')releasePoll=resolve;
+    else if(path==='/api/update/start')releaseUpdate=resolve;
+    else throw Error(path);
+  });
+  const polling=ui.run('poll()');
+  const command=ui.nodes['update-start'].onclick();
+  assert.equal(ui.nodes['update-start'].disabled,true);
+  releaseUpdate({ok:true,json:async()=>({accepted:true})});
+  await command;
+  releasePoll({ok:true,json:async()=>snapshot});
+  await polling;
+  assert.equal(ui.nodes['update-start'].disabled,true);
+  assert.equal(ui.nodes['status-badge'].dataset.state,'updating');
+});
+
+test('seventh boundary an in-flight stale poll does not unlock update, but an explicit rejection does',async()=>{
+  const ui=setupPage();
+  ui.context.setTimeout=()=>1;ui.context.clearTimeout=()=>{};
+  ui.run("render({...state,update:{state:'ready',supported:true,available:true,message:'Available'}})");
+  const snapshot=JSON.parse(ui.run('JSON.stringify(state)'));
+  let givePoll,givePost,posts=0;
+  ui.context.fetch=async path=>new Promise(resolve=>{
+    if(path==='/api/status')givePoll=resolve;
+    else if(path==='/api/update/start'){posts++;givePost=resolve;}
+    else throw Error(path);
+  });
+  const update=ui.nodes['update-start'].onclick();
+  const poll=ui.run('poll()');
+  givePoll({ok:true,json:async()=>snapshot});await poll;
+  assert.equal(ui.nodes['update-start'].disabled,true);
+  await ui.nodes['update-start'].onclick();
+  assert.equal(posts,1);
+  givePost({ok:false,json:async()=>({error:'fixture update refused'})});await update;
+  assert.equal(ui.nodes['update-start'].disabled,false);
+  assert.match(ui.nodes['error-detail'].textContent,/update refused/);
+});
+test('seventh boundary changing a directory away and back cannot revive an old pending check',async()=>{
+  const ui=setupPage();
+  ui.nodes['model-path'].value='F:/pending';
+  const jobs=[];
+  ui.context.fetch=async()=>new Promise(resolve=>jobs.push(resolve));
+  const old=ui.run('check()');
+  ui.nodes['model-path'].value='F:/other';ui.nodes['model-path'].oninput();
+  ui.nodes['model-path'].value='F:/pending';ui.nodes['model-path'].oninput();
+  jobs.shift()({ok:true,json:async()=>({model:{label:'Stale',family:'qwen',api_model_id:'older-id',path:'F:/pending'}})});
+  await old;
+  assert.equal(ui.nodes['checked-api-model'].hidden,true);
+  const now=ui.run('check()');
+  jobs.shift()({ok:true,json:async()=>({model:{label:'Current',family:'qwen',api_model_id:'new-id',path:'F:/pending'}})});
+  await now;
+  assert.equal(ui.nodes['checked-api-model-id'].value,'new-id');
+});

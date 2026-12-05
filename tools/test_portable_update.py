@@ -110,6 +110,45 @@ class ReleaseValidation(unittest.TestCase):
         self.assertEqual((root/'portable-settings.json').read_text(), 'my config')
         self.assertEqual(plan['version'], '0.1.39-t8.2')
 
+    def test_seventh_audit_missing_component_checksum_uses_verified_complete_zip_pair(self):
+        from tools.component_updates import index_name
+        root,release,fetch=self.fixture()
+        incomplete=index_name('0.1.39-t8.2','Portable-NoModels')
+        release['assets'].append({'name':incomplete,'browser_download_url':'https://github.com/not-ready-component'})
+        stage=self.base/'stage'
+        stage.mkdir()
+        with mock.patch.object(update,'running_processes',return_value=[]), \
+                mock.patch.object(update.tempfile,'mkdtemp',return_value=str(stage)), \
+                mock.patch.object(update,'fetch',side_effect=fetch) as downloads:
+            plan=update.prepare(root,release)
+        self.assertEqual([call.args[0] for call in downloads.call_args_list],
+                         ['https://github.com/hash','https://github.com/zip'])
+        self.assertEqual((Path(plan['stage'])/'app.py').read_text(encoding='utf-8'),'new')
+        self.assertEqual((root/'app.py').read_text(encoding='utf-8'),'old')
+        self.assertTrue((root/'.portable-update/plan.json').is_file())
+
+    def test_seventh_boundary_present_but_invalid_component_hash_never_downgrades_to_zip(self):
+        from tools.component_updates import index_name
+        root,release,fallback=self.fixture()
+        component=index_name('0.1.39-t8.2','Portable-NoModels')
+        index_url='https://github.com/complete-component-index'
+        hash_url='https://github.com/complete-component-index-hash'
+        release['assets'] += [{'name':component,'browser_download_url':index_url},
+                              {'name':component+'.sha256','browser_download_url':hash_url}]
+        def fetch(url,destination=None,limit=None):
+            if url==index_url:return b'{}'
+            if url==hash_url:return (('0'*64)+'  '+component).encode('ascii')
+            self.fail('An invalid advertised component must not silently fall back to ZIP')
+        stage=self.base/'stage';stage.mkdir()
+        with mock.patch.object(update,'running_processes',return_value=[]), \
+                mock.patch.object(update.tempfile,'mkdtemp',return_value=str(stage)), \
+                mock.patch.object(update,'fetch',side_effect=fetch) as downloads:
+            with self.assertRaisesRegex(ValueError,'Component index checksum'):
+                update.prepare(root,release)
+        self.assertEqual([call.args[0] for call in downloads.call_args_list],[index_url,hash_url])
+        self.assertFalse((root/'.portable-update/plan.json').exists())
+        self.assertEqual((root/'app.py').read_text(encoding='utf-8'),'old')
+
     def test_prepare_refuses_busy_git_and_custom_file_collision(self):
         root, release, fetch = self.fixture()
         with mock.patch.object(update, 'running_processes', return_value=[123]):

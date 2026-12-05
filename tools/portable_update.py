@@ -437,8 +437,10 @@ def prepare(root=ROOT, release=None, edition=None):
     assets = {a['name']: a for a in release['assets']}
     from component_updates import index_name, from_release
     component_name = index_name(release['tag_name'].removeprefix('v'),edition)
-    use_components = component_name in assets
-    if not use_components and (name not in assets or name+'.sha256' not in assets):
+    # Match the settings page: an index without its checksum is not a
+    # published component transport. A complete ZIP pair is still usable.
+    use_components = {component_name,component_name+'.sha256'}.issubset(assets)
+    if not use_components and not {name,name+'.sha256'}.issubset(assets):
         raise ValueError('Release lacks the portable ZIP or SHA256 asset')
     if not use_components:
         checksum = fetch(assets[name+'.sha256']['browser_download_url'], limit=4096).decode('ascii').strip()
