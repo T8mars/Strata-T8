@@ -1400,3 +1400,20 @@ test('seventh boundary changing a directory away and back cannot revive an old p
   await now;
   assert.equal(ui.nodes['checked-api-model-id'].value,'new-id');
 });
+
+test('tenth audit a failed model switch never redirects into a previous model later',async()=>{
+  const ui=setupPage();ui.nodes['model-path'].value='E:\\new';
+  await ui.run('importSelectedModel()');
+  assert.equal(ui.navigations.length,0);
+  ui.run("render({...state,job:{state:'ready',message:'原模型已恢复',error:'新模型没有启动'}})");
+  assert.equal(ui.nodes['error-box'].hidden,false);
+  assert.equal(ui.nodes['enter-chat'].hidden,false);
+  assert.equal(ui.navigations.length,0);
+  ui.run("render({...state,job:{state:'starting',message:'正在应用网络设置'}})");
+  ui.run("render({...state,job:{state:'ready',message:'网络设置已保存'}})");
+  assert.equal(ui.navigations.length,0,'unrelated readiness cannot reuse a failed switch');
+  // A new explicit request still navigates on success.
+  await ui.nodes.start.onclick();
+  ui.run("render({...state,job:{state:'ready',message:'启动正常'}})");
+  assert.equal(ui.navigations.length,1);
+});

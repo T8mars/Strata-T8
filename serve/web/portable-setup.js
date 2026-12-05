@@ -178,7 +178,10 @@ function render(current) {
   renderApiConnection(current, chat);
   renderModelIds();
   $("enter-chat").hidden = !chat; if (chat) $("enter-chat").href = chat;
-  if (current.job.error) fail(current.job.error);
+  if (current.job.error) {
+    redirect = false;
+    fail(current.job.error);
+  }
   $("log-box").hidden = !current.log_tail; $("log-detail").textContent = current.log_tail || "";
   if (current.prepared_model && current.prepared_model.path !== preparedPath) {
     preparedPath = current.prepared_model.path; $("model-path").value = preparedPath; $("check-result").hidden = false;

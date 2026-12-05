@@ -77,8 +77,28 @@ def relevant(value, start_s, end_s, *, selected_start_s=0):
             'source':value.get('source', 'provided_transcript'), 'cues':found}
 
 
+def shift_timeline(value, offset_s):
+    """Project a validated transcript without discarding its in-range evidence."""
+    offset_s = number(offset_s, 'transcript origin')
+    if not offset_s:
+        return value
+    cues, clipped, dropped = [], 0, 0
+    for cue in value['cues']:
+        start, end = cue['start_s'] + offset_s, cue['end_s'] + offset_s
+        bounded_start, bounded_end = max(0, start), min(86400, end)
+        if bounded_start >= bounded_end:
+            dropped += 1
+            continue
+        clipped += int(start != bounded_start or end != bounded_end)
+        cues.append({**cue, 'start_s':bounded_start, 'end_s':bounded_end})
+    projected = transcript({**value, 'cues':cues})
+    if clipped or dropped:
+        projected['time_correction'] = {'clipped_cues':clipped, 'dropped_cues':dropped}
+        projected['requires_review'] = True
+    return projected
+
+
 def from_confucius(value, *, origin_s=0, timeline='input'):
-    origin_s = number(origin_s,'transcript origin')
     if not isinstance(value, dict) or value.get('status') not in ('completed', 'finalized', 'complete', 'truncated','requires_review'):
         raise ValueError('Confucius transcript must be completed/finalized')
     if not isinstance(value.get('text'),str) or not isinstance(value.get('segments',[]),list) or len(value.get('segments',[]))>MAX_CUES:
@@ -110,8 +130,8 @@ def from_confucius(value, *, origin_s=0, timeline='input'):
             raise ValueError('Duplicate Confucius segment ID')
         seen.add(identity)
         if text.strip():
-            cues.append({'id':'speech-'+identity, 'start_s':origin_s+start/16000,
-                         'end_s':origin_s+end/16000, 'text':text.strip(), 'speaker':None,
+            cues.append({'id':'speech-'+identity, 'start_s':start/16000,
+                         'end_s':end/16000, 'text':text.strip(), 'speaker':None,
                          'language':segment.get('language', value.get('language', '')),
                          'timing_method':segment.get('timing_method', 'segment_estimate'),
                          'requires_review':bool(value.get('status') == 'requires_review' or segment.get('requires_review') or segment.get('end_reason') == 'duration_limit'
@@ -120,8 +140,9 @@ def from_confucius(value, *, origin_s=0, timeline='input'):
     if normalized(''.join(full)) != normalized(value.get('text', '')):
         raise ValueError('Timed segments do not cover the transcript text; re-run with subtitle_timings')
     partial = value.get('truncated') is True or value.get('status') == 'truncated'
-    return transcript({'contract_version':VERSION, 'timeline':timeline, 'status':'partial' if partial else 'complete' if cues else 'no_speech',
-                       'timing_precision':'segment', 'source':'confucius', 'cues':cues})
+    result = transcript({'contract_version':VERSION, 'timeline':timeline, 'status':'partial' if partial else 'complete' if cues else 'no_speech',
+                         'timing_precision':'segment', 'source':'confucius', 'cues':cues})
+    return shift_timeline(result, origin_s)
 
 
 def subtitle_text(value, *, offset_s=0, timeline='input'):
@@ -149,10 +170,10 @@ def subtitle_text(value, *, offset_s=0, timeline='input'):
             raise ValueError('Invalid SRT/VTT timestamp')
         text = '\n'.join(lines[timing+1:]).strip()
         if text:
-            start, end = seconds(match[1])+offset_s, seconds(match[3])+offset_s
-            if end <= 0:
-                continue
-            cues.append({'id':f'subtitle-{len(cues)}', 'start_s':max(0,start), 'end_s':end,
+            start, end = seconds(match[1]), seconds(match[3])
+            cues.append({'id':f'subtitle-{len(cues)}', 'start_s':start, 'end_s':end,
                          'text':text, 'timing_method':'provided_subtitle', 'speaker':None})
-    return transcript({'contract_version':VERSION, 'timeline':timeline, 'status':'complete' if cues else 'no_speech',
-                       'source':'provided_subtitle', 'timing_precision':'provided', 'cues':cues})
+    raw = transcript({'contract_version':VERSION, 'timeline':timeline, 'status':'complete' if cues else 'no_speech',
+                      'source':'provided_subtitle', 'timing_precision':'provided', 'cues':cues})
+    result = shift_timeline(raw, offset_s)
+    return {**result, 'status':'no_speech'} if not result['cues'] else result

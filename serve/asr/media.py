@@ -74,6 +74,8 @@ def extract(source, *, start_s=0, end_s=None, audio_track=0, channel='mean', can
         stream = tracks[audio_track]
         if len(stream.layout.channels) > 8:
             raise ValueError('Audio exceeds eight channels')
+        if channel == 'right' and len(stream.layout.channels) < 2:
+            raise ValueError('Selected right audio channel does not exist')
         duration = video_duration(container,video) if video is not None else (
             float(stream.duration*stream.time_base) if stream.duration is not None else None)
         stop = min(number(end_s,'audio window end'),duration) if end_s is not None and duration is not None else (
@@ -120,6 +122,9 @@ def extract(source, *, start_s=0, end_s=None, audio_track=0, channel='mean', can
             if pts is None:
                 raise ValueError('Audio PTS is missing; cannot align speech with video')
             if pts >= last_pts+.5:
+                # A timestamped track can start after the selected video window.
+                # That window has zero coverage, not missing timestamp metadata.
+                seen_pts = True
                 break
             for converted in resampler.resample(frame):
                 place(converted)
