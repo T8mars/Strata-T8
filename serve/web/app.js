@@ -1755,7 +1755,8 @@ function videoSourcePayload(video) {
 }
 async function prepareVideoSpeech(video,signal,progress) {
   if(video.task?.state.speech){StrataSpeech.validate(video.task.state.speech);return video.task.state.speech;}
-  const provided=$('video-timed-transcript').value.trim();
+  const input=$('video-timed-transcript'), draft=input.value;
+  const provided=draft.trim();
   let response;
   if(provided) {
     response=await fetch('v1/asr/transcript/parse',{method:'POST',headers:headers(true),signal,
@@ -1793,8 +1794,12 @@ async function prepareVideoSpeech(video,signal,progress) {
   const result=await response.json();
   if(!response.ok)throw new Error(result.error?.message||'语音转录失败；视频分析尚未开始。');
   StrataSpeech.validate(result);
+  signal.throwIfAborted();
   $('video-asr-status').textContent=videoSpeechStatus(result);
   showVideoSpeech(result,(video.plan||video.manifest.sampling).start_s);
+  // Keep the validated preview, but do not silently attach these subtitles
+  // to the next video. A rejected or superseded draft remains untouched.
+  if (provided && input.value===draft) input.value='';
   return result;
 }
 async function addVideo(file, replace = null, signal = null) {

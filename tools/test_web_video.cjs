@@ -1864,3 +1864,38 @@ test('seventeenth audit visual-only single video regeneration never sends a pend
   assert.equal(ui.run('messages[0].speechEvidence'),undefined);
   assert.equal(ui.fields['video-timed-transcript'].value,'这是下一条消息的草稿');
 });
+
+test('interaction audit manual subtitles are used once, not sent with the next video',async()=>{
+  const ui=videoPage();installChat(ui);
+  await ui.run("addVideo({name:'first.mp4',size:100})");
+  ui.fields['video-timed-transcript'].value='subtitle for first only';
+  await ui.run('send()');
+  assert.equal(ui.fields['video-timed-transcript'].value,'');
+  assert.match(ui.fields['video-speech-srt'].value,/向右移动/);
+  await ui.run("addVideo({name:'second.mp4',size:100})");
+  ui.fields.input.value='Next video';
+  await ui.run('send()');
+  assert.equal(ui.calls.filter(c=>c.url==='v1/asr/transcript/parse').length,1);
+  assert.equal(ui.run('messages[2].speechEvidence'),undefined);
+});
+
+test('interaction audit a rejected manual subtitle remains available for correction',async()=>{
+  const ui=videoPage(),orig=ui.context.fetch;
+  ui.context.fetch=(url,opts)=>url==='v1/asr/transcript/parse' ?
+    Promise.resolve({ok:false,json:async()=>({error:{message:'subtitle timestamp cannot be read'}})}) : orig(url,opts);
+  ui.fields['video-timed-transcript'].value='my draft to fix';
+  await assert.rejects(ui.run("prepareVideoSpeech({plan:{start_s:0,end_s:2}},new AbortController().signal,()=>{})"),/timestamp/);
+  assert.equal(ui.fields['video-timed-transcript'].value,'my draft to fix');
+});
+
+test('interaction audit a late successful parser never clears a newer subtitle draft',async()=>{
+  const ui=videoPage(),orig=ui.context.fetch;
+  ui.fields['video-timed-transcript'].value='the submitted subtitle';
+  ui.context.fetch=(url,opts)=>{
+    const request=orig(url,opts);
+    ui.fields['video-timed-transcript'].value='the new draft';
+    return request;
+  };
+  await ui.run("prepareVideoSpeech({plan:{start_s:0,end_s:2}},new AbortController().signal,()=>{})");
+  assert.equal(ui.fields['video-timed-transcript'].value,'the new draft');
+});
