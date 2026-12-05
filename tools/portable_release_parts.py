@@ -75,7 +75,8 @@ try {
   Write-Error $failure -ErrorAction Continue; exit 1
 }
 '''.replace('__ARCHIVE__', Path(archive).name).replace('__MANIFEST__', manifest)
-    bat = '@echo off\r\npowershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0' + psname + '"\r\npause\r\n'
+    bat = ('@echo off\r\nsetlocal\r\npowershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0'
+           + psname + '"\r\nset "rc=%errorlevel%"\r\npause\r\nexit /b %rc%\r\n')
     return {psname: ps.encode('utf-8'), batname: bat.encode('ascii')}
 
 

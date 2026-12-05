@@ -134,28 +134,71 @@ def extract(archive,destination,entries):
     progress.update(progress.current,force=True)
 
 
+def _reuse_component(root,incoming,entries,identity,safe_path):
+    # Reuse is optional. Read each installed source once and verify exactly the
+    # bytes copied, so a changing or briefly locked file can be downloaded.
+    sources=[]
+    for entry in entries:
+        source=safe_path(root,entry['path'])
+        try:
+            if not source.is_file() or source.stat().st_size!=entry['size']:
+                return False
+        except InterruptedError:
+            raise
+        except OSError:
+            return False
+        sources.append(source)
+    progress=Progress('Copying and checking installed '+identity,sum(e['size'] for e in entries))
+    created=[]; complete=False
+    try:
+        for entry,source in zip(entries,sources):
+            target=safe_path(incoming,entry['path'])
+            target.parent.mkdir(parents=True,exist_ok=True)
+            try:
+                stream=source.open('rb')
+            except InterruptedError:
+                raise
+            except OSError:
+                return False
+            hashed=hashlib.sha256(); written=0
+            with stream,target.open('xb') as output:
+                created.append(target)
+                while True:
+                    try:
+                        block=stream.read(min(1024*1024,entry['size']-written+1))
+                    except InterruptedError:
+                        raise
+                    except OSError:
+                        return False
+                    if not block:break
+                    written+=len(block)
+                    if written>entry['size']:return False
+                    output.write(block);hashed.update(block);progress.advance(len(block),target.name)
+            if written!=entry['size'] or hashed.hexdigest()!=entry['sha256']:
+                return False
+            try:
+                shutil.copystat(source,target)
+            except InterruptedError:
+                raise
+            except OSError:
+                pass  # Metadata is optional; the staged bytes already match.
+        complete=True
+        progress.update(progress.current,'reuse',force=True)
+        return True
+    finally:
+        if not complete:
+            # This call owns only the new files it opened with 'xb'.
+            for target in reversed(created):
+                target.unlink(missing_ok=True)
+
+
 def materialize(root,incoming,index,assets,fetch):
     from portable_update import safe_path,validate_manifest,update_metadata
     manifest=validate(index,incoming)
     downloaded=[];reused=[]
     for component in index['components']:
         entries=component['files']
-        progress=Progress('Checking installed '+component['id'],sum(e['size'] for e in entries))
-        can_reuse=True
-        for entry in entries:
-            path=safe_path(root,entry['path'])
-            if not path.is_file() or path.stat().st_size!=entry['size'] or file_hash(path,progress)!=entry['sha256']:
-                can_reuse=False;break
-        progress.update(progress.current,'reuse' if can_reuse else 'download required',force=True)
-        if can_reuse:
-            progress=Progress('Copying verified '+component['id'],sum(e['size'] for e in entries))
-            for entry in entries:
-                target=safe_path(incoming,entry['path']);target.parent.mkdir(parents=True,exist_ok=True)
-                source=safe_path(root,entry['path'])
-                with source.open('rb') as src,target.open('xb') as dst:
-                    copy_stream(src,dst,progress,target.name)
-                shutil.copystat(source,target)
-            progress.update(progress.current,force=True)
+        if _reuse_component(root,incoming,entries,component['id'],safe_path):
             reused.append(component['id']);continue
         asset=assets.get(component['asset'])
         if not asset or asset.get('size')!=component['size']:raise ValueError('Release lacks the pinned component asset')
