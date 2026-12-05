@@ -23,6 +23,7 @@ async function api(path, body) {
 function fail(error) { $("error-detail").textContent = error.message || String(error); $("error-box").hidden = false; }
 function clearError() { $("error-box").hidden = true; }
 function markSelectedModel() {
+  refreshEngineControls();
   if (checkedModelPath && checkedModelPath !== $("model-path").value.trim()) renderCheckedModelId();
   for (const card of $("candidates").querySelectorAll(".candidate")) {
     const selected = card.dataset.path === $("model-path").value.trim();
@@ -343,17 +344,21 @@ function applyModelCapabilities(model) {
   }
   $('native-video').disabled = (shapeSelected && !q4Temporal) || standard || model.family === 'deepseek41';
   selectedFamily = model.family || 'qwen'; // Older launchers omit the family for Qwen cards.
+  refreshEngineControls();
 }
 $("model-path").oninput = () => { modelCheckSerial++; $("check-result").hidden = true; renderCheckedModelId(); markSelectedModel(); clearError(); };
 $("scan").onclick = scan; $("check").onclick = check;
 $("browse").onclick = async () => {
   clearError(); choosing = true; if (state) render(state); let selected = false;
-  try { const result = await api('/api/browse', {}); if (result.path) { $("model-path").value = result.path; selected = await check(); } }
+  try { const result = await api('/api/browse', {}); if (result.path) { $("model-path").value = result.path; markSelectedModel(); selected = await check(); } }
   catch (e) { fail(e); }
   finally { choosing = false; if (state) render(state); }
   if (selected) await importSelectedModel();
 };
-$("backend").onchange = () => { if ($("backend").value === "hip") { $("vision").value = "no"; $("native-video").checked = false; } };
+$("backend").onchange = () => {
+  if ($("backend").value === "hip") { $("vision").value = "no"; $("native-video").checked = false; }
+  refreshEngineControls();
+};
 $("vision").onchange = () => { if ($("vision").value === "no") $("native-video").checked = false; };
 $("native-video").onchange = () => {
   if ($("native-video").checked && q4Temporal && $("vision").value === "no") $("vision").value = "cpu";
@@ -452,46 +457,109 @@ $('network-form').onsubmit = async e => {
 };
 const asrFields = ['model_dir','vad_dir','quantization','device','language','context','audio_track','channel','offset_ms'];
 const asrElement = key => $('asr-'+key.replaceAll('_','-'));
-function showAsrSettings(result) {
-  for (const key of asrFields) asrElement(key).value = result.settings[key];
+let asrRequest = 0, asrRevision = 0, asrSavedRevision = 0, asrPosting = false;
+const asrEdits = new Map();
+function asrEdited(key) {
+  asrEdits.set(key,++asrRevision);
+  $('asr-settings-status').textContent = '语音设置已修改，请保存。';
+}
+for (const key of asrFields) asrElement(key).oninput = () => asrEdited(key);
+function showAsrSettings(result, revision) {
+  for (const key of asrFields) {
+    if ((asrEdits.get(key)||0) <= revision) asrElement(key).value = result.settings[key];
+  }
+  if (asrRevision > revision) return; // An edit has its own unsaved status.
   $('asr-settings-status').textContent = result.capabilities.supported ? '语音组件与模型路径已就绪；视频处勾选后才转录。' : '尚需准备：'+result.capabilities.missing.join('、')+'。普通视频分析仍可使用。';
 }
 async function loadAsrSettings() {
-  try { showAsrSettings(await api('/api/asr/settings')); }
-  catch(e) { $('asr-settings-status').textContent = '语音设置尚不可用，请重启更新后的启动器。'; }
+  if (asrPosting) return;
+  const request = ++asrRequest;
+  try {
+    const result = await api('/api/asr/settings');
+    if (request === asrRequest) showAsrSettings(result,asrSavedRevision);
+  } catch(e) {
+    if (request === asrRequest && asrRevision === asrSavedRevision)
+      $('asr-settings-status').textContent = '语音设置尚不可用，请重启更新后的启动器。';
+  }
 }
 $('asr-form').onsubmit = async e => {
-  e.preventDefault(); $('asr-save').disabled = true;
+  e.preventDefault();
+  if (asrPosting) return;
+  asrPosting = true; $('asr-save').disabled = true;
+  const request = ++asrRequest, revision = asrRevision;
   const settings = Object.fromEntries(asrFields.map(key => [key, ['audio_track','offset_ms'].includes(key) ? Number(asrElement(key).value) : asrElement(key).value.trim()]));
-  try { showAsrSettings(await api('/api/asr/settings',settings)); } catch(e) { $('asr-settings-status').textContent = e.message; }
-  finally { $('asr-save').disabled = false; }
+  try {
+    const saved = await api('/api/asr/settings',settings);
+    if (request === asrRequest) {
+      asrSavedRevision = revision;
+      showAsrSettings(saved,revision);
+    }
+  } catch(e) { $('asr-settings-status').textContent = e.message; }
+  finally { asrPosting = false; $('asr-save').disabled = false; }
 };
 $('asr-browse').onclick = async () => {
   $('asr-browse').disabled = true;
-  try { const result = await api('/api/browse',{}); if(result.path) asrElement('model_dir').value=result.path; }
-  catch(e) { $('asr-settings-status').textContent = e.message; }
+  const revision = asrEdits.get('model_dir');
+  try {
+    const result = await api('/api/browse',{});
+    if (result.path && asrEdits.get('model_dir') === revision) {
+      asrElement('model_dir').value = result.path; asrEdited('model_dir');
+    }
+  } catch(e) { $('asr-settings-status').textContent = e.message; }
   finally { $('asr-browse').disabled=false; }
 };
 
-let plannedEngine = null;
+let plannedEngine = null, engineSelection = '', enginePlanSerial = 0, enginePosting = false;
+function engineInputs() {
+  return {path:$('model-path').value.trim(),backend:$('backend').value};
+}
+function engineBlocked() { return choosing || setupJobBusy(state) || enginePosting; }
+function refreshEngineControls() {
+  if (!$('shape-plan') || !$('shape-install-go')) return;
+  const {path,backend} = engineInputs();
+  const selection = JSON.stringify([path,backend,$('runtime-lane')?.value]);
+  if (engineSelection !== selection) {
+    if (plannedEngine) $('shape-info').textContent = '选择已变更，请重新检查。';
+    engineSelection = selection;
+    enginePlanSerial++; plannedEngine = null;
+  }
+  $('shape-plan').disabled = engineBlocked();
+  $('shape-install-go').disabled = engineBlocked() || !plannedEngine;
+}
 if ($('shape-plan')) $('shape-plan').onclick = async () => {
-  plannedEngine = null; $('shape-install-go').disabled = true;
-  const input = {path:$('model-path').value.trim(),backend:$('backend').value};
+  refreshEngineControls();
+  if (engineBlocked()) return;
+  const serial = ++enginePlanSerial, input = engineInputs();
+  plannedEngine = null; refreshEngineControls(); clearError();
   try {
     const item = await api('/api/engine/plan',input);
-    if (input.path !== $('model-path').value.trim() || input.backend !== $('backend').value) return;
+    refreshEngineControls();
+    if (serial !== enginePlanSerial) return;
     $('shape-info').textContent = item.name + ' · 下载 ' + (item.size/1048576).toFixed(0) +
       ' MiB · 安装 ' + (item.installed_bytes/1048576).toFixed(0) + ' MiB。填写本地包路径则不使用网络。';
-    plannedEngine = {...input,sha256:item.sha256}; $('shape-install-go').disabled = false;
-  } catch(e) { fail(e); }
+    plannedEngine = {...input,sha256:item.sha256}; refreshEngineControls();
+  } catch(e) {
+    refreshEngineControls();
+    if (serial === enginePlanSerial) fail(e);
+  }
 };
 if ($('shape-install-go')) $('shape-install-go').onclick = async () => {
-  if (!plannedEngine || plannedEngine.path !== $('model-path').value.trim() || plannedEngine.backend !== $('backend').value) {
+  refreshEngineControls();
+  if (engineBlocked()) return;
+  if (!plannedEngine) {
     $('shape-info').textContent = '选择已变更，请重新检查。'; return;
   }
-  $('shape-install-go').disabled = true;
-  try { await api('/api/engine/install',{...plannedEngine,accept:true,archive:$('shape-archive').value.trim()}); }
-  catch(e) { fail(e); }
+  const serial = enginePlanSerial;
+  enginePosting = true; refreshEngineControls(); clearError();
+  try {
+    await api('/api/engine/install',{...plannedEngine,accept:true,archive:$('shape-archive').value.trim()});
+    if (serial === enginePlanSerial) {
+      plannedEngine = null;
+      $('shape-info').textContent = '安装请求已接受，请查看服务状态。需要重试时请重新检查引擎。';
+    }
+  } catch(e) {
+    if (serial === enginePlanSerial) fail(e);
+  } finally { enginePosting = false; refreshEngineControls(); }
 };
 
 if ($('runtime-lane')) $('runtime-lane').onchange = () => {
@@ -499,7 +567,7 @@ if ($('runtime-lane')) $('runtime-lane').onchange = () => {
   $('shape-install').hidden = !standard;
   if (standard) $('native-video').checked = false;
   $('native-video').disabled = standard || (shapeSelected && !q4Temporal);
-  plannedEngine=null; $('shape-install-go').disabled=true;
+  refreshEngineControls();
 };
 
 if ($('q4-mtp')) $('q4-mtp').onchange = () => { if ($('q4-mtp').checked) $('q4-loop').checked = false; };

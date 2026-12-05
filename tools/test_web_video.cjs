@@ -1639,3 +1639,109 @@ test('fourteenth audit a new empty backup list replaces all old rows',async()=>{
   assert.deepEqual(p.rows(),[]);
   assert.match(p.ui.nodes['backup-versions'].textContent,/尚无成功升级后的备份/);
 });
+
+function sixteenthSetupRequests() {
+  const ui=setupPage(), requests=[];
+  ui.run("$('shape-info'); $('shape-archive');");
+  ui.context.fetch=async (url,options)=>new Promise(resolve=>requests.push({
+    url, body:options.body ? JSON.parse(options.body) : null, resolve
+  }));
+  const reply=(index,value,ok=true)=>requests[index].resolve({ok,json:async()=>value});
+  const plan=(name)=>({name,size:1048576,installed_bytes:2097152,sha256:name});
+  const speech=(model)=>({settings:{model_dir:model,vad_dir:'saved-vad',quantization:'Q4_K_M',device:'cpu',
+    language:'auto',context:'saved context',audio_track:0,channel:'mean',offset_ms:0},capabilities:{supported:true}});
+  const inspect=()=>ui.nodes['shape-plan'].onclick();
+  const install=()=>ui.nodes['shape-install-go'].onclick();
+  const form=()=>ui.nodes['asr-form'].onsubmit({preventDefault(){}});
+  const type=(value)=>{ const field=ui.nodes['asr-model-dir'];field.value=value;field.oninput?.(); };
+  return {ui,requests,reply,plan,speech,inspect,install,form,type};
+}
+
+test('sixteenth audit only the newest engine plan for the same selection is shown',async()=>{
+  const p=sixteenthSetupRequests(), old=p.inspect(), latest=p.inspect();
+  p.reply(1,p.plan('new engine'));await latest;
+  p.reply(0,p.plan('old engine'));await old;
+  assert.match(p.ui.nodes['shape-info'].textContent,/new engine/);
+  const install=p.install();
+  assert.equal(p.requests[2].body.sha256,'new engine');
+  p.reply(2,{accepted:true});await install;
+});
+
+test('sixteenth audit going away and back does not revive an old engine plan',async()=>{
+  const p=sixteenthSetupRequests(), pending=p.inspect();
+  const path=p.ui.nodes['model-path'], prior=path.value;
+  path.value='other folder';path.oninput();
+  path.value=prior;path.oninput();
+  p.reply(0,p.plan('expired plan'));await pending;
+  assert.equal(p.ui.nodes['shape-install-go'].disabled,true);
+  assert.doesNotMatch(p.ui.nodes['shape-info'].textContent,/expired plan/);
+});
+
+test('sixteenth audit leaving the newer runtime lane invalidates an in-flight engine plan',async()=>{
+  const p=sixteenthSetupRequests(), lane=p.ui.nodes['runtime-lane'];
+  lane.value='standard';lane.onchange();
+  const pending=p.inspect();
+  lane.value='compat';lane.onchange();
+  p.reply(0,p.plan('different lane'));await pending;
+  assert.equal(p.ui.nodes['shape-install-go'].disabled,true);
+  assert.doesNotMatch(p.ui.nodes['shape-info'].textContent,/different lane/);
+});
+
+test('sixteenth audit an invalid offline archive may be corrected and submitted with the same verified plan',async()=>{
+  const p=sixteenthSetupRequests(), inspect=p.inspect();p.reply(0,p.plan('engine'));await inspect;
+  p.ui.nodes['shape-archive'].value='bad archive';
+  const bad=p.install();p.reply(1,{error:'invalid archive'},false);await bad;
+  assert.equal(p.ui.nodes['shape-install-go'].disabled,false);
+  p.ui.nodes['shape-archive'].value='correct archive';
+  const fixed=p.install();
+  assert.deepEqual(p.requests.map(x=>x.url),['/api/engine/plan','/api/engine/install','/api/engine/install']);
+  assert.equal(p.requests[2].body.archive,'correct archive');
+  p.reply(2,{accepted:true});await fixed;
+  assert.equal(p.ui.nodes['shape-install-go'].disabled,true);
+});
+
+test('sixteenth audit engine actions respect a busy launcher and recover afterwards',async()=>{
+  const p=sixteenthSetupRequests(), inspect=p.inspect();p.reply(0,p.plan('engine'));await inspect;
+  p.ui.run("render({...state,job:{state:'configuring',message:'switching'}})");
+  assert.equal(p.ui.nodes['shape-plan'].disabled,true);
+  assert.equal(p.ui.nodes['shape-install-go'].disabled,true);
+  await p.install();await p.inspect();
+  assert.equal(p.requests.length,1);
+  p.ui.run("render({...state,job:{state:'ready',message:'ready'}})");
+  assert.equal(p.ui.nodes['shape-plan'].disabled,false);
+  assert.equal(p.ui.nodes['shape-install-go'].disabled,false);
+});
+
+test('sixteenth audit default speech settings populate the form when untouched',async()=>{
+  const p=sixteenthSetupRequests(), load=p.ui.run('loadAsrSettings()');
+  p.reply(0,p.speech('configured-model'));await load;
+  assert.equal(p.ui.nodes['asr-model-dir'].value,'configured-model');
+  assert.equal(p.ui.nodes['asr-vad-dir'].value,'saved-vad');
+});
+
+test('sixteenth audit a delayed speech settings load preserves typed fields but fills untouched defaults',async()=>{
+  const p=sixteenthSetupRequests(), load=p.ui.run('loadAsrSettings()');
+  p.type('my new model');
+  p.reply(0,p.speech('old model'));await load;
+  assert.equal(p.ui.nodes['asr-model-dir'].value,'my new model');
+  assert.equal(p.ui.nodes['asr-vad-dir'].value,'saved-vad');
+});
+
+test('sixteenth audit a delayed settings GET cannot roll back a completed speech save',async()=>{
+  const p=sixteenthSetupRequests(), load=p.ui.run('loadAsrSettings()');
+  p.type('new');const save=p.form();
+  p.reply(1,p.speech('canonical new model'));await save;
+  p.reply(0,p.speech('previous stored model'));await load;
+  assert.equal(p.ui.nodes['asr-model-dir'].value,'canonical new model');
+});
+
+test('sixteenth audit editing speech settings during save preserves the new unsaved draft',async()=>{
+  const p=sixteenthSetupRequests();
+  p.type('first model');const save=p.form();
+  p.type('second model');
+  p.reply(0,p.speech('canonical first model'));await save;
+  assert.equal(p.ui.nodes['asr-model-dir'].value,'second model');
+  assert.equal(p.ui.nodes['asr-vad-dir'].value,'saved-vad');
+  assert.match(p.ui.nodes['asr-settings-status'].textContent,/保存/);
+  assert.equal(p.ui.nodes['asr-save'].disabled,false);
+});
