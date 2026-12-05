@@ -5,7 +5,7 @@ let initialized = false, redirect = new URLSearchParams(location.search).get("en
 let updateStartedAt = 0, updateRequestSerial = 0, updatePosting = false;
 let selectedFamily = null, qwenSettings = null, shapeSelected = false, q4Temporal = false, previousModelId = null;
 let confirmedPort = null, confirmedScope = 'local';
-let checkedModelPath = null, modelCheckSerial = 0;
+let checkedModelPath = null, modelCheckSerial = 0, backupListSerial = 0;
 async function api(path, body) {
   const options = {headers: {"X-Strata-Setup-Token": token}, cache: "no-store"};
   if (body !== undefined) { options.method = "POST"; options.headers["Content-Type"] = "application/json"; options.body = JSON.stringify(body); }
@@ -108,6 +108,9 @@ function renderCheckedModelId(model = null) {
 if ($('copy-checked-api-model')) $('copy-checked-api-model').onclick = () => copyModelField(
   $('checked-api-model-id'), $('checked-api-copy-status'),
   () => !$('checked-api-model').hidden && checkedModelPath === $('model-path').value.trim());
+function setupJobBusy(current) {
+  return ["preparing", "configuring", "starting", "stopping", "updating"].includes(current?.job?.state);
+}
 function render(current) {
   if (updatePosting && state?.job.state === 'updating' && current.job.state !== 'updating') {
     current = {...current, job:state.job};
@@ -147,7 +150,8 @@ function render(current) {
     if ($('api-scope').value === confirmedScope) $('api-scope').value = actualScope;
     confirmedScope = actualScope;
   }
-  const busy = ["preparing", "configuring", "starting", "stopping", "updating"].includes(current.job.state);
+  const busy = setupJobBusy(current);
+  if (busy) backupListSerial++;
   const blocked = busy || choosing;
   for (const id of ['api-scope','network-key','generate-network-key','copy-network-key','clear-network-key','save-network']) $(id).disabled = blocked;
   $('clear-network-key').disabled = blocked || $('api-scope').value === 'lan';
@@ -401,19 +405,26 @@ $("update-start").onclick = async () => {
   await requestUpdate('/api/update/start', {}, '正在确认更新程序是否就绪，随后会自动停止服务。进度见更新窗口和 logs/update-helper.log。');
 };
 if ($('backup-list')) $('backup-list').onclick=async()=>{
-  const list=$('backup-versions');list.replaceChildren();clearError();
+  if (setupJobBusy(state)) return;
+  const list=$('backup-versions'), serial=++backupListSerial;
+  const fresh=()=>serial===backupListSerial && !setupJobBusy(state);
+  clearError();
   try {
     const result=await api('/api/update/backups',{});
+    if (!fresh()) return;
+    list.replaceChildren();
     if(!result.backups.length){list.textContent='尚无成功升级后的备份。';return;}
     for(const backup of result.backups) {
       const row=document.createElement('p'),text=document.createElement('span'),button=document.createElement('button');
       text.textContent=`${backup.to_version} → ${backup.from_version} `;button.type='button';button.className='text-button backup-restore';button.dataset.restoreAvailable=String(backup.available);
       button.textContent=backup.available?'回退到此版本':'当前不可回退';button.disabled=!backup.available;
-      button.onclick=async()=>{clearError();button.disabled=true;redirect=false;
+      button.onclick=async()=>{
+        if (!backup.available || setupJobBusy(state)) return;
+        clearError();button.disabled=true;redirect=false;
         await requestUpdate('/api/update/restore',{id:backup.id},'正在确认回退程序就绪，进度见更新窗口和 logs/update-helper.log。');};
       row.append(text,button);list.append(row);
     }
-  }catch(error){fail(error);}
+  }catch(error){if(fresh())fail(error);}
 };
 $('copy-api-model').onclick = () => copyApiValue('api-model-id');
 $('copy-api-base').onclick = () => copyApiValue('api-base-url');

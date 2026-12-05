@@ -31,18 +31,25 @@ def backup_destination(root,identity):
     return path.resolve()
 
 
-def _receipt(root,path,identity,update_json,validate_manifest,update_metadata,validate_metadata):
-    if path.stat().st_size>65536:raise ValueError('Rollback receipt exceeds its budget')
-    value=update_json(path.read_bytes())
-    if not isinstance(value,dict) or value.get('id')!=identity or value.get('root')!=str(root):raise ValueError('Rollback receipt belongs to another application')
+def _backup_manifest(root,identity,value,update_json):
     backup=backup_destination(root,identity)
     if value.get('backup')!=str(backup) or not backup.is_dir():raise ValueError('Rollback backup is unavailable')
     raw=(backup/'PACKAGE-MANIFEST.json').read_bytes()
     if hashlib.sha256(raw).hexdigest()!=value.get('target_manifest_sha256'):raise ValueError('Rollback manifest checksum failed')
     manifest=update_json(raw)
+    if not isinstance(manifest,dict) or not isinstance(manifest.get('version'),str):
+        raise ValueError('Invalid rollback manifest')
+    if manifest['version']!=value.get('from_version'):raise ValueError('Rollback version differs from receipt')
+    return backup,manifest
+
+
+def _receipt(root,path,identity,update_json,validate_manifest,update_metadata,validate_metadata):
+    if path.stat().st_size>65536:raise ValueError('Rollback receipt exceeds its budget')
+    value=update_json(path.read_bytes())
+    if not isinstance(value,dict) or value.get('id')!=identity or value.get('root')!=str(root):raise ValueError('Rollback receipt belongs to another application')
+    backup,manifest=_backup_manifest(root,identity,value,update_json)
     validate_manifest(backup,manifest,progress=True)
     validate_metadata(update_metadata(backup),manifest)
-    if manifest['version']!=value.get('from_version'):raise ValueError('Rollback version differs from receipt')
     return value,backup,manifest
 
 
@@ -60,9 +67,13 @@ def read_receipt(root,identity):
 def list_backups(root):
     from portable_update import update_json
     root=Path(root).resolve();directory=root/'.portable-update/history'
-    current=hashlib.sha256((root/'PACKAGE-MANIFEST.json').read_bytes()).hexdigest()
     if not directory.is_dir():return {'backups':[]}
     if directory.is_symlink() or getattr(directory,'is_junction',lambda:False)():raise ValueError('Linked rollback directory')
+    try:
+        with (root/'PACKAGE-MANIFEST.json').open('rb') as manifest:
+            current=hashlib.file_digest(manifest,'sha256').hexdigest()
+    except OSError:
+        current=None  # Keep the history visible even if no restore can be planned.
     result=[]
     candidates=[]
     for path in directory.glob('*.json'):
@@ -77,11 +88,15 @@ def list_backups(root):
             if not isinstance(value,dict):continue
             if value.get('id')!=path.stem or value.get('root')!=str(root):continue
             available=False
-            if value.get('installed_manifest_sha256')==current:
-                backup=backup_destination(root,path.stem)
-                # Avoid advertising a restore that the verified reader will
-                # reject immediately. Full file checks still run on restore.
-                available=value.get('backup')==str(backup) and (backup/'PACKAGE-MANIFEST.json').is_file()
+            if current is not None and value.get('installed_manifest_sha256')==current:
+                try:
+                    # Only validate the small manifest while listing. The file
+                    # contents of the backup are verified when restore starts.
+                    _backup_manifest(root,path.stem,value,update_json)
+                except (OSError,ValueError):
+                    pass
+                else:
+                    available=True
             result.append({'id':path.stem,'from_version':value['from_version'],'to_version':value['to_version'],'available':available})
         except (OSError,ValueError,KeyError,TypeError):continue
     return {'backups':result}

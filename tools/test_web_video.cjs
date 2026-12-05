@@ -1591,3 +1591,51 @@ test('thirteenth audit restoring a saved transcript keeps the existing review wa
   assert.match(ui.fields['video-speech-srt'].value,/已保存的对白/);
   assert.match(ui.fields['video-asr-status'].textContent,/使用已保存的时标对白.*已裁剪 1 条、丢弃 0 条，请复核/);
 });
+
+function fourteenthBackupList() {
+  const ui=setupPage(), pending=[];
+  const backup=(from)=>({id:from,from_version:from,to_version:'current',available:true});
+  ui.context.fetch=async (url)=>{
+    assert.equal(url,'/api/update/backups');
+    return new Promise(resolve=>pending.push(resolve));
+  };
+  const reply=(index,backups)=>pending[index]({ok:true,json:async()=>({backups})});
+  const reject=(index,error)=>pending[index]({ok:false,json:async()=>({error})});
+  const rows=()=>ui.nodes['backup-versions'].children.map(row=>row.children[0].textContent);
+  return {ui,backup,reply,reject,rows,fetch:()=>ui.nodes['backup-list'].onclick()};
+}
+
+test('fourteenth audit late older backup list never appends rows to the latest result',async()=>{
+  const p=fourteenthBackupList(), older=p.fetch(), newer=p.fetch();
+  p.reply(1,[p.backup('latest')]);await newer;
+  p.reply(0,[p.backup('stale')]);await older;
+  assert.deepEqual(p.rows(),['current → latest ']);
+});
+
+test('fourteenth audit obsolete backup request failure cannot cover a newer successful list',async()=>{
+  const p=fourteenthBackupList(), older=p.fetch(), newer=p.fetch();
+  p.reply(1,[p.backup('latest')]);await newer;
+  p.reject(0,'late offline read');await older;
+  assert.deepEqual(p.rows(),['current → latest ']);
+  assert.equal(p.ui.nodes['error-box'].hidden,true);
+});
+
+test('fourteenth audit a restore list started before update cannot insert enabled controls during it',async()=>{
+  const p=fourteenthBackupList(), old=p.fetch();
+  p.ui.run("render({...state,job:{state:'updating',message:'working'}})");
+  p.reply(0,[p.backup('stale')]);await old;
+  assert.deepEqual(p.rows(),[]);
+  assert.equal(p.ui.nodes['backup-list'].disabled,true);
+  p.ui.run("render({...state,job:{state:'error',message:'failed'}})");
+  const next=p.fetch();p.reply(1,[p.backup('fresh')]);await next;
+  assert.deepEqual(p.rows(),['current → fresh ']);
+  assert.equal(p.ui.nodes['backup-versions'].children[0].children[1].disabled,false);
+});
+
+test('fourteenth audit a new empty backup list replaces all old rows',async()=>{
+  const p=fourteenthBackupList(), first=p.fetch();
+  p.reply(0,[p.backup('previous')]);await first;
+  const next=p.fetch();p.reply(1,[]);await next;
+  assert.deepEqual(p.rows(),[]);
+  assert.match(p.ui.nodes['backup-versions'].textContent,/尚无成功升级后的备份/);
+});
