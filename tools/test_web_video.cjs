@@ -1745,3 +1745,122 @@ test('sixteenth audit editing speech settings during save preserves the new unsa
   assert.match(p.ui.nodes['asr-settings-status'].textContent,/保存/);
   assert.equal(p.ui.nodes['asr-save'].disabled,false);
 });
+
+function seventeenthHistoryUI() {
+  const ui=videoPage();installChat(ui);
+  const H=require('../serve/web/history.js');
+  Object.assign(ui.context,{H,StrataHistory:H,historyReady:()=>true,commit:keep=>{ui.context.messages=keep;}});
+  const actions=fs.readFileSync(path.join(__dirname,'../serve/web/chats-ui.js'),'utf8');
+  ui.run(actions.slice(actions.indexOf('function regenerateAt('),actions.indexOf('function editAnswerAt(')));
+  return ui;
+}
+const seventeenthTick=String.fromCharCode(96);
+function seventeenthText() { return (seventeenthTick+'a').repeat(256*1024); }
+
+test('seventeenth audit a legal 512 KiB attachment with many backtick runs builds its prompt',()=>{
+  const ui=seventeenthHistoryUI(),text=seventeenthText(),fence=seventeenthTick.repeat(3);
+  ui.context.file={name:'dense.md',text};
+  assert.equal(ui.run('fileBlock(file)'),'File: dense.md\n'+fence+'\n'+text+'\n'+fence);
+});
+
+test('seventeenth audit sending that large markdown attachment still reaches the model and leaves no busy lock',async()=>{
+  const ui=seventeenthHistoryUI();
+  ui.context.attachments.push({kind:'file',name:'dense.md',text:seventeenthText()});
+  await ui.run('send()');
+  assert.equal(ui.calls.length,1);
+  assert.match(ui.calls[0].body.messages[0].content,/File: dense\.md/);
+  assert.equal(ui.run('busy'),null);
+  assert.equal(ui.run('messages[1].text'),'最终视频分析');
+});
+
+test('seventeenth audit text file fences remain longer than their longest run',()=>{
+  const ui=seventeenthHistoryUI(),fence=seventeenthTick.repeat(9),text='start '+seventeenthTick.repeat(8)+' mid '+seventeenthTick;
+  ui.context.file={name:'short.md',text};
+  assert.equal(ui.run('fileBlock(file)'),'File: short.md\n'+fence+'\n'+text+'\n'+fence);
+});
+
+async function seventeenthStoredVideo(withSpeech=false) {
+  const ui=seventeenthHistoryUI();
+  ui.fields['video-processing'].value='segmented';
+  ui.fields['video-fps'].value=2;
+  await ui.run("addVideo({name:'old clip.mp4',size:100})");
+  if(withSpeech)ui.fields['video-timed-transcript'].value='原始对白字幕';
+  await ui.run('send()');
+  assert.equal(ui.run('messages[0].videos[0].analysis.coverage.analysis_completed'),true);
+  ui.context.messages=ui.context.H.cleanMessages(ui.context.messages);
+  ui.calls.length=0;
+  return ui;
+}
+
+test('seventeenth audit finished video reopens after reload without original file but rewind still reports it missing',async()=>{
+  const ui=await seventeenthStoredVideo();
+  assert.equal(ui.run('H.draftOf(messages[0]).lost'),1);
+  assert.equal(ui.run('messages[0].videos[0].part'),undefined);
+  assert.equal(ui.run('messages[0].videos[0].file'),undefined);
+  await ui.run('regenerateAt(1)');
+  assert.equal(ui.calls.length,1);
+  assert.equal(ui.calls[0].body.stream,true);
+  assert.match(ui.calls[0].body.messages[0].content,/视频分段证据/);
+  assert.equal(ui.run('messages[1].text'),'最终视频分析');
+});
+
+test('seventeenth audit incomplete or mismatched video evidence and missing images cannot bypass the attachment guard',async()=>{
+  for(const patch of [
+    "messages[0].videos[0].analysis.coverage.analysis_completed=false",
+    "messages[0].videos[0].analysis.coverage.window_end_s-=.25",
+    "messages[0].images=[{name:'missing.png'}]"
+  ]) {
+    const ui=await seventeenthStoredVideo();
+    ui.run(patch);
+    assert.equal(ui.run('regenerateAt(1)'),false);
+    assert.equal(ui.calls.length,0);
+  }
+});
+
+test('seventeenth audit regenerated saved video uses its finished evidence without another sampling or inference pass',async()=>{
+  const ui=await seventeenthStoredVideo();
+  const original=ui.run('messages[0].videos[0].analysis.evidence');
+  ui.run('messages.pop()');
+  await ui.run('generateReply()');
+  assert.equal(ui.calls.length,1);
+  assert.equal(ui.calls[0].body.stream,true);
+  assert.match(ui.calls[0].body.messages[0].content,/视频分段证据/);
+  assert.equal(ui.run('messages[0].videos[0].analysis.evidence'),original);
+});
+
+test('seventeenth audit regenerated audio-visual video keeps its own evidence and ignores a new draft subtitle',async()=>{
+  const ui=await seventeenthStoredVideo(true);
+  ui.fields['video-timed-transcript'].value='不属于旧视频的新对白';
+  await ui.run('regenerateAt(1)');
+  assert.equal(ui.calls.length,1);
+  assert.match(ui.calls[0].body.messages[0].content,/音画分段证据/);
+  assert.doesNotMatch(ui.calls[0].body.messages[0].content,/不属于旧视频/);
+  assert.match(ui.calls[0].body.messages.at(-1).content,/引用对白ID/);
+  assert.equal(ui.fields['video-timed-transcript'].value,'不属于旧视频的新对白');
+});
+
+test('seventeenth audit same-page single video regeneration keeps its original speech evidence with ASR now off',async()=>{
+  const ui=seventeenthHistoryUI();
+  await ui.run("addVideo({name:'single.mp4',size:100})");
+  ui.fields['video-timed-transcript'].value='保存前字幕';
+  await ui.run('send()');
+  const evidence=ui.run('messages[0].speechEvidence');
+  assert.match(evidence,/向右移动/);
+  ui.fields['video-timed-transcript'].value='';ui.calls.length=0;
+  await ui.run('regenerateAt(1)');
+  assert.equal(ui.calls.length,1);
+  assert.equal(ui.run('messages[0].speechEvidence'),evidence);
+  assert.match(ui.calls[0].body.messages[0].content[0].text,/向右移动/);
+});
+
+test('seventeenth audit visual-only single video regeneration never sends a pending draft subtitle to the parser',async()=>{
+  const ui=seventeenthHistoryUI();
+  await ui.run("addVideo({name:'visual-only.mp4',size:100})");
+  await ui.run('send()');
+  ui.fields['video-timed-transcript'].value='这是下一条消息的草稿';
+  ui.calls.length=0;
+  await ui.run('regenerateAt(1)');
+  assert.deepEqual(ui.calls.map(c=>c.url),['v1/chat/completions']);
+  assert.equal(ui.run('messages[0].speechEvidence'),undefined);
+  assert.equal(ui.fields['video-timed-transcript'].value,'这是下一条消息的草稿');
+});

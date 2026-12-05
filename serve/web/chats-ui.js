@@ -303,7 +303,7 @@ function regenerateAt(i) {
   if (!historyReady()) return false;
   const plan = H.regenerate(messages, i);
   if (!plan) return false;
-  if (H.lostAttachments(messages[plan.keep.length - 1])) {
+  if (H.regenerationLostAttachments(messages[plan.keep.length - 1])) {
     toast("warn", tr("hist.lostTitle", "Attachments need to be added again"), tr("hist.lostText", "This browser kept their names, not their contents. Start a new chat and attach them again."), 7000);
     return false;
   }

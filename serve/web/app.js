@@ -1267,11 +1267,12 @@ async function send(payload) {
     $("input").value = "";
     autosize();
   }
-  return generateReply();
+  return generateReply(true);
 }
 // an answer for the messages as they are: the last one is a user turn
-async function generateReply() {
+async function generateReply(newTurn = false) {
   const denseVideo = messages[messages.length - 1]?.videos?.find(v => v.plan);
+  const cachedAnalysis = !newTurn && denseVideo && StrataHistory.completedVideoAnalysis(denseVideo);
   const m = {role: "assistant", text: "", reasoning: "", time: Date.now()};
   messages.push(m);
   renderChat();
@@ -1299,11 +1300,14 @@ async function generateReply() {
   const paint = () => { frame = 0; updateAssistant(el, m, true); scrollDown(); };
   try {
     const speechVideo = messages[messages.length-2].videos?.[0];
-    if(denseVideo)denseVideo.save_progress=!!$('video-save-progress')?.checked;
+    if(newTurn && denseVideo)denseVideo.save_progress=!!$('video-save-progress')?.checked;
     const savedTask=speechVideo?.task;
-    const useSpeech=savedTask ? !!(savedTask.state.speech || savedTask.config.asr) :
-      !!($('video-asr-enabled').checked || $('video-timed-transcript').value.trim());
-    if (speechVideo && !useSpeech) {
+    // A regeneration belongs to the old question, not to the current draft's
+    // transcript or ASR switches. The old evidence is already in the message.
+    if (!newTurn && savedTask?.state.speech) speechVideo.speech = savedTask.state.speech;
+    const useSpeech=newTurn && (savedTask ? !!(savedTask.state.speech || savedTask.config.asr) :
+      !!($('video-asr-enabled').checked || $('video-timed-transcript').value.trim()));
+    if (speechVideo && newTurn && !useSpeech) {
       delete speechVideo.speech; delete messages[messages.length-2].speechEvidence;
     }
     if (speechVideo && useSpeech) {
@@ -1317,7 +1321,7 @@ async function generateReply() {
       }
     }
     if (denseVideo) {
-      const result = await analyzeVideoSegments(denseVideo, userText(messages[messages.length - 2]), body, controller.signal, (progress) => {
+      const result = cachedAnalysis || await analyzeVideoSegments(denseVideo, userText(messages[messages.length - 2]), body, controller.signal, (progress) => {
         denseVideo.analysis = {coverage: progress.coverage, notes: progress.notes, completed: progress.completed, total: progress.total};
         m.meta = progress.phase === 'merge' ? `正在汇总分段记录 ${progress.group}/${progress.groups}` : `视频 ${progress.completed}/${progress.total} 段 · 已分析 ${progress.coverage.sample_count} 帧`;
         paint();
@@ -1988,7 +1992,8 @@ function addFiles(files) {
 }
 // a file's text in the message, fenced with more backticks than it contains itself
 function fileBlock(f) {
-  const longest = Math.max(2, ...(f.text.match(/`+/g) || []).map((s) => s.length));
+  let longest = 2;
+  for (const run of f.text.matchAll(/`+/g)) longest = Math.max(longest, run[0].length);
   const fence = "`".repeat(longest + 1);
   return `File: ${f.name}\n${fence}\n${f.text}\n${fence}`;
 }

@@ -47,7 +47,21 @@
   }
 
   // Can a user turn be sent again as it was? A picture or file that came back from the browser's store has only its name.
-  const lostAttachments = (m) => ((m.videos || []).filter(v => !v.file && !v.part).length + (m.images || []).filter((x) => !x.url).length + (m.files || []).filter((x) => typeof x.text !== "string").length);
+  const inaccessibleVideo = v => !v.file && !v.part;
+  const lostOtherAttachments = m => (m.images || []).filter(x => !x.url).length + (m.files || []).filter(x => typeof x.text !== "string").length;
+  const lostAttachments = m => (m.videos || []).filter(inaccessibleVideo).length + lostOtherAttachments(m);
+  function completedVideoAnalysis(v) {
+    const plan = v?.plan, result = v?.analysis, coverage = result?.coverage;
+    const count = plan?.segments?.length;
+    // Only a finished report can substitute for the original media. Drafting
+    // or changing the question still needs the original attachment.
+    return count > 0 && coverage?.analysis_completed === true && coverage.completed_segments === count &&
+      coverage.total_segments === count && coverage.window_start_s === plan.start_s && coverage.window_end_s === plan.end_s &&
+      Array.isArray(result.notes) && result.notes.length === count && typeof result.evidence === "string" &&
+      result.evidence.trim() ? result : null;
+  }
+  const regenerationLostAttachments = m =>
+    (m.videos || []).filter(v => inaccessibleVideo(v) && !completedVideoAnalysis(v)).length + lostOtherAttachments(m);
   // what goes back into the message box when a user turn is edited: its text and the attachments that still have contents
   function draftOf(m) {
     return {text: m.text || "",
@@ -85,7 +99,7 @@
     return {...newChat(now, rnd), title, parent: {id: chat.id, title: chatTitle(chat)}, messages: copy};
   }
 
-  const api = {TITLE_MAX, newChat, chatTitle, cleanMessages, cleanChat, groupKey, filterChats, lostAttachments, draftOf, rewind,
+  const api = {TITLE_MAX, newChat, chatTitle, cleanMessages, cleanChat, groupKey, filterChats, lostAttachments, completedVideoAnalysis, regenerationLostAttachments, draftOf, rewind,
                regenerate, editAnswer, branch};
   root.StrataHistory = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
