@@ -70,6 +70,12 @@ class Temporal(unittest.TestCase):
                 edges=index.manifest['source']['indexed_window_edges_s']
                 self.assertEqual(index.manifest['source']['indexed_frame_count'],len(times))
                 self.assertEqual(len(edges)-1,(len(times)+7)//8)
+                counts=index.manifest['source']['indexed_window_frame_counts']
+                self.assertEqual(counts,[min(8,len(times)-i) for i in range(0,len(times),8)])
+                index.manifest['coverage']['frame_cap_applied']=True
+                with self.assertRaisesRegex(ValueError,'frame_cap_applied'):
+                    validate_manifest(index.manifest,len(index.frames))
+                index.manifest['coverage']['frame_cap_applied']=False
                 actual=[]
                 for a,b in zip(edges,edges[1:]):
                     window=sample_video(path,max_frames=8,start_s=a,end_s=b,sampling_strategy='source')
@@ -77,6 +83,23 @@ class Temporal(unittest.TestCase):
                 self.assertEqual(len(set(actual)),len(times))
                 for got,t in zip(actual,times):self.assertAlmostEqual(got,2+t,delta=.001)
                 with self.assertRaisesRegex(ValueError,'frame budget'):sample_video(path,max_frames=8,sampling_strategy='source')
+
+    def test_modern_status_preserves_lifecycle_contract(self):
+        code = """from pathlib import Path
+from types import SimpleNamespace as S
+from unittest.mock import patch
+from tools import portable_modern_server as adapter
+engine=S(proc=S(pid=4321,poll=lambda:None),starting=True)
+vision=S(proc=S(pid=23,poll=lambda:0),alive=lambda:False)
+upstream={'service':'strata','model':'fixture','loaded':False,'vision':{'enabled':True}}
+with patch.dict('os.environ',{'STRATA_INSTANCE_ID':'lease-fixture'}):
+    result=adapter.t8_service_status(Path.cwd(),S(engine=engine,vision=vision),upstream)
+assert result['protocol_version']==1 and result['instance_id']=='lease-fixture'
+assert result['processes']['engine']==dict(pid=4321,running=True,starting=True,loaded=False)
+assert result['processes']['vision']==dict(pid=23,running=False,starting=False,loaded=False)
+assert result['vision']==dict(enabled=True,loaded=False) and result['package_version']
+"""
+        subprocess.run([sys.executable,'-B','-c',code],cwd=Path(__file__).resolve().parents[1],check=True)
 
     def test_modern_handler_and_frontend(self):
         code = """from tools import portable_modern_server as m

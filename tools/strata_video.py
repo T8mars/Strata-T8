@@ -472,6 +472,8 @@ def sample_video(source, *, start_s=0.0, end_s=None, sampling_fps=1.0,
                 manifest['coverage']['frame_cap_applied']=False
                 manifest['source']['indexed_window_edges_s']=boundaries
                 manifest['source']['indexed_frame_count']=len(source_times)
+                manifest['source']['indexed_window_frame_counts']=[
+                    min(max_frames, len(source_times)-i) for i in range(0,len(source_times),max_frames)]
                 return SampledVideo(frames,manifest)
             return SampledVideo(frames, _manifest(frames, duration=duration, origin=origin, start=start_s,
                 end=stop, sampling_fps=sampling_fps, max_frames=max_frames, max_pixels=max_pixels,
@@ -653,8 +655,9 @@ def validate_manifest(manifest, frame_count=None):
             _integer(coverage['sample_count'], 'coverage sample_count', 1, MAX_FRAMES)
             if coverage['sample_count'] != len(frames):
                 raise ValueError('Video coverage count does not match its sampled frames')
+        is_original = sampling.get('sampling_strategy') in ('source','source-index')
         for field, expected in (('continuous_observation', False),
-                                ('frame_cap_applied', math.ceil((end-start)*rate) > cap)):
+                                ('frame_cap_applied', not is_original and math.ceil((end-start)*rate) > cap)):
             if field in coverage and (type(coverage[field]) is not bool or coverage[field] is not expected):
                 raise ValueError('Video coverage '+field+' is inconsistent')
         for field in ('decode_completed', 'sampling_completed'):

@@ -1,4 +1,5 @@
 """Run a signed shape engine behind the upstream API and the existing T8 media UI."""
+import json
 import os
 from pathlib import Path
 import re
@@ -85,6 +86,28 @@ def frame_messages(req, vision, qwen4_native=False):
     return {**req,'messages':updated}
 
 
+def t8_service_status(root, svc, upstream):
+    """Restore the T8 lifecycle contract without treating missing process state as idle."""
+    def process_state(component, loaded):
+        proc = getattr(component, 'proc', None)
+        return {'pid': proc.pid if proc is not None else None,
+                'running': proc is not None and proc.poll() is None,
+                'starting': bool(getattr(component, 'starting', False)),
+                'loaded': bool(loaded)}
+
+    vis = getattr(svc, 'vision', None)
+    live = getattr(vis, 'alive', None)
+    vision_process = process_state(vis, callable(live) and live())
+    try:
+        version = json.loads((Path(root)/'meta.json').read_bytes()).get('version')
+    except (OSError, ValueError, AttributeError):
+        version = None
+    return {**upstream,'protocol_version':1, 'package_version':version,
+            'instance_id':os.environ.get('STRATA_INSTANCE_ID'),
+            'processes':{'engine':process_state(svc.engine, upstream['loaded']), 'vision':vision_process},
+            'vision':{**upstream['vision'],'loaded':vision_process['loaded']}}
+
+
 def handler_factory(original):
     def build(svc):
         base = original(svc)
@@ -96,7 +119,7 @@ def handler_factory(original):
                     and not getattr(svc.engine,"batch",0))
         status = svc.v1_status
         def with_video():
-            obj = status()
+            obj = t8_service_status(ROOT, svc, status())
             caps = dict(obj.get('capabilities') or {})
             caps['video'] = {
                 'contract_version':1, 'modes':['frames'] if reads_pictures(svc) else [],
