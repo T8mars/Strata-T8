@@ -207,5 +207,92 @@ class AudioClock(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'track'): media.extract(self.wav(),audio_track=1)
 
 
+    def _fifteenth_multiplexed_audio(self, container_format):
+        from fractions import Fraction
+        out=io.BytesIO()
+        with av.open(out,'w',format=container_format) as container:
+            reference=container.add_stream('pcm_s16le',rate=16000);reference.layout='mono'
+            delayed=container.add_stream('pcm_s16le',rate=16000);delayed.layout='mono'
+            packets=[]
+            for audio,start,length in ((reference,0,32000),(delayed,8000,16000)):
+                for offset in range(0,length,1600):
+                    frame=av.AudioFrame.from_ndarray(np.full((1,1600),12000,np.int16),format='s16',layout='mono')
+                    frame.sample_rate=16000
+                    frame.pts=start+offset
+                    frame.time_base=Fraction(1,16000)
+                    packets.extend(audio.encode(frame))
+                packets.extend(audio.encode())
+            for packet in sorted(packets,key=lambda item:item.dts*item.time_base):
+                container.mux(packet)
+        out.seek(0)
+        return out
+
+    def test_fifteenth_short_audio_long_video_tail_is_a_valid_zero_coverage_window(self):
+        result=media.extract(self.offset_media(),start_s=2.7,end_s=2.95)
+        self.assertEqual(result['status'],'silence')
+        self.assertEqual(result['audio_covered_samples'],0)
+        self.assertEqual(result['gap_samples'],4000)
+        self.assertEqual(result['source_origin_s'],5)
+        self.assertTrue(np.all(result['pcm']==0))
+
+    def test_fifteenth_tail_speech_analysis_needs_no_model_even_in_worker(self):
+        with tempfile.TemporaryDirectory() as root:
+            result=AsrManager(root).transcribe(self.offset_media(),{'start_s':2.7,'end_s':2.95})
+        self.assertEqual(result['status'],'silence')
+        self.assertEqual(result['cues'],[])
+        self.assertEqual(result['audio']['gap_samples'],4000)
+        self.assertEqual(result['audio']['audio_covered_samples'],0)
+
+    def test_fifteenth_seek_within_dialogue_keeps_video_origin_and_samples(self):
+        result=media.extract(self.offset_media(),start_s=1.25,end_s=1.4)
+        self.assertEqual(result['status'],'ready')
+        self.assertEqual(result['audio_covered_samples'],2400)
+        self.assertEqual(result['source_origin_s'],5)
+        self.assertTrue(np.all(result['pcm']>.3))
+
+    def test_fifteenth_delayed_mov_track_retains_both_leading_gap_and_dialogue(self):
+        result=media.extract(self._fifteenth_multiplexed_audio('mov'),audio_track=1,start_s=.25,end_s=1.25)
+        self.assertEqual(result['window_end_s'],1.25)
+        self.assertEqual(result['audio_covered_samples'],12000)
+        self.assertEqual(result['gap_samples'],4000)
+        self.assertTrue(np.all(result['pcm'][:4000]==0))
+        self.assertTrue(np.all(result['pcm'][4000:]>.3))
+
+    def test_fifteenth_delayed_mov_track_can_select_past_its_elapsed_file_length(self):
+        result=media.extract(self._fifteenth_multiplexed_audio('mov'),audio_track=1,start_s=1.25,end_s=1.45)
+        self.assertEqual(result['audio_covered_samples'],3200)
+        self.assertEqual(result['gap_samples'],0)
+        self.assertTrue(np.all(result['pcm']>.3))
+
+    def test_fifteenth_delayed_mov_implicit_and_clamped_end_use_track_start(self):
+        for end in (None,9):
+            with self.subTest(end=end):
+                result=media.extract(self._fifteenth_multiplexed_audio('mov'),audio_track=1,end_s=end)
+                self.assertEqual(result['window_end_s'],1.5)
+                self.assertEqual(result['audio_covered_samples'],16000)
+                self.assertEqual(result['gap_samples'],8000)
+
+    def test_fifteenth_matroska_audio_duration_tag_provides_each_tracks_implicit_end(self):
+        for track,end,count in ((0,2,32000),(1,1.5,16000)):
+            with self.subTest(track=track):
+                result=media.extract(self._fifteenth_multiplexed_audio('matroska'),audio_track=track)
+                self.assertEqual(result['window_end_s'],end)
+                self.assertEqual(result['audio_covered_samples'],count)
+
+    def test_fifteenth_wav_seek_resamples_48k_to_expected_window(self):
+        result=media.extract(self.wav(duration=3),start_s=1.75,end_s=2.25)
+        self.assertEqual(result['sample_rate'],16000)
+        self.assertEqual(result['audio_covered_samples'],8000)
+        self.assertTrue(np.all(result['pcm']>.3))
+
+    def test_fifteenth_delayed_track_keeps_zero_coverage_before_it_begins(self):
+        for container_format in ('mov','matroska'):
+            with self.subTest(container_format=container_format):
+                result=media.extract(self._fifteenth_multiplexed_audio(container_format),audio_track=1,start_s=.1,end_s=.25)
+                self.assertEqual(result['status'],'silence')
+                self.assertEqual(result['audio_covered_samples'],0)
+                self.assertEqual(result['gap_samples'],2400)
+
+
 if __name__=='__main__':
     unittest.main()

@@ -76,8 +76,14 @@ def extract(source, *, start_s=0, end_s=None, audio_track=0, channel='mean', can
             raise ValueError('Audio exceeds eight channels')
         if channel == 'right' and len(stream.layout.channels) < 2:
             raise ValueError('Selected right audio channel does not exist')
-        duration = video_duration(container,video) if video is not None else (
-            float(stream.duration*stream.time_base) if stream.duration is not None else None)
+        duration = video_duration(container,video if video is not None else stream)
+        if video is None and duration is not None:
+            if stream.duration is not None or 'matroska' in container.format.name.split(','):
+                # Those lengths are relative to the selected track, but the
+                # caller's start/end use the common audio file clock.
+                track_start = (float(stream.start_time * stream.time_base) if stream.start_time is not None
+                               else origin if stream.duration is not None else 0.0)
+                duration += track_start - origin
         stop = min(number(end_s,'audio window end'),duration) if end_s is not None and duration is not None else (
             number(end_s,'audio window end') if end_s is not None else duration)
         if stop is None or stop <= start_s or stop-start_s > MAX_SECONDS:
@@ -88,7 +94,16 @@ def extract(source, *, start_s=0, end_s=None, audio_track=0, channel='mean', can
         written = np.zeros(count,dtype=np.bool_)
         resampler = av.AudioResampler(format='fltp', layout=stream.layout, rate=RATE)
         if start_s > 1:
-            container.seek(round((first_pts-1)*av.time_base),backward=True)
+            anchor = first_pts - 1
+            if stream.time_base is None:
+                container.seek(round(anchor * av.time_base),backward=True)
+            else:
+                # A video keyframe seek can start after a short audio track's
+                # last packet. Seeking on the selected track keeps its PTS.
+                try:
+                    container.seek(math.floor(anchor / stream.time_base),stream=stream,backward=True)
+                except av.FFmpegError:
+                    container.seek(round(anchor * av.time_base),backward=True)
         decoded, seen_pts = 0, False
         def place(frame):
             nonlocal seen_pts
