@@ -35,4 +35,10 @@ API ID：`qwen4-35b-a3b-atomicchat-ad-q4_k_m`。加载已有文件不需要重�
 
 只有经过 QA 并写入 `data/portable-qwen4-temporal.json` 的二进制放在 `runtime/qwen4-temporal-v2`；本机重编译文件不一定具有相同 SHA。不要替换已签名的上游 stock 组件。Native 路由复用它的已验证依赖和独立的本地二进制。常规整合包不会复制这个实验组件；仅在明确使用 `--include-qwen4-temporal` 后打入两份固定 SHA 的程序，不包含任何 Qwen4 权重。
 
-本机已验证同一视觉权重下，反转输入顺序会改变编码；同帧重复与静态图一致。完成标准还包括真实主权重上的问答、正放/倒放、片尾覆盖和对白冲突测试。感谢 Strata、OpenUncensored、Qwen、llama.cpp 和 Confucius4-R2T2 项目。
+## 本机验收与限制
+
+Windows、RTX 4060 Ti（16 GB 显存）、128 GB 内存：两套模型均完成实际文字、图片和原生视频推理。网页及 ComfyUI 都用源帧率分析了同一段 12 秒测试视频（24 FPS、288 帧、18 段），保留片尾变化，并将两段语音转录对白与画面对照。转录时间是句段级，不是逐词或口型对齐。
+
+在 OpenUncensored 的 8 个简单运动样片中，原生编码直接提问答对 7 个；加入实际帧几何数据作为辅助后答对 8 个，抽帧多图也答对 8 个。辅助数据只反映可测的画面变化，不是物体身份或运动判定。小样本不能说明原生更准；复杂场景或方向不确定时，仍建议对照抽帧结果。
+
+感谢 Strata、OpenUncensored、AtomicChat、Qwen、llama.cpp 和 Confucius4-R2T2 项目。

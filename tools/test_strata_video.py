@@ -9,6 +9,7 @@ import struct
 import sys
 import tempfile
 import threading
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import wave
@@ -239,8 +240,11 @@ class VideoSampling(unittest.TestCase):
         self.assertEqual(len(V.sample_video(self.cfr).frames), 3)
 
     def test_timeout_is_checked_during_decode(self):
-        with patch.object(V.time, 'monotonic', side_effect=[0, 2]):
-            with self.assertRaises(TimeoutError):
+        # Only inject the sampler's clock. PyAV also calls time.monotonic()
+        # while opening the real fixture and must keep its own time base.
+        ticks = iter((0, 2))
+        with patch.object(V, 'time', SimpleNamespace(monotonic=lambda: next(ticks))):
+            with self.assertRaisesRegex(TimeoutError, 'Video decoding exceeded its time limit'):
                 V.sample_video(self.cfr, timeout_s=1)
 
 
