@@ -46,12 +46,13 @@ def launcher_fields():
     return fields
 
 
-def frame_messages(req, vision):
-    """The component reader supports images, not the legacy GENIV temporal ABI."""
+def frame_messages(req, vision, qwen4_native=False):
+    """Translate validated media; SQV1 temporal blocks never become independent pictures."""
     messages = req.get('messages')
     if not isinstance(messages, list):
         return req
     updated = []
+    frame_count = 0
     for message in messages:
         content = message.get('content') if isinstance(message,dict) else None
         if not isinstance(content,list) or not any(isinstance(p,dict) and p.get('type')=='strata_video' for p in content):
@@ -66,10 +67,19 @@ def frame_messages(req, vision):
             if message.get('role') != 'user' or not vision:
                 raise ValueError('Video frames require a user message and an enabled vision reader')
             value = video_part(part)
+            frame_count += len(value['frames'])
+            if frame_count > 64:
+                raise ValueError('Request exceeds 64 total frames; use the segmented video route')
+            if value['mode'] == 'native' and qwen4_native:
+                from serve.qwen4_temporal import native_items
+                items.extend(native_items(value, server.Vision.load))
+                continue
             if value['mode'] != 'frames':
                 raise ValueError('This engine supports sampled frames, not native temporal encoding')
             for frame in value['frames']:
-                items.append({'type':'text','text':f"Sampled video frame at source time {frame['source_timestamp_s']:.3f} s:"})
+                # All model-visible timestamps use the clip clock. Callers retain the
+                # original presentation time separately and add the selected start once.
+                items.append({'type':'text','text':f"Sampled video frame at clip time {frame['timestamp_s']:.3f} s:"})
                 items.append({'type':'image_url','image_url':{'url':frame['source']}})
         updated.append({**message,'content':items})
     return {**req,'messages':updated}
@@ -80,6 +90,10 @@ def handler_factory(original):
         base = original(svc)
         store = VideoStore(ROOT)
         svc.t8_component_server = True
+        def q4_requested():
+            return (getattr(svc, "model", None) == "qwen4-35b-a3b-openuncensored-q4_k_m"
+                    and getattr(getattr(svc,"vision",None),"qwen4_requested",False)
+                    and not getattr(svc.engine,"batch",0))
         status = svc.v1_status
         def with_video():
             obj = status()
@@ -88,6 +102,17 @@ def handler_factory(original):
                 'contract_version':1, 'modes':['frames'] if reads_pictures(svc) else [],
                 'native_verified':False, 'limits':{'max_frames':64,'max_frame_pixels':589824,
                 'max_input_bytes':128*1024**2,'max_duration_s':3600,'max_segment_frames':16}}
+            if q4_requested() and reads_pictures(svc):
+                v = caps['video']
+                v['modes'].append('native')
+                v['native_protocol'] = 'qwen4-sqv1'
+                ctx=getattr(svc.engine,'max_context',0) or getattr(svc.engine,'known_ctx',0) or 4096
+                per_pair=max(1,getattr(svc.vision,'max_tokens',0) or 512)
+                v['limits']['max_segment_frames']=max(2,min(16,2*((max(0,ctx-1024))//(per_pair+16))))
+                v['native_verified'] = bool(svc.loaded() and svc.vision.alive()
+                    and getattr(svc.engine,'qwen4_temporal',False) and getattr(svc.vision,'qwen4_temporal',False))
+                if getattr(svc.vision,'last_qwen4_grid',None):
+                    v['last_native_grid']=dict(svc.vision.last_qwen4_grid)
             return {**obj, 'capabilities':caps}
         svc.v1_status = with_video
 
@@ -125,7 +150,7 @@ def handler_factory(original):
                 return super().do_GET()
 
             def _openai(self, req):
-                return super()._openai(frame_messages(req, reads_pictures(svc)))
+                return super()._openai(frame_messages(req, reads_pictures(svc), q4_requested()))
 
             def _post(self):
                 path = self.path.split('?',1)[0].rstrip('/')

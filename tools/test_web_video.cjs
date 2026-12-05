@@ -820,3 +820,32 @@ test('actual restore control freezes the saved plan when container duration diff
   assert.equal(ui.run('attachments[0].file'),undefined);
   assert.equal(ui.run('attachments[0].plan.end_s'),11.9996875);
 });
+test('source PTS uses exact count, keeps tail and scoped dialogue, refuses lost frames', async()=>{
+  const times=[0,.015,.047,.122,.206,.254,.512,.993,1.1,1.43,11.5];
+  const edges=[0,.164,1.0465,12], aim={start_s:0,end_s:12,sampling_strategy:'source',max_frames:4,sampling_fps:1};
+  const p=V.plan({source:{duration_s:12,indexed_window_edges_s:edges,indexed_frame_count:11}},aim);
+  assert.equal(p.estimated_frames,11);
+  const byWindow=p.segments.map((seg,i)=>{
+    let x=sample(seg);
+    x.manifest.sampling.sampling_strategy='source';
+    x.part.frames=times.slice(i*4,(i+1)*4).map((t,index)=>({index,source_timestamp_s:5+t}));
+    return x;
+  });
+  const speech={contract_version:1,timeline:'input',status:'complete',cues:[
+    {id:'first',text:'blue square',start_s:.04,end_s:.08},{id:'tail',text:'door opens',start_s:11.15,end_s:11.65}]};
+  const seen=[];
+  const run=(values)=>V.run({plan:p,first:values[0],sample:async s=>values[s.index],
+    observe:async (data,s)=>{seen.push(S.evidence(speech,s.start_s,s.end_s,p.start_s));return 'sample '+s.index;},
+    merge:async()=>{throw new Error('not needed')}});
+  const checked=await run(byWindow);
+  assert.equal(checked.coverage.sample_count,11);
+  assert.equal(checked.coverage.last_sample_s,11.5);
+  assert.match(seen[0],/first.*blue square/);
+  assert.doesNotMatch(seen[1],/blue square|door opens/);
+  assert.match(seen[2],/tail.*door opens/);
+  let broken=structuredClone(byWindow);
+  broken[2].part.frames.pop();
+  await assert.rejects(run(broken), /原始帧数量/);
+  broken=structuredClone(byWindow);broken[1].part.frames[1].source_timestamp_s=broken[1].part.frames[0].source_timestamp_s;
+  await assert.rejects(run(broken), /时间戳无效/);
+});

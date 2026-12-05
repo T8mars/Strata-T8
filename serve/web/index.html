@@ -83,7 +83,7 @@
         <label class="st-checkbox"><input id="video-source-reuse" type="checkbox">复用原片：上传一次，分段分析和语音转录共用</label>
         <label class="st-checkbox"><input id="video-save-progress" type="checkbox">保存分段进度，刷新或重启后可继续（本机保留原片和记录 24 小时）</label>
         <label class="st-checkbox"><input id="video-continuity" type="checkbox">跨段衔接：参考上一段末帧和有界历史记录</label>
-        <label>采样策略<select id="video-strategy" aria-label="采样策略"><option value="uniform">均匀覆盖（默认）</option><option value="adaptive">自适应：保留全程覆盖，加密像素变化附近</option></select></label>
+        <label>采样策略<select id="video-strategy" aria-label="采样策略"><option value="uniform">均匀覆盖（默认）</option><option value="source">源帧率：逐帧覆盖所选时段（自动分段）</option><option value="adaptive">自适应：保留全程覆盖，加密像素变化附近</option></select></label>
         <button id="video-task-refresh" type="button" class="st-btn st-btn--secondary">查看保存的任务</button>
         <div id="video-task-list" aria-live="polite"></div>
         <label class="st-checkbox"><input id="video-asr-enabled" type="checkbox">自动转录语音并分析对白（默认关闭）</label>

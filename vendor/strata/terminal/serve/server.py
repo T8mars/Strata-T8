@@ -984,6 +984,7 @@ class StrataEngine:
                 self.max_context = int(f[1])
                 self.can_stop = "stop" in f[2:]
                 self.can_hold = "hold" in f[2:]
+                self.qwen4_temporal = {"qwen4_temporal=1", "sqv=1"}.issubset(f[2:])
                 self.can_hold_batch = "holdb" in f[2:]
                 break
         loading.set()
@@ -3356,6 +3357,8 @@ class Vision:
         self.on_cpu = False                             # the CPU reader is what runs (the GPU one did not start, or there was no room)
         self.cpu_only = not cfg.get("gpu")              # a CPU reader by choice: an on-demand start asks the expert cache for nothing
         self.cpu_note = None                            # why, in words for the person (strata_control/reader_room.py), when the card had no room
+        self.qwen4_requested = cfg.get("qwen4_temporal") is True
+        self.qwen4_temporal = False
         self.reader = None                              # "own" (Strata's) or "mtmd" (llama.cpp's) from the READY line; None for an older reader
         self.proc = None
         self.stopped = True
@@ -3403,6 +3406,8 @@ class Vision:
     def reader_args(cfg: dict) -> list:
         absolute = lambda p: os.path.abspath(p) if os.path.dirname(str(p)) else p   # the encoder runs in its own dir (#480)  # noqa: E731
         args = [absolute(cfg["exe"]), "--mmproj", absolute(cfg["mmproj"]), "--model", absolute(cfg["model"])]
+        if cfg.get("qwen4_temporal") is True:
+            args.append("--qwen4-video")
         if cfg.get("gpu"):
             args.append("--gpu")
         if cfg.get("threads"):
@@ -3532,6 +3537,10 @@ class Vision:
         # Since 0.2.16 strata-vision has no other reader to fall back on: a GPU reader that does not start is replaced by the CPU reader (_start).
         words = line.split()
         self.reader = words[2] if len(words) > 2 else None
+        self.qwen4_temporal = words[1:2] == ["2048"] and {"qwen4_temporal=1", "sqv=1"}.issubset(words[2:])
+        if getattr(self,"qwen4_requested",False) and not self.qwen4_temporal:
+            self.unload()
+            raise RuntimeError("Qwen4 native-video reader did not negotiate SQV1/2048")
 
     #: how long a reader that has already ended may still hold its output pipe open (a debugger attached to it, a child it started) before the start is
     #: judged: the pipe's end does not come, the process's end is what counts.
@@ -3756,7 +3765,10 @@ class Vision:
         for src in sources:
             if cancel is not None and cancel.is_set():
                 raise ClientGone()
-            out.append(self.encode(src, keep=[p for p, _ in out]))
+            if callable(getattr(src,"encode_native",None)):
+                out.append(src.encode_native(self, VISION_ENCODE_S))
+            else:
+                out.append(self.encode(src, keep=[p for p, _ in out]))
         return out
 
     def encode(self, source: str | bytes, keep=()) -> tuple[Path, int]:
@@ -6129,7 +6141,12 @@ class Service:
         with (self._turn(cancel) if images else contextlib.nullcontext()), \
                 (self.vision.batch() if images and hasattr(self.vision, "batch") else contextlib.nullcontext()):
             if images:
-                if not (hasattr(self.vision, "all_cached") and self.vision.all_cached(images)):
+                temporal = any(callable(getattr(src,"encode_native",None)) for src in images)
+                if temporal:
+                    self.ensure_loaded()
+                    if not getattr(self.engine,"qwen4_temporal",False) or getattr(self.engine,"batch",0):
+                        raise ValueError("Qwen4 native-video engine did not negotiate serial SQV1")
+                if temporal or not (hasattr(self.vision, "all_cached") and self.vision.all_cached(images)):
                     self._vision_up()
                 try:
                     encoded = (self.vision.encode_all(images, cancel) if hasattr(self.vision, "encode_all")
@@ -6146,7 +6163,13 @@ class Service:
                         # more pairs than images: text parts that cut both markers apart (the literal marks keep whole ones text)
                         if k == len(encoded):
                             raise ValueError("the prompt and its images do not match")
-                        out += [pad] * encoded[k][1]
+                        marker = pad
+                        if callable(getattr(images[k],"encode_native",None)):
+                            video_ids = self.tok.encode("<|video_pad|>", parse_special=True)
+                            if list(video_ids) != [248057]:
+                                raise ValueError("Qwen4 video tokenizer mismatch")
+                            marker = video_ids[0]
+                        out += [marker] * encoded[k][1]
                         k += 1
                     elif t == pad:
                         out += literal

@@ -3,7 +3,7 @@ const $ = id => document.getElementById(id);
 const token = document.querySelector('meta[name="strata-setup-token"]').content;
 let initialized = false, redirect = new URLSearchParams(location.search).get("enter") === "1", state = null, polling = false, choosing = false, preparedPath = null;
 let updateStartedAt = 0;
-let selectedFamily = null, qwenSettings = null, shapeSelected = false;
+let selectedFamily = null, qwenSettings = null, shapeSelected = false, q4Temporal = false, previousModelId = null;
 let confirmedPort = null;
 async function api(path, body) {
   const options = {headers: {"X-Strata-Setup-Token": token}, cache: "no-store"};
@@ -128,7 +128,7 @@ function render(current) {
   $('clear-network-key').disabled = blocked || $('api-scope').value === 'lan';
   $('network-key-status').textContent = current.network?.api_key_configured ? '已有密钥；页面不回显。留空保留，填写新值则替换。' : '尚未设置密钥。局域网模式必须先设置。';
   for (const id of ["model-path", "browse", "check", "scan", "port", "context", "backend", "vision", "native-video", "deepseek-speed", "save"]) $(id).disabled = blocked;
-  if (shapeSelected || selectedFamily === 'deepseek41' || (!$('runtime-lane-field')?.hidden && $('runtime-lane')?.value === 'standard')) $('native-video').disabled = true;
+  if ((shapeSelected && !q4Temporal) || selectedFamily === 'deepseek41' || (!$('runtime-lane-field')?.hidden && $('runtime-lane')?.value === 'standard')) $('native-video').disabled = true;
   for (const id of ["download-path", "download-consent", "prepare"]) $(id).disabled = blocked || current.running;
   for (const button of $("candidates").querySelectorAll(".candidate-select")) button.disabled = blocked;
   $("running-notice").hidden = !current.running;
@@ -264,13 +264,23 @@ function applyModelCapabilities(model) {
   }
   if ($('q4-sidecars')) $('q4-sidecars').hidden = model.family !== 'qwen4-35b-a3b' || model.qwen4_sidecars === false;
   shapeSelected = !!model.shape_engine;
+  const wasQ4Temporal = q4Temporal;
+  q4Temporal = model.qwen4_temporal === true;
+  // The previously selected model's video checkbox must not follow a model switch.
+  const modelId = model.api_model_id || model.model_name || model.path;
+  if (previousModelId && modelId && previousModelId !== modelId && (q4Temporal || wasQ4Temporal)) $('native-video').checked = false;
+  previousModelId = modelId || null;
+  const hint = $('native-video-hint');
+  if (hint) hint.textContent = q4Temporal
+    ? 'Qwen4 专用时序编码。目前仅提供 CUDA 13 / sm_89 本机组件，使用 CPU 视觉；默认关闭，启动后检查握手。'
+    : '需要兼容的 Qwen 模型和视觉权重；默认关闭。';
   const regular = ['qwen','qwen36'].includes(model.family) && !shapeSelected;
   const standard = regular && $('runtime-lane')?.value === 'standard';
   if (standard) $('native-video').checked = false;
   if ($('runtime-lane-field')) $('runtime-lane-field').hidden = !regular;
   if ($('shape-install')) $('shape-install').hidden = !shapeSelected && !(regular && $('runtime-lane')?.value === 'standard');
   if (shapeSelected) {
-    $('native-video').checked = false;
+    if (!q4Temporal) $('native-video').checked = false;
     if ($('vision').value === 'gpu') $('vision').value = model.vision_available ? 'cpu' : 'no';
     if (!model.vision_available) $('vision').value = 'no';
   }
@@ -278,7 +288,7 @@ function applyModelCapabilities(model) {
     for (const option of $('vision').options) if (['gpu','cpu'].includes(option.value))
       option.disabled = shapeSelected ? option.value === 'gpu' || !model.vision_available : !state?.vision_available;
   }
-  $('native-video').disabled = shapeSelected || standard || model.family === 'deepseek41';
+  $('native-video').disabled = (shapeSelected && !q4Temporal) || standard || model.family === 'deepseek41';
   selectedFamily = model.family || 'qwen'; // Older launchers omit the family for Qwen cards.
 }
 $("model-path").oninput = () => { $("check-result").hidden = true; markSelectedModel(); clearError(); };
@@ -292,6 +302,9 @@ $("browse").onclick = async () => {
 };
 $("backend").onchange = () => { if ($("backend").value === "hip") { $("vision").value = "no"; $("native-video").checked = false; } };
 $("vision").onchange = () => { if ($("vision").value === "no") $("native-video").checked = false; };
+$("native-video").onchange = () => {
+  if ($("native-video").checked && q4Temporal && $("vision").value === "no") $("vision").value = "cpu";
+};
 async function importSelectedModel() {
   if (choosing || !$("model-form").reportValidity()) return;
   clearError(); redirect = true; choosing = true; if (state) render(state);
@@ -424,7 +437,7 @@ if ($('runtime-lane')) $('runtime-lane').onchange = () => {
   const standard = $('runtime-lane').value === 'standard';
   $('shape-install').hidden = !standard;
   if (standard) $('native-video').checked = false;
-  $('native-video').disabled = standard;
+  $('native-video').disabled = standard || (shapeSelected && !q4Temporal);
   plannedEngine=null; $('shape-install-go').disabled=true;
 };
 

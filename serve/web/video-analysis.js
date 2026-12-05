@@ -50,6 +50,17 @@
         !Number.isFinite(fps) || fps <= 0 || fps > 120 || !Number.isInteger(frames) || frames < 2 || frames > 64) {
       throw new Error('请选择有效的视频时间范围、FPS 和每段帧数。');
     }
+    if (options.sampling_strategy === 'source') {
+      const edges=manifest.source.indexed_window_edges_s, n=manifest.source.indexed_frame_count;
+      if(!Array.isArray(edges)||edges.length<2||edges.length>MAX_SEGMENTS+1||
+         !Number.isInteger(n)||n<1||Math.ceil(n/frames)!==edges.length-1||
+         edges[0]!==start||edges[edges.length-1]!==end||
+         edges.some((t,i)=>!Number.isFinite(t)||(i && t<=edges[i-1])))
+        throw new Error('原始帧时间索引不完整，未开始分析。');
+      const segments=edges.slice(1).map((end_s,index)=>({index,start_s:edges[index],end_s,
+        sampling_fps:fps,max_frames:frames,sampling_strategy:'source'}));
+      return {start_s:start,end_s:end,sampling_fps:fps,source_rate:true,estimated_frames:n,segments};
+    }
     const count = Math.ceil((end - start) * fps / frames - 1e-9);
     if (count > MAX_SEGMENTS) throw new Error(`本次需要 ${count} 段，超过 ${MAX_SEGMENTS} 段；请缩短时间范围或降低 FPS。`);
     const segments = Array.from({length: Math.max(1, count)}, (_, index) => ({
@@ -109,6 +120,10 @@
     const save=async(phase,evidence)=>{if(checkpoint)await checkpoint({notes:structuredClone(notes),times:[...times],empty_segments:emptySegments,phase,...(evidence?{evidence}:{})});};
     const notify = (extra) => progress({...extra, completed: notes.length, total: p.segments.length,
       coverage: coverage(times, p, notes.length, emptySegments), notes});
+    const expected = segment => Math.min(segment.max_frames, p.estimated_frames - segment.index * segment.max_frames);
+    if(p.source_rate && (notes.some((n,i)=>n.frames!==expected(p.segments[i])) ||
+        times.some((t,i)=>!Number.isFinite(t)||(i>0 && t<=times[i-1]))))
+      throw new Error('保存的原始帧进度与时间索引不一致。');
     for (const segment of p.segments) {
       if(segment.index<notes.length)continue;
       check(signal);
@@ -120,6 +135,8 @@
       }
       check(signal);
       const frames = sampled?.part?.frames, sampling = sampled?.manifest?.sampling;
+      if (p.source_rate && (frames?.length !== expected(segment) || sampling?.sampling_strategy !== 'source'))
+        throw new Error('原始帧数量与时间索引不一致；未对缺失帧作推断。');
       if (sampled?.empty_segment === true && sampled.part === null &&
           sampled.manifest?.frames?.length === 0 && sampled.manifest?.coverage?.sample_count === 0 &&
           sampling && Math.abs(sampling.start_s - segment.start_s) <= 1e-6 &&
@@ -136,6 +153,11 @@
           Math.abs(sampling.start_s - segment.start_s) > 1e-6 || Math.abs(sampling.end_s - segment.end_s) > 1e-6) {
         throw new Error('返回的视频采样与分段计划不一致。');
       }
+      const origin = sampled.manifest.source.time_origin_s;
+      const newTimes = frames.map(f=>f.source_timestamp_s-origin);
+      if (newTimes.some((time,i)=>!Number.isFinite(time) || time<segment.start_s-1e-6 || time>=segment.end_s+1e-6 ||
+          (p.source_rate && time<=(i ? newTimes[i-1] : times.at(-1) ?? -Infinity))))
+        throw new Error('分段帧时间戳无效。');
       notify({phase: 'observe', segment});
       sampled.pixel_measurements = await measureFrames(sampled, signal);
       if(continuity) {
@@ -146,12 +168,7 @@
       const text = await observe(sampled, segment, notes[notes.length - 1]);
       check(signal);
       if (typeof text !== 'string' || !text.trim() || text.length > MERGE_CHARS - 200) throw new Error('分段分析没有返回有效的有界文字。');
-      const origin = sampled.manifest.source.time_origin_s;
-      for (const frame of frames) {
-        const time = frame.source_timestamp_s - origin;
-        if (!Number.isFinite(time) || time < segment.start_s - 1e-6 || time >= segment.end_s + 1e-6) throw new Error('分段帧时间戳无效。');
-        times.push(time);
-      }
+      times.push(...newTimes);
       notes.push({start_s: segment.start_s, end_s: segment.end_s, frames: frames.length, text});
       previousFrame=frames.at(-1);
       notify({phase: 'observed', segment});

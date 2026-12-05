@@ -117,6 +117,8 @@ def model_summary(data, portable):
             raise SetupError('未找到完整模型。请选择 Strata-data 根目录，或直接选择含完整新版 GGUF/.strata 模型文件的文件夹。') from error
         raise SetupError(f'模型文件不完整或不兼容：{error}') from error
     label = model.get('model_name')
+    if label == 'qwen4-35b-a3b-openuncensored-q4_k_m':
+        label = 'OpenUncensored Qwen4-35B-A3B'
     if model.get('repository') == 'SC117/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-GGUF':
         label = f"SC117 Uncensored · {model['model']}"
     if not isinstance(label, str) or not label.strip() or len(label) > 200:
@@ -125,6 +127,7 @@ def model_summary(data, portable):
             'label': label, 'api_model_id': portable.model_api_id(model), 'shape_engine': bool(model.get('t8_shape_engine')),
             'bytes': sum(e['size'] for e in model.get('files', [])), 'complete': True,
             'text_only': model.get('text_only', False), 'vision_available': model.get('vision_available', False),
+            'qwen4_temporal': model.get('model_name')=='qwen4-35b-a3b-openuncensored-q4_k_m' and bool(model.get('vision_available')),
             'qwen4_sidecars': model.get('qwen4_sidecars', False)}
 
 
@@ -269,12 +272,21 @@ class ModelSetup:
             raise SetupError('新版通用引擎仅供常规 Qwen；原生时序视频需要兼容引擎。')
         if summary['family'] == 'deepseek41' and backend == 'hip':
             raise SetupError('此整合包的 DeepSeek 需要 NVIDIA CUDA 后端。')
-        if native and (summary['family'] != 'qwen' or backend == 'hip'):
+        if native and ((summary['family'] != 'qwen' and not summary.get('qwen4_temporal')) or backend == 'hip'):
             raise SetupError('原生视频需要 Qwen NVIDIA 配置；DeepSeek 请使用文本模式。')
         if 'speed' in data and (summary['family'] != 'deepseek41' or data['speed'] not in ('full', 'faster')):
             raise SetupError('完整质量 / 更快模式只适用于 DeepSeek。')
         if native and vision == 'no':
             raise SetupError('原生视频需要先启用视觉。')
+        if native and summary.get('qwen4_temporal'):
+            if vision not in ('auto', 'cpu'):
+                raise SetupError('此 Qwen4 的原生视频需要 CPU 视觉编码器。')
+            from tools.portable_shape_launch import preflight_temporal
+            try:
+                delivery = self.portable.model_delivery(Path(summary['path']))
+                preflight_temporal(self.portable, Path(summary['path']), delivery, backend)
+            except (OSError, ValueError, RuntimeError) as exc:
+                raise SetupError('无法启用此 Qwen4 的原生视频，当前服务未停止。\n' + str(exc)) from exc
         shape_picture = summary.get('shape_engine') and summary.get('vision_available') and vision in ('cpu','auto')
         ds_pictures = summary['family'] == 'deepseek41' and summary.get('vision_available') and vision == 'gpu'
         if vision not in ('no', 'auto') and not shape_picture and not ds_pictures and (summary['family'] != 'qwen' or backend == 'hip'):
@@ -318,7 +330,10 @@ class ModelSetup:
         if vision is None:
             vision = ('gpu' if cfg['vision'].get('gpu', True) else 'cpu') if cfg.get('vision') else ('auto' if self.vision_available() else 'no')
         native_arg = getattr(self.options, 'native_video', None)
-        native = bool((cfg.get('vision') or {}).get('native_video'))
+        current_vision = cfg.get('vision') or {}
+        native = bool(current_vision.get('native_video') or (
+            cfg.get('model_name') == 'qwen4-35b-a3b-openuncensored-q4_k_m'
+            and current_vision.get('qwen4_temporal')))
         backend = getattr(self.options, 'backend', None) or cfg.get('backend', 'auto')
         if (self.model or {}).get('family') == 'deepseek41':
             # A newly selected pack can still have the previous Qwen config.

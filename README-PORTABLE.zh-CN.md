@@ -18,7 +18,7 @@ DeepSeek 使用独立引擎和模型目录，默认完整质量与文本模式�
 2. 双击 **Strata-T8.exe**，选择该目录并检查。展开“新版模型专用引擎”，核对名称和大小，可下载匹配的签名引擎，或导入离线 `.tar.gz`。这一步不下载模型。
 3. 选择 CPU 视觉或仅文本，点击“保存并进入”。首次准备会在模型目录旁的 `.strata-t8-cache` 生成可复用索引；不要删原始 GGUF。客户端使用设置页可复制的 ID；本量化为 `qwen4-35b-a3b-ud-q4_k_xl`，以当前服务的 `/v1/models` 为准。
 
-Qwen4 GGUF 在本机使用**抽帧**，不是原生时序编码。打开视频设置、勾选语音转录后，CPU 转录器按时间戳把对白与画面一起送入模型；默认不转录。旧 Qwen 的 T8 原生视频仍走原来的 CUDA 引擎和读头。DeepSeek V4.1 保留独立旧引擎；不要用新版 Control 替换它。
+上面列出的 Unsloth Qwen4 GGUF 使用**抽帧多图**。另有独立的 [OpenUncensored 单体 Q4_K_M 本地开发候选](docs/OPENUNCENSORED-QWEN4.zh-CN.md)，不属于已发布功能。打开视频设置、勾选语音转录后，CPU 转录器按时间戳把对白与画面一起送入模型；默认不转录。旧 Qwen 的 T8 原生视频仍走原来的 CUDA 引擎和读头。DeepSeek V4.1 保留独立旧引擎；不要用新版 Control 替换它。
 
 Inkling 2 Mini、Ling-3.2-Air、Tencent Hy4-Flash 本轮仅做代码和无权重检查，未下载真机推理权重。Hy4 AngelSlim GGUF 只走 NVIDIA CUDA 13 通用引擎，不能用 Hy4 的 `.strata` 专用引擎。家族来源、格式和可选文件以 [上游 v0.2.26](https://github.com/Niko1221/Strata/releases/tag/v0.2.26) 为准。感谢上游 Strata、模型作者及 Unsloth。
 

@@ -31,7 +31,7 @@ for move, glob in [(True,False), (False,True)]:
 
     def test_every_offered_model_imports_and_rejects_incomplete_files(self):
         rows=models.definitions()
-        self.assertEqual(len(rows),26)
+        self.assertEqual(len(rows),27)
         self.assertEqual({r['family'] for r in rows},{'qwen4-35b-a3b','hy4-flash','inkling-2-mini','ling-3.2-air','ornith','qwen36'})
         for real in rows:
             with self.subTest(family=real['family'], variant=real['model']), tempfile.TemporaryDirectory() as temp:
@@ -83,7 +83,7 @@ from tools import portable_shape_worker as w
 from strata_control import qwen4_family as q
 
 rows=[r for r in w.inspect.__globals__['definitions']() if r.get('gguf_layout')=='single-file-ple']
-assert [r['model'] for r in rows]==['Mix-31G','Mix-33G']
+assert [r['model'] for r in rows]==['Mix-31G','Mix-33G','Q4_K_M']
 from tools.portable_shape_models import inspect
 for row in rows:
  with tempfile.TemporaryDirectory() as folder:
@@ -111,9 +111,23 @@ for row in rows:
    for field in ('vision','qwen4_mtp','qwen4_loop'):
     a=types.SimpleNamespace(**vars(args));setattr(a,field,True if field=='vision' else 'on')
     try:w.configure(a)
-    except ValueError as error:assert 'text only' in str(error) or 'embedded MTP or Loop' in str(error),error
+    except ValueError as error:assert any(x in str(error) for x in ('text only','Missing matching vision file','embedded MTP or Loop')),error
     else:raise AssertionError(field)
    assert json.loads(out.read_bytes())==cfg
+   if row.get('vision'):
+    spec=row['vision']; projector=d/spec['file']; projector.write_bytes(b'GGUFprojection')
+    fixture['vision']={**spec,'size':projector.stat().st_size,'sha256':hashlib.sha256(projector.read_bytes()).hexdigest()}
+    visual=inspect(d,rows=[fixture]); assert visual['vision_available'] and not visual['text_only']
+    (engine/'strata-vision.exe').touch()
+    with patch.object(w,'inspect',return_value=visual):
+     with_vision=types.SimpleNamespace(**vars(args)); with_vision.vision=True;w.configure(with_vision)
+     cfg_v=json.loads(out.read_bytes())
+     assert Path(cfg_v['vision']['mmproj']).resolve()==projector.resolve() and cfg_v['vision']['gpu'] is False
+     assert cfg_v['model_name']=='qwen4-35b-a3b-openuncensored-q4_k_m'
+     projector.write_bytes(b'GGUFcorruption')
+     try:w.configure(with_vision)
+     except ValueError as error:assert 'SHA256 mismatch' in str(error),error
+     else:raise AssertionError('wrong projector was accepted')
    gguf.write_bytes(b'GGUFaltered')
    try:w.configure(args)
    except ValueError as error:assert 'SHA256 mismatch' in str(error),error

@@ -1,0 +1,120 @@
+"""CPU contract tests against real generated images and a deterministic protocol peer."""
+import base64
+import io
+import json
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock
+from PIL import Image
+from serve import qwen4_temporal as qt
+from serve.video import video_part
+
+def frames(colors, times, origin=0):
+    out=[]
+    for i,(c,t) in enumerate(zip(colors,times)):
+        b=io.BytesIO();Image.new('RGB',(64,32),c).save(b,'PNG')
+        out.append(dict(source='data:image/png;base64,'+base64.b64encode(b.getvalue()).decode(),
+                        index=i,timestamp_s=t,source_timestamp_s=origin+t))
+    return video_part(dict(type='strata_video',mode='native',contract_version=1,frames=out,
+                           metadata={'duration_s':max(times)+.1,'time_origin_s':origin}))
+
+def decoded(src):
+    return base64.b64decode(src.partition(',')[2],validate=True)
+
+class Temporal(unittest.TestCase):
+    def test_source_vfr_midpoints_and_odd_tail(self):
+        p=frames(['red','green','blue'],[0,.24,.91],11)
+        x=qt.native_items(p,decoded)
+        self.assertEqual([a['text'] for a in x if a['type']=='text'],['<0.1 seconds>','<0.9 seconds>'])
+        a,b=x[1]['image_url']['url'],x[3]['image_url']['url']
+        self.assertNotEqual(a.first,a.second); self.assertEqual(b.first,b.second)
+        self.assertNotEqual(a.key,qt.TemporalPair(a.second,a.first).key)
+        self.assertNotEqual(a.key,b.key)
+        self.assertFalse(hasattr(json.loads(json.dumps(a)), 'encode_native'))
+
+    def test_reader_grid_and_output_type(self):
+        pair=qt.native_items(frames(['red','blue'],[0,.1]),decoded)[1]['image_url']['url']
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);dest=root/(pair.key+'.sqv')
+            reader=SimpleNamespace(lock=threading.RLock(),_ensure_dir=lambda:False,
+                alive=lambda:True,qwen4_temporal=True,cache={},dir=root,
+                max_tokens=32,proc=SimpleNamespace(stdin=io.StringIO()))
+            magic=[0x31455653,qt.SQV1]
+            def simulated(timeout,what):
+                a,b=(root/(pair.key+s) for s in ('.a.png','.b.png'))
+                self.assertEqual(a.read_bytes(),pair.first);self.assertEqual(b.read_bytes(),pair.second)
+                dest.write_bytes(struct.pack('<5i',magic.pop(0),2,1,2,2048)+bytes(2*2048*4))
+                return 'OK 2 1 2 1'
+            reader._readline=simulated
+            with self.assertRaisesRegex(ValueError,'SQV1 grid'):pair.encode_native(reader,5)
+            self.assertFalse(dest.exists());self.assertFalse(list(root.glob('*.png')))
+            self.assertEqual(pair.encode_native(reader,5),(dest,2));self.assertEqual(pair.encode_native(reader,5),(dest,2))
+            self.assertEqual(reader.proc.stdin.getvalue().count('ENCV '),2)
+            reader.qwen4_temporal=False
+            with self.assertRaisesRegex(ValueError,'negotiate'):pair.encode_native(reader,5)
+
+    def test_source_index_exact_dense_and_vfr(self):
+        from tools.test_strata_video import write_video
+        from tools.strata_video import sample_video,validate_manifest
+        with tempfile.TemporaryDirectory() as tmp:
+            for name,times in [('dense',[i/24 for i in range(288)]),('vfr',[0,.04,.05,.12,.15,.19,.8,.95,1.01,1.7,2.45])]:
+                path=Path(tmp)/(name+'.mp4');write_video(path,times,origin=2,rate=24)
+                index=sample_video(path,max_frames=8,sampling_strategy='source-index')
+                validate_manifest(index.manifest,len(index.frames))
+                edges=index.manifest['source']['indexed_window_edges_s']
+                self.assertEqual(index.manifest['source']['indexed_frame_count'],len(times))
+                self.assertEqual(len(edges)-1,(len(times)+7)//8)
+                actual=[]
+                for a,b in zip(edges,edges[1:]):
+                    window=sample_video(path,max_frames=8,start_s=a,end_s=b,sampling_strategy='source')
+                    actual.extend(f.source_timestamp_s for f in window.frames)
+                self.assertEqual(len(set(actual)),len(times))
+                for got,t in zip(actual,times):self.assertAlmostEqual(got,2+t,delta=.001)
+                with self.assertRaisesRegex(ValueError,'frame budget'):sample_video(path,max_frames=8,sampling_strategy='source')
+
+    def test_modern_handler_and_frontend(self):
+        code = """from tools import portable_modern_server as m
+from serve.frontend import openai_to_messages, images_of
+from tools.test_openuncensored_temporal import frames
+p=frames(['red','blue'],[0,.1],11)
+req={'messages':[{'role':'user','content':[p]}]}
+frames_part={**p,'mode':'frames'}
+clips=m.frame_messages({'messages':[{'role':'user','content':[frames_part]}]},True)
+labels=[x['text'] for x in clips['messages'][0]['content'] if x['type']=='text']
+assert labels==['Sampled video frame at clip time 0.000 s:', 'Sampled video frame at clip time 0.100 s:'],labels
+try:m.frame_messages(req,True,False)
+except ValueError as e:assert 'not native' in str(e)
+else:raise AssertionError('implicit fallback')
+mapped=m.frame_messages(req,True,True)
+assert mapped['messages'][0]['content'][0]['text']=='<0.1 seconds>',mapped['messages'][0]['content'][0]
+messages,*_=openai_to_messages(mapped)
+pair,=images_of(messages)
+assert callable(pair.encode_native) and pair.first!=pair.second
+assert req['messages'][0]['content'][0]['type']=='strata_video'
+"""
+        cwd=Path(__file__).resolve().parents[1]
+        subprocess.run([sys.executable,'-B','-c',code],cwd=cwd,check=True)
+
+
+class OptIn(unittest.TestCase):
+    def test_restart_preserves_opt_in_and_explicit_disable(self):
+        from tools.portable_shape_launch import temporal_settings, TEMPORAL_MODEL
+        model=dict(model_name=TEMPORAL_MODEL,vision_available=True)
+        with_native={'vision':{'qwen4_temporal':True}}
+        for old,vision,flag,expected in [({},None,None,(None,False)),
+            ({},None,True,('cpu',True)),(with_native,None,None,('cpu',True)),
+            (with_native,'auto',None,('auto',True)),(with_native,'no',None,('no',False)),
+            (with_native,'cpu',False,('cpu',False))]:
+            self.assertEqual(temporal_settings(model,old,vision,flag),expected)
+        with self.assertRaisesRegex(ValueError,'matching OpenUncensored'):
+            temporal_settings(dict(model,vision_available=False),{},'cpu',True)
+        with self.assertRaisesRegex(ValueError,'matching OpenUncensored'):
+            temporal_settings(dict(model,model_name='orca-other'),{},'cpu',True)
+
+if __name__=='__main__':unittest.main()

@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 from tools.portable_feed_catalog import frozen,select
+from tools.portable_qwen4_temporal_runtime import MODEL as TEMPORAL_MODEL, files as temporal_files
 
 RUNTIME='strata-0.2.26'
 
@@ -34,13 +35,35 @@ def hardware(backend,model,system,catalog):
     if backend=='sycl' and not model.get('allowed_components'):return select(catalog,model['shape'],'sycl'),{},None
     raise RuntimeError('No matching engine for this model / GPU / driver; check the signed component list.')
 
+def temporal_settings(model, old, vision, requested):
+    if model.get('model_name') == TEMPORAL_MODEL:
+        previous = (old.get('vision') or {}).get('qwen4_temporal') is True
+        if requested is None:
+            requested = previous and vision != 'no'
+        if requested and vision is None:
+            vision = 'cpu'
+    enabled = bool(requested and model.get('model_name') == TEMPORAL_MODEL
+                   and model.get('vision_available') and vision in ('auto','cpu'))
+    if requested and not enabled:
+        raise ValueError('Native video for this shape requires the matching OpenUncensored projector and CPU vision.')
+    return vision, enabled
+
+
+def preflight_temporal(portable, data, model, backend):
+    root = portable.ROOT
+    item, _, arch = hardware(backend, model, portable.fingerprint(data), frozen(root))
+    temporal_files(root, arch=arch, backend=item['backend'], variant=item.get('variant'))
+
+
 def configure_shape(portable,data,model,context,backend,vision,port,native_video,speed,vision_tokens=None,q4_sidecars=None):
-    if speed or native_video:raise ValueError('This family cannot use legacy DeepSeek tuning or the T8 GENIV encoder')
+    if speed:raise ValueError('This family does not use DeepSeek speed tuning')
     if vision=='gpu':raise ValueError('Use the model-specific CPU reader for this shape; GPU vision is not verified')
-    root=portable.ROOT; data=Path(data).resolve();system=portable.fingerprint(data)
-    item,card,arch=hardware(backend,model,system,frozen(root))
+    root=portable.ROOT; data=Path(data).resolve()
     state=portable.read_state();cfg_path=portable.config_path({'portable_config':'strata-'+model['model_name']+'.json'})
     old=portable.read_config(cfg_path) if cfg_path.exists() else {}
+    vision,q4_temporal=temporal_settings(model,old,vision,native_video)
+    system=portable.fingerprint(data)
+    item,card,arch=hardware(backend,model,system,frozen(root))
     with tempfile.TemporaryDirectory(prefix='.shape-config-',dir=root) as tmp:
         out=Path(tmp)/'configuration.json'
         cmd=[sys.executable,'-I','-B','-X','utf8','-u',str(root/'tools/portable_shape_worker.py'),'--directory',str(data),
@@ -50,6 +73,7 @@ def configure_shape(portable,data,model,context,backend,vision,port,native_video
             for key,field in [('mtp','qwen4_mtp'),('loop','qwen4_loop')]:
                 choice=(q4_sidecars or {}).get(key,'on' if old.get(field) else 'off')
                 cmd+=['--qwen4-'+key,choice]
+        if q4_temporal:cmd+=['--qwen4-temporal']
         if arch:cmd+=['--gpu-arch',arch]
         if card.get('driver') and item['backend']=='cuda':cmd+=['--driver',str(card['driver'])]
         if card.get('vram_gb'):cmd+=['--vram-gib',str(card['vram_gb'])]
@@ -105,4 +129,4 @@ def refresh_shape(portable,path,state,current):
     ctx=int(args[args.index('--max-context')+1]) if '--max-context' in args else None
     d=Path(state['portable_data_dir'])
     configure_shape(portable,d,portable.model_delivery(d),ctx,cfg.get('backend'),'cpu' if cfg.get('vision') else 'no',
-                    cfg.get('port'),False,None,(cfg.get('vision') or {}).get('max_tokens'))
+                    cfg.get('port'),None,None,(cfg.get('vision') or {}).get('max_tokens'))

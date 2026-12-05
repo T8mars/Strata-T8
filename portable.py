@@ -565,7 +565,7 @@ def main():
     cfg = config_path(state)
     current = fingerprint(data)
     previous = state.get('portable_fingerprint')
-    if args.action in ('configure', 'import') or not cfg.is_file() or not same_machine(previous, current) or args.context or args.backend or args.speed or args.runtime_lane or args.qwen4_mtp or args.qwen4_loop or (read_json(cfg).get('t8_runtime')=='strata-0.2.26' and (args.vision is not None or args.vision_tokens is not None)):
+    if args.action in ('configure', 'import') or not cfg.is_file() or not same_machine(previous, current) or args.context or args.backend or args.speed or args.runtime_lane or args.qwen4_mtp or args.qwen4_loop or (read_json(cfg).get('t8_runtime')=='strata-0.2.26' and (args.vision is not None or args.vision_tokens is not None or args.native_video is not None)):
         vision = args.vision
         if vision is None and (ROOT/'vision/catalog.json').is_file() and (ROOT/'vision/weights'/read_json(ROOT/'vision/catalog.json')['file']).is_file():
             vision = 'auto'
@@ -603,7 +603,7 @@ def main():
         else:
             mode = args.vision or ('gpu' if (config.get('vision') or {}).get('gpu') else 'cpu')
             config = attach_vision(config, model_delivery(data), mode, args.vision_tokens)
-    if args.native_video is not None:
+    if args.native_video is not None and config.get('t8_runtime') != 'strata-0.2.26':
         config = set_native_video(config, args.native_video)
     if args.vision is not None or args.vision_tokens is not None or args.native_video is not None:
         save_json(cfg, config)

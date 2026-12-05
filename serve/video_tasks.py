@@ -184,6 +184,12 @@ def validate_plan(plan):
             raise ValueError('Invalid video task sampling rate')
     if end != plan.get('end_s') or end - plan['start_s'] > 3600:
         raise ValueError('Invalid video task duration')
+    if plan.get('source_rate') is True:
+        segments = plan['segments']
+        total, budget = plan.get('estimated_frames'), segments[0]['max_frames']
+        if (type(total) is not int or not (len(segments)-1)*budget < total <= len(segments)*budget
+                or any(s['max_frames'] != budget or s.get('sampling_strategy') != 'source' for s in segments)):
+            raise ValueError('Invalid original-frame task index')
 
 
 def validate_state(state, plan):
@@ -207,6 +213,11 @@ def validate_state(state, plan):
         raise ValueError('Invalid checkpoint frame times')
     if len(times) != sum(n['frames'] for n in notes):
         raise ValueError('Checkpoint frame count differs from committed windows')
+    if plan.get('source_rate') is True:
+        budget = plan['segments'][0]['max_frames']
+        if (any(note['frames'] != min(budget, plan['estimated_frames']-i*budget) for i,note in enumerate(notes))
+                or any(right<=left for left,right in zip(times,times[1:]))):
+            raise ValueError('Original-frame checkpoint differs from its source index')
     if state.get('phase', 'observe') not in ('observe', 'merge', 'fusion', 'complete'):
         raise ValueError('Invalid video checkpoint phase')
     if state.get('phase') in ('merge', 'fusion', 'complete') and len(notes) != len(plan['segments']):

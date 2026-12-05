@@ -44,7 +44,7 @@ def sampling_options(request):
                'sampling_fps':request.get('sampling_fps',1), 'max_frames':count,
                'mode':mode, 'allow_empty_segment':allow_empty}
     if 'sampling_strategy' in request:
-        if request['sampling_strategy'] not in ('uniform','adaptive'):
+        if request['sampling_strategy'] not in ('uniform','adaptive','source','source-index'):
             raise ValueError('Invalid video sampling strategy')
         options['sampling_strategy'] = request['sampling_strategy']
     return options

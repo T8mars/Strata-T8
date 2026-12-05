@@ -88,7 +88,7 @@ def local_qwen4_sidecars(a,d,model):
     from strata_control import qwen4_family as q
     if model.get('gguf_layout')=='single-file-ple':
         if a.qwen4_mtp=='on' or a.qwen4_loop=='on':
-            raise ValueError('The OrcaRouter Qwen4 adapter does not support embedded MTP or Loop.')
+            raise ValueError('The single-file Qwen4 adapter does not support embedded MTP or Loop.')
         return None,None
     mtp=loop=None
     def verified(name):
@@ -115,7 +115,8 @@ def configure(a):
     from strata_control import qwen4_family as q
     d=a.directory.resolve(); model=inspect(d)
     if not model:raise ValueError('No supported model variant here')
-    shape=model['shape'];cache_root=a.cache or d.parent/'.strata-t8-cache'
+    shape=model['shape']; cache_root=a.cache or (Path(os.environ['STRATA_T8_MODEL_CACHE']) if os.environ.get('STRATA_T8_MODEL_CACHE') else d.parent/'.strata-t8-cache')
+    if not cache_root.is_absolute():raise ValueError('STRATA_T8_MODEL_CACHE must be an absolute path')
     cache=cache_root/(('qwen4' if shape=='q4_lite' else shape)+'-'+model['files'][0]['sha256'][:16])
     if cache_root.is_symlink() or cache.is_symlink() or getattr(cache,'is_junction',lambda:False)():raise ValueError('Linked model cache')
     cache.mkdir(parents=True,exist_ok=True)
@@ -123,6 +124,11 @@ def configure(a):
     if a.vision and not vision:
         if not model.get('vision'):raise ValueError('This model is text only and has no supported vision projection.')
         raise ValueError('Missing matching vision file: '+model['vision']['file'])
+    native=getattr(a,'qwen4_temporal',False)
+    if native:
+        from portable_qwen4_temporal_runtime import MODEL,files
+        if model['model_name']!=MODEL or not vision:raise ValueError('Qwen4 temporal mode requires OpenUncensored and its exact projector')
+        native_exe,native_reader=files(ROOT,arch=a.gpu_arch,backend=a.backend,variant=a.variant)
     check_files(d,model,cache,vision)
     if a.adopt_cache:
         if shape!='q4_lite' or model['format']!='gguf':raise ValueError('Not a prepared Qwen4 GGUF')
@@ -139,6 +145,7 @@ def configure(a):
     if shape=='q4_lite' and model['format']=='gguf':
         trunk,pack,profile=qwen4_pack(cache,d,model)
         exe=eng/'strata.exe';reader=eng/'strata-vision.exe'
+        if native:exe,reader=native_exe,native_reader
         if vision and not reader.is_file():raise ValueError('This engine has no Qwen4 vision reader')
         vpath=d/model['vision']['file'] if vision else None
         single=model.get('gguf_layout')=='single-file-ple'
@@ -149,9 +156,11 @@ def configure(a):
                 kv=q.kv_default(q.GGUF_BUILD if single else model['model']),vram_gb=a.vram_gib,ram_gb=a.ram_gib,backend=a.backend)
         cfg=dict(exe=str(exe),cwd=str(TERMINAL),args=argv,tokenizer=str(pack/'tokenizer'),
                  drafting='off',effort='off',thinking='off')
+        if native:cfg['args'].append('--qwen4-video')
         if loop:cfg.update({q.LOOP_CONFIG_KEY:str(loop),q.LOOP_DIRECT_CONFIG_KEY:True})
         if mtp:cfg.update({q.MTP_CONFIG_KEY:str(mtp),q.MTP_MODE_KEY:'on',q.MTP_SPEC_CONFIG_KEY:3})
         if vision:cfg['vision']=dict(exe=str(reader),model=str(trunk),mmproj=str(vpath),gpu=False,max_tokens=512,threads=4)
+        if native:cfg['vision']['qwen4_temporal']=True
     else:
         cfg=official_local_setup(a,d,cache,model,eng,item,vision)
     tok=Path(cfg.get('tokenizer') or cache/'missing-tokenizer')
@@ -232,6 +241,7 @@ def main():
     p.add_argument('--context',type=int,default=4096);p.add_argument('--port',type=int,default=8080)
     p.add_argument('--vram-gib',type=float);p.add_argument('--ram-gib',type=float);p.add_argument('--gpu-arch');p.add_argument('--driver')
     p.add_argument('--qwen4-mtp',choices=['on','off'],default='off')
+    p.add_argument('--qwen4-temporal',action='store_true')
     p.add_argument('--qwen4-loop',choices=['on','off'],default='off')
     a=p.parse_args()
     if not a.adopt_cache and not a.output:p.error('--output required')

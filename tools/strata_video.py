@@ -275,8 +275,12 @@ def sample_video(source, *, start_s=0.0, end_s=None, sampling_fps=1.0,
     except ImportError as error:
         raise ValueError('Video decoding requires PyAV; install av==15.0.0 in this Python environment') from error
     start_s, end_s = _limits(start_s, end_s, sampling_fps, max_frames, max_pixels, max_duration_s)
-    if sampling_strategy not in ('uniform','adaptive'):
-        raise ValueError('Sampling strategy must be uniform or adaptive')
+    source_mode = sampling_strategy in ('source','source-index')
+    if not source_mode and sampling_strategy not in ('uniform','adaptive'):
+        raise ValueError('Unknown sampling strategy')
+    if source_mode and target_times is not None:
+        raise ValueError('Original frame timing cannot use synthetic target times')
+    source_times = []
     if sampling_strategy == 'adaptive':
         if target_times is not None:
             raise ValueError('Adaptive sampling computes its own targets')
@@ -351,6 +355,8 @@ def sample_video(source, *, start_s=0.0, end_s=None, sampling_fps=1.0,
             origin = float(stream.start_time * stream.time_base) if stream.start_time is not None else 0.0
             duration = video_duration(container, stream)
             stop = min(end_s, duration) if end_s is not None and duration is not None else end_s or duration
+            if stop is None and source_mode:
+                raise ValueError('Original frames require a known duration or an explicit end time')
             if stop is None:
                 stop = start_s + min(max_duration_s, max_frames / sampling_fps)
             if stop <= start_s:
@@ -382,7 +388,7 @@ def sample_video(source, *, start_s=0.0, end_s=None, sampling_fps=1.0,
                     raise ValueError('Decoded frame exceeds the source pixel limit')
                 if frame.pts is not None and frame.time_base is not None:
                     pts, kind = float(frame.pts * frame.time_base), 'pts'
-                elif rate and start_s == 0:
+                elif rate and start_s == 0 and not source_mode:
                     pts, kind = origin + (decoded - 1) / rate, 'estimated'
                 else:
                     raise ValueError('Video frame has no usable timestamp')
@@ -395,9 +401,18 @@ def sample_video(source, *, start_s=0.0, end_s=None, sampling_fps=1.0,
                     ended = True
                     break
                 if last_pts is not None and pts <= last_pts:
+                    if source_mode and media_time >= start_s:
+                        raise ValueError('Original-frame mode requires strictly increasing source PTS')
                     continue
                 last_pts = pts
-                if media_time + 1e-9 < targets[target_index]:
+                if source_mode:
+                    if media_time < start_s:continue
+                    source_times.append(media_time)
+                    if len(source_times)>max_frames*512:raise ValueError('Original-frame range exceeds 512 windows; select a shorter time range')
+                    if len(source_times)>max_frames:
+                        if sampling_strategy=='source-index':continue  # only retain pixels of the first window
+                        raise ValueError('Original-frame window exceeds frame budget; request a source index first')
+                elif media_time + 1e-9 < targets[target_index]:
                     continue
                 # to_image() returns RGB and drops alpha even for BGRA/FFV1.
                 # Keep alpha until bounded_image composites onto white.
@@ -427,6 +442,7 @@ def sample_video(source, *, start_s=0.0, end_s=None, sampling_fps=1.0,
                 # The target tolerance can admit a boundary PTS slightly below
                 # start_s after subtracting a nonzero container origin.
                 frames.append(VideoFrame(len(frames), max(0.0, media_time - start_s), pts, image, kind))
+                if source_mode:continue
                 while target_index < len(targets) and targets[target_index] <= media_time + 1e-9:
                     target_index += 1
                 if target_index == len(targets):
@@ -446,6 +462,17 @@ def sample_video(source, *, start_s=0.0, end_s=None, sampling_fps=1.0,
             poll_cancel()
             if time.monotonic() >= deadline:
                 raise TimeoutError('Video decoding exceeded its time limit')
+            if source_mode:
+                boundaries=[start_s]+[(source_times[i-1]+source_times[i])/2 for i in range(max_frames,len(source_times),max_frames)]+[stop]
+                win_end=boundaries[1]
+                manifest=_manifest(frames,duration=duration,origin=origin,start=start_s,end=win_end,
+                    sampling_fps=sampling_fps,max_frames=max_frames,max_pixels=max_pixels,source_kind='video',
+                    decoded=decoded,targets=source_times[:max_frames],ended=ended)
+                manifest['sampling']['sampling_strategy']='source'
+                manifest['coverage']['frame_cap_applied']=False
+                manifest['source']['indexed_window_edges_s']=boundaries
+                manifest['source']['indexed_frame_count']=len(source_times)
+                return SampledVideo(frames,manifest)
             return SampledVideo(frames, _manifest(frames, duration=duration, origin=origin, start=start_s,
                 end=stop, sampling_fps=sampling_fps, max_frames=max_frames, max_pixels=max_pixels,
                 source_kind='video', decoded=decoded, targets=targets, ended=ended))

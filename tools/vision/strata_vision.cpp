@@ -95,7 +95,7 @@ bool bounded_png(const std::string& path, std::string& err) {
 }
 
 bool encode_pair(mtmd_context* ctx, mtmd_bitmap* first, mtmd_bitmap* second, int width, int cap,
-                 const std::string& out, int& n, int& nx, int& ny, std::string& err) {
+                 const std::string& out, int& n, int& nx, int& ny, std::string& err, bool qwen4 = false) {
     if (!first || !second || mtmd_bitmap_get_nx(first) != mtmd_bitmap_get_nx(second) ||
         mtmd_bitmap_get_ny(first) != mtmd_bitmap_get_ny(second)) {
         err = "video pair frames must have matching dimensions"; return false;
@@ -133,7 +133,7 @@ bool encode_pair(mtmd_context* ctx, mtmd_bitmap* first, mtmd_bitmap* second, int
             if (!embd || !std::isfinite(embd[i])) err = "non-finite video pair embedding";
         if (err.empty() && !out.empty()) {
             std::ofstream f(std::filesystem::u8path(out), std::ios::binary | std::ios::trunc);
-            const int32_t h[5] = {0x31455653, n, nx, ny, width};
+            const int32_t h[5] = {qwen4 ? 0x31565153 : 0x31455653, n, nx, ny, width}; // SQV1 != still-image SVE1
             f.write(reinterpret_cast<const char*>(h), sizeof h);
             f.write(reinterpret_cast<const char*>(embd), (std::streamsize) (count * sizeof(float)));
             f.close();
@@ -164,7 +164,7 @@ int main(int argc, char** argv) {
     }
 #endif
     std::string mmproj, model;
-    bool gpu = false, video = false;
+    bool gpu = false, video = false, qwen4_video = false;
     int threads = 0, max_tokens = 0, min_tokens = 0;
     llama_flash_attn_type fa = LLAMA_FLASH_ATTN_TYPE_AUTO;
     bool fa_given = false;
@@ -178,6 +178,7 @@ int main(int argc, char** argv) {
         else if (a == "--model") model = next();
         else if (a == "--gpu") gpu = true;
         else if (a == "--video") video = true;
+        else if (a == "--qwen4-video") { video = true; qwen4_video = true; }
         else if (a == "--version") {
 #ifdef STRATA_VISION_HIP
             std::printf("strata-vision hip (GPU architectures: %s)\n", STRATA_VISION_HIP_ARCHS);
@@ -333,8 +334,10 @@ int main(int argc, char** argv) {
             const int64_t merge = gguf_find_key(gg, "clip.vision.spatial_merge_size");
             const int64_t deep = gguf_find_key(gg, "clip.vision.is_deepstack_layers");
             video_layout = proj >= 0 && gguf_get_kv_type(gg, proj) == GGUF_TYPE_STRING &&
-                std::string(gguf_get_val_str(gg, proj)) == "qwen3vl_merger" && n_embd == 2560 &&
+                std::string(gguf_get_val_str(gg, proj)) == "qwen3vl_merger" && n_embd == (qwen4_video ? 2048 : 2560) &&
                 patch >= 0 && gguf_get_val_u32(gg, patch) == 16 && merge >= 0 && gguf_get_val_u32(gg, merge) == 2;
+            if (qwen4_video) video_layout = video_layout && gguf_find_tensor(gg, "v.patch_embd.weight") >= 0 &&
+                gguf_find_tensor(gg, "v.patch_embd.weight.1") >= 0;
             if (deep >= 0 && gguf_get_kv_type(gg, deep) == GGUF_TYPE_ARRAY &&
                 gguf_get_arr_type(gg, deep) == GGUF_TYPE_BOOL) {
                 const auto* flags = static_cast<const bool*>(gguf_get_arr_data(gg, deep));
@@ -391,7 +394,8 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "strata-vision: warmed up native pair at %d tokens in %.1f s\n", n,
             std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count());
     }
-    if (video) std::printf("READY %d video=1 encv=1\n", n_embd);
+    if (qwen4_video) std::printf("READY %d qwen4_temporal=1 sqv=1\n", n_embd);
+    else if (video) std::printf("READY %d video=1 encv=1\n", n_embd);
     else std::printf("READY %d\n", n_embd);
     std::fflush(stdout);
 
@@ -410,7 +414,7 @@ int main(int argc, char** argv) {
                 if (err.empty() && bounded_png(first, err) && bounded_png(second, err)) {
                     a = mtmd_helper_bitmap_init_from_file(ctx, first.c_str(), false, mtmd_helper_init_opt_default());
                     b = mtmd_helper_bitmap_init_from_file(ctx, second.c_str(), false, mtmd_helper_init_opt_default());
-                    encode_pair(ctx, a.bitmap, b.bitmap, n_embd, max_tokens, output, n, nx, ny, err);
+                    encode_pair(ctx, a.bitmap, b.bitmap, n_embd, max_tokens, output, n, nx, ny, err, qwen4_video);
                 }
             } catch (const std::exception& e) { err = e.what(); }
             if (a.bitmap) mtmd_bitmap_free(a.bitmap); if (b.bitmap) mtmd_bitmap_free(b.bitmap);

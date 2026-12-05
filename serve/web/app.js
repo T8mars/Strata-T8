@@ -136,6 +136,11 @@ async function loadHealth() {
     const modes = videoStatus.capabilities?.video?.modes || [];
     $('video-mode').hidden = !modes.includes('frames');
     $('video-native').disabled = !modes.includes('native');
+    const videoCapability = videoStatus.capabilities?.video;
+    if (videoCapability?.native_protocol === 'qwen4-sqv1') {
+      $('video-native').textContent = videoCapability.native_verified
+        ? '视频：Qwen4 时序编码（组件已握手）' : '视频：Qwen4 时序编码（实验，首次发送时握手）';
+    }
     if (modes.length && !modes.includes($('video-mode').value)) $('video-mode').value = modes[0];
     $('video-sampling').hidden = !modes.includes('frames');
     videoFrameLimit = Math.min(64, videoStatus.capabilities?.video?.limits?.max_frames || 64);
@@ -1468,6 +1473,7 @@ function videoSamplingOptions() {
   }
   if ($('video-processing').value === 'segmented') { value.segmented = true; value.max_frames = Math.min(max_frames, videoSegmentLimit); }
   if ($('video-strategy')?.value === 'adaptive') value.sampling_strategy='adaptive';
+  if ($('video-strategy')?.value === 'source') {value.segmented=true; value.max_frames=videoSegmentLimit; value.sampling_strategy='source';}
   if ($('video-continuity')?.checked && value.segmented) {
     if(value.max_frames<3)throw new Error('跨段衔接需要至少 3 帧预算，请调整预设。');
     value.continuity=true; value.max_frames-=1;
@@ -1507,6 +1513,7 @@ function videoCoverageText(video) {
     return source + `${c.analysis_completed ? '已完成' : '未完成'}分析范围 ${seconds(begin)}–${seconds(end)} 秒 · 已分析 ${c.sample_count} 帧 · ${c.completed_segments ?? '?'}/${c.total_segments ?? '?'} 段 · 实际采样帧 ${seconds(c.first_sample_s,'无')}–${seconds(c.last_sample_s,'无')} 秒 · 最大间隔 ${Number.isFinite(c.max_sample_gap_s)?c.max_sample_gap_s.toFixed(3):'?'} 秒` +
       (c.empty_segments ? ` · ${c.empty_segments} 个窗口无源画面帧` : '');
   }
+  if (video.plan?.source_rate) return source + `源帧率 · ${video.plan.start_s.toFixed(2)}–${video.plan.end_s.toFixed(2)} 秒 · 实际 ${video.plan.estimated_frames} 帧、${video.plan.segments.length} 段`;
   if (video.plan) return source + `全程分段 · 分析范围 ${video.plan.start_s.toFixed(2)}–${video.plan.end_s.toFixed(2)} 秒 · ${video.plan.sampling_fps} 帧/秒 · 预计约 ${video.plan.estimated_frames} 帧、${video.plan.segments.length} 段；发送后逐段分析`;
   const c = video.manifest?.coverage;
   if (!c) return '';
@@ -1518,6 +1525,7 @@ function updateVideoSampling() {
   const video = attachments.find(a => a.kind === 'video');
   const locked=pending || (typeof busy !== 'undefined' && !!busy) || !!video?.task;
   for (const id of ['video-preset','video-processing','video-duration','video-fps','video-start','video-resample','video-entire','video-mode','video-asr-enabled','video-timed-transcript','video-speech-use']) $(id).disabled = locked;
+  if ($('video-strategy')?.value === 'source') $('video-fps').disabled = true;
   for (const id of ['video-source-reuse','video-save-progress','video-continuity','video-strategy','video-task-refresh']) if($(id))$(id).disabled=locked;
   $('video-resample').hidden = !video?.file || !!video?.task;
   const duration = Number($('video-duration').value), fps = Number($('video-fps').value);
@@ -1537,6 +1545,7 @@ if (savedVideoSampling && typeof savedVideoSampling === 'object') {
   if (Number.isFinite(savedVideoSampling.sampling_fps) && savedVideoSampling.sampling_fps > 0 && savedVideoSampling.sampling_fps <= 120) $('video-fps').value = savedVideoSampling.sampling_fps;
   if (Number.isFinite(savedVideoSampling.start_s) && savedVideoSampling.start_s >= 0 && savedVideoSampling.start_s <= 86400) $('video-start').value = savedVideoSampling.start_s;
   if (Number.isFinite(savedVideoSampling.end_s) && savedVideoSampling.end_s > Number($('video-start').value) && savedVideoSampling.end_s - Number($('video-start').value) <= 3600) $('video-duration').value = savedVideoSampling.end_s - Number($('video-start').value);
+  if (['source','adaptive','uniform'].includes(savedVideoSampling.sampling_strategy)) $('video-strategy').value=savedVideoSampling.sampling_strategy;
   if (savedVideoSampling.segmented) $('video-processing').value = 'segmented';
   if (savedVideoSampling.ui_version !== 2 && savedVideoSampling.sampling_fps > 4) {
     $('video-processing').value = 'segmented'; $('video-max-frames').value = videoSegmentLimit;
@@ -1558,6 +1567,10 @@ $('video-preset').onchange = () => {
 };
 for (const id of ['video-fps','video-start','video-duration']) $(id).oninput = $(id).onchange = () => {
   if (id === 'video-fps' || $('video-duration').value.trim()) { $('video-processing').value = 'segmented'; $('video-max-frames').value = videoSegmentLimit; }
+  markVideoPreset(); saveVideoSampling(); updateVideoSampling();
+};
+if ($('video-strategy')) $('video-strategy').onchange = () => {
+  if ($('video-strategy').value === 'source') { $('video-processing').value='segmented'; $('video-max-frames').value=videoSegmentLimit; }
   markVideoPreset(); saveVideoSampling(); updateVideoSampling();
 };
 $('video-processing').onchange = () => { if ($('video-processing').value === 'segmented') $('video-max-frames').value = videoSegmentLimit; markVideoPreset(); saveVideoSampling(); updateVideoSampling(); };
@@ -1755,7 +1768,8 @@ async function addVideo(file, replace = null, signal = null) {
       createdSource=source_id;
     }
     const {segmented,continuity, ...requestSampling} = sampling;
-    if (segmented) requestSampling.end_s = Math.min(sampling.end_s ?? Infinity, (sampling.start_s || 0) + sampling.max_frames / sampling.sampling_fps);
+    if (sampling.sampling_strategy === 'source') requestSampling.sampling_strategy = 'source-index';
+    else if (segmented) requestSampling.end_s = Math.min(sampling.end_s ?? Infinity, (sampling.start_s || 0) + sampling.max_frames / sampling.sampling_fps);
     const response = await fetch('v1/video/sample', {method: 'POST', headers: headers(true), signal: controller.signal,
       body: JSON.stringify({...videoSourcePayload({source_id,encoded}), mode, ...requestSampling, ...(segmented ? {allow_empty_segment:true} : {})})});
     const result = await response.json();
