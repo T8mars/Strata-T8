@@ -126,8 +126,8 @@ def configure(a):
         raise ValueError('Missing matching vision file: '+model['vision']['file'])
     native=getattr(a,'qwen4_temporal',False)
     if native:
-        from portable_qwen4_temporal_runtime import MODEL,files
-        if model['model_name']!=MODEL or not vision:raise ValueError('Qwen4 temporal mode requires OpenUncensored and its exact projector')
+        from portable_qwen4_temporal_runtime import NATIVE_MODELS,files
+        if model['model_name'] not in NATIVE_MODELS or not vision:raise ValueError('Qwen4 temporal mode requires a pinned Qwen4 model and its exact projector')
         native_exe,native_reader=files(ROOT,arch=a.gpu_arch,backend=a.backend,variant=a.variant)
     check_files(d,model,cache,vision)
     if a.adopt_cache:
@@ -156,6 +156,7 @@ def configure(a):
                 kv=q.kv_default(q.GGUF_BUILD if single else model['model']),vram_gb=a.vram_gib,ram_gb=a.ram_gib,backend=a.backend)
         cfg=dict(exe=str(exe),cwd=str(TERMINAL),args=argv,tokenizer=str(pack/'tokenizer'),
                  drafting='off',effort='off',thinking='off')
+        if single:cfg['t8_single_file_qwen4_gguf']=True
         if native:cfg['args'].append('--qwen4-video')
         if loop:cfg.update({q.LOOP_CONFIG_KEY:str(loop),q.LOOP_DIRECT_CONFIG_KEY:True})
         if mtp:cfg.update({q.MTP_CONFIG_KEY:str(mtp),q.MTP_MODE_KEY:'on',q.MTP_SPEC_CONFIG_KEY:3})

@@ -8,15 +8,15 @@ from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 TERMINAL = ROOT/'vendor'/'strata'/'terminal'
-sys.path[:0] = [str(TERMINAL), str(TERMINAL/'tools')]
+sys.path[:0] = [str(TERMINAL), str(TERMINAL/'tools'), str(ROOT)]
 import serve
 serve.__path__.append(str(ROOT/'serve'))  # only T8-only modules absent from the component service
-sys.path.append(str(ROOT))
 from serve import server
 from serve.portable_http_body import PortableBody
 from serve.portable_media import MEDIA_GET, MEDIA_POST, media_get, media_post, reads_pictures
 from serve.video_tasks import VideoStore
 from serve.webfiles import subtree_file
+from tools.portable_qwen4_temporal_runtime import NATIVE_MODELS
 
 WEB = ROOT/'serve'/'web'
 TYPES = {'.css':'text/css; charset=utf-8', '.js':'text/javascript; charset=utf-8', '.svg':'image/svg+xml'}
@@ -114,7 +114,7 @@ def handler_factory(original):
         store = VideoStore(ROOT)
         svc.t8_component_server = True
         def q4_requested():
-            return (getattr(svc, "model", None) == "qwen4-35b-a3b-openuncensored-q4_k_m"
+            return (getattr(svc, "model", None) in NATIVE_MODELS
                     and getattr(getattr(svc,"vision",None),"qwen4_requested",False)
                     and not getattr(svc.engine,"batch",0))
         status = svc.v1_status

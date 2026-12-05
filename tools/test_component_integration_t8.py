@@ -31,7 +31,7 @@ for move, glob in [(True,False), (False,True)]:
 
     def test_every_offered_model_imports_and_rejects_incomplete_files(self):
         rows=models.definitions()
-        self.assertEqual(len(rows),27)
+        self.assertEqual(len(rows),28)
         self.assertEqual({r['family'] for r in rows},{'qwen4-35b-a3b','hy4-flash','inkling-2-mini','ling-3.2-air','ornith','qwen36'})
         for real in rows:
             with self.subTest(family=real['family'], variant=real['model']), tempfile.TemporaryDirectory() as temp:
@@ -83,7 +83,7 @@ from tools import portable_shape_worker as w
 from strata_control import qwen4_family as q
 
 rows=[r for r in w.inspect.__globals__['definitions']() if r.get('gguf_layout')=='single-file-ple']
-assert [r['model'] for r in rows]==['Mix-31G','Mix-33G','Q4_K_M']
+assert [r['model'] for r in rows]==['Mix-31G','Mix-33G','Q4_K_M','AD-Q4_K_M']
 from tools.portable_shape_models import inspect
 for row in rows:
  with tempfile.TemporaryDirectory() as folder:
@@ -123,7 +123,7 @@ for row in rows:
      with_vision=types.SimpleNamespace(**vars(args)); with_vision.vision=True;w.configure(with_vision)
      cfg_v=json.loads(out.read_bytes())
      assert Path(cfg_v['vision']['mmproj']).resolve()==projector.resolve() and cfg_v['vision']['gpu'] is False
-     assert cfg_v['model_name']=='qwen4-35b-a3b-openuncensored-q4_k_m'
+     assert cfg_v['model_name']==row['model_name']
      projector.write_bytes(b'GGUFcorruption')
      try:w.configure(with_vision)
      except ValueError as error:assert 'SHA256 mismatch' in str(error),error

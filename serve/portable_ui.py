@@ -116,9 +116,10 @@ def model_summary(data, portable):
         if not (path/'portable-model.json').is_file() and not (path/'ds4.txt').is_file() and 'Model delivery missing' in str(error):
             raise SetupError('未找到完整模型。请选择 Strata-data 根目录，或直接选择含完整新版 GGUF/.strata 模型文件的文件夹。') from error
         raise SetupError(f'模型文件不完整或不兼容：{error}') from error
+    from tools.portable_qwen4_temporal_runtime import NATIVE_MODELS
     label = model.get('model_name')
-    if label == 'qwen4-35b-a3b-openuncensored-q4_k_m':
-        label = 'OpenUncensored Qwen4-35B-A3B'
+    if label in NATIVE_MODELS:
+        label = model.get('title') or label
     if model.get('repository') == 'SC117/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-GGUF':
         label = f"SC117 Uncensored · {model['model']}"
     if not isinstance(label, str) or not label.strip() or len(label) > 200:
@@ -127,7 +128,7 @@ def model_summary(data, portable):
             'label': label, 'api_model_id': portable.model_api_id(model), 'shape_engine': bool(model.get('t8_shape_engine')),
             'bytes': sum(e['size'] for e in model.get('files', [])), 'complete': True,
             'text_only': model.get('text_only', False), 'vision_available': model.get('vision_available', False),
-            'qwen4_temporal': model.get('model_name')=='qwen4-35b-a3b-openuncensored-q4_k_m' and bool(model.get('vision_available')),
+            'qwen4_temporal': model.get('model_name') in NATIVE_MODELS and bool(model.get('vision_available')),
             'qwen4_sidecars': model.get('qwen4_sidecars', False)}
 
 
@@ -330,9 +331,10 @@ class ModelSetup:
         if vision is None:
             vision = ('gpu' if cfg['vision'].get('gpu', True) else 'cpu') if cfg.get('vision') else ('auto' if self.vision_available() else 'no')
         native_arg = getattr(self.options, 'native_video', None)
+        from tools.portable_qwen4_temporal_runtime import NATIVE_MODELS
         current_vision = cfg.get('vision') or {}
         native = bool(current_vision.get('native_video') or (
-            cfg.get('model_name') == 'qwen4-35b-a3b-openuncensored-q4_k_m'
+            cfg.get('model_name') in NATIVE_MODELS
             and current_vision.get('qwen4_temporal')))
         backend = getattr(self.options, 'backend', None) or cfg.get('backend', 'auto')
         if (self.model or {}).get('family') == 'deepseek41':

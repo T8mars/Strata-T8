@@ -8,12 +8,13 @@
   "mtmd_revision": "59b716523f1ba73be12a9f0f51eb4c072b7fa523",
   "files": {
     "strata.exe": {
-      "size": 71133184,
-      "sha256": "754d0259b2975e8be8495a0b6d23046fce8a4d28c961db19ccf370e028d576c1"
+      "size": 71676416,
+      "sha256": "20b71ebd7082aea4aa19890795e12210acc4088fefed1ec0ee7819fb0f138176"
     },
     "strata-vision.exe": {
       "size": 6326784,
       "sha256": "a1ebc5e837b9583e64191a28025753cab8b9ff7987699b60daced9e81130975a"
     }
-  }
+  },
+  "geometry": "q4_lite"
 }

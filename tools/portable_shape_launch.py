@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 from tools.portable_feed_catalog import frozen,select
-from tools.portable_qwen4_temporal_runtime import MODEL as TEMPORAL_MODEL, files as temporal_files
+from tools.portable_qwen4_temporal_runtime import MODEL as TEMPORAL_MODEL, NATIVE_MODELS, files as temporal_files
 
 RUNTIME='strata-0.2.26'
 
@@ -36,16 +36,16 @@ def hardware(backend,model,system,catalog):
     raise RuntimeError('No matching engine for this model / GPU / driver; check the signed component list.')
 
 def temporal_settings(model, old, vision, requested):
-    if model.get('model_name') == TEMPORAL_MODEL:
+    if model.get('model_name') in NATIVE_MODELS:
         previous = (old.get('vision') or {}).get('qwen4_temporal') is True
         if requested is None:
             requested = previous and vision != 'no'
         if requested and vision is None:
             vision = 'cpu'
-    enabled = bool(requested and model.get('model_name') == TEMPORAL_MODEL
+    enabled = bool(requested and model.get('model_name') in NATIVE_MODELS
                    and model.get('vision_available') and vision in ('auto','cpu'))
     if requested and not enabled:
-        raise ValueError('Native video for this shape requires the matching OpenUncensored projector and CPU vision.')
+        raise ValueError('Native video requires a supported Qwen4 variant, its matching projector and CPU vision.')
     return vision, enabled
 
 

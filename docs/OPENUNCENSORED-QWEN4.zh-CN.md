@@ -15,6 +15,12 @@
 
 API ID：`qwen4-35b-a3b-openuncensored-q4_k_m`。客户端以模型设置可复制的 ID 或当前服务 `GET /v1/models` 为准。
 
+## 另一套兼容档：AtomicChat AD-Q4_K_M
+
+[AtomicChat 固定版](https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF/tree/cad1f6be6a0dfaf5fa1fbdd47b2f7a18dd547681) 是不同发布者的构建，不是上面的 OpenUncensored 权重。目录含单体 `Qwen4-35B-A3B-Uncensored-AD-Q4_K_M.gguf`（38.58 GB）；如需视觉，同目录使用该发布的 `mmproj-Qwen4-35B-A3B-BF16.gguf`（0.903 GB），不要混用。能证明同版的是 SHA-256，而不是文件夹名字。
+
+API ID：`qwen4-35b-a3b-atomicchat-ad-q4_k_m`。加载已有文件不需要重新下载，无匹配 projector 时只提供文本。下面的 CUDA 13 / sm_89 原生设定同样属于实验候选，不会在普通启动时自动打开。
+
 ## 视频：多图与真正的时序编码是两条路
 
 - **抽帧多图**使用普通 Qwen4 图片读取器，每帧单独编码；不需要专用时序组件。
@@ -25,8 +31,8 @@ API ID：`qwen4-35b-a3b-openuncensored-q4_k_m`。客户端以模型设置可复�
 
 ## 开发候选构建
 
-在 VS 2022 x64 工具环境中用 CMake + Ninja 构建。语言引擎源为 `vendor/strata/engine`，开启 CUDA、Native Experts、Own CPU Quant、Q6K Experts，关闭其它可选模型目标和测试，指定 `CMAKE_CUDA_ARCHITECTURES=89`，目标 `strata`。视觉源为 `tools/vision`，`LLAMA_DIR` 指向 llama.cpp **`59b716523f1ba73be12a9f0f51eb4c072b7fa523`**，`STRATA_VISION_CUDA=OFF`、`STRATA_PORTABLE=ON`，目标 `strata-vision`。
+在 VS 2022 x64 工具环境中用 CMake + Ninja 构建。语言引擎源为 `vendor/strata/engine`，开启 CUDA、Native Experts、Own CPU Quant、Q6K Experts，关闭其它可选模型目标和测试，指定 `STRATA_GEOMETRY=q4_lite`和`CMAKE_CUDA_ARCHITECTURES=89`，目标 `strata`。视觉源为 `tools/vision`，`LLAMA_DIR` 指向 llama.cpp **`59b716523f1ba73be12a9f0f51eb4c072b7fa523`**，`STRATA_VISION_CUDA=OFF`、`STRATA_PORTABLE=ON`，目标 `strata-vision`。
 
-只有经过 QA 并写入 `data/portable-qwen4-temporal.json` 的二进制放在 `runtime/qwen4-temporal`；本机重编译文件不一定具有相同 SHA。不要替换已签名的上游 stock 组件。Native 路由复用它的已验证依赖和独立的本地二进制。常规整合包不会复制这个实验组件；仅在明确使用 `--include-qwen4-temporal` 后打入两份固定 SHA 的程序，不包含任何 Qwen4 权重。
+只有经过 QA 并写入 `data/portable-qwen4-temporal.json` 的二进制放在 `runtime/qwen4-temporal-v2`；本机重编译文件不一定具有相同 SHA。不要替换已签名的上游 stock 组件。Native 路由复用它的已验证依赖和独立的本地二进制。常规整合包不会复制这个实验组件；仅在明确使用 `--include-qwen4-temporal` 后打入两份固定 SHA 的程序，不包含任何 Qwen4 权重。
 
 本机已验证同一视觉权重下，反转输入顺序会改变编码；同帧重复与静态图一致。完成标准还包括真实主权重上的问答、正放/倒放、片尾覆盖和对白冲突测试。感谢 Strata、OpenUncensored、Qwen、llama.cpp 和 Confucius4-R2T2 项目。

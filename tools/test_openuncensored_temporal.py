@@ -101,6 +101,21 @@ assert result['vision']==dict(enabled=True,loaded=False) and result['package_ver
 """
         subprocess.run([sys.executable,'-B','-c',code],cwd=Path(__file__).resolve().parents[1],check=True)
 
+    def test_pinned_qwen4_alias_does_not_lose_stock_vision_flag(self):
+        code = """from unittest.mock import patch
+from tools import portable_modern_server
+from serve import qwen4_kind
+args=['--native','trunk.gguf','--ple-gguf','source.gguf','--vision']
+profile={'model_name':'qwen4-35b-a3b-atomicchat-ad-q4_k_m','t8_shape':'q4_lite','backend':'cuda'}
+assert '--vision' not in qwen4_kind.extra_args(profile,args,'strata.exe',announce=False)
+profile['t8_single_file_qwen4_gguf']=True
+with patch.object(qwen4_kind,'probe',return_value=None):
+    assert '--vision' in qwen4_kind.extra_args(profile,args,'strata.exe',announce=False)
+with patch.object(qwen4_kind,'probe',return_value={'images':'0'}):
+    assert '--vision' not in qwen4_kind.extra_args(profile,args,'strata.exe',announce=False)
+"""
+        subprocess.run([sys.executable,'-B','-c',code],cwd=Path(__file__).resolve().parents[1],check=True)
+
     def test_modern_handler_and_frontend(self):
         code = """from tools import portable_modern_server as m
 from serve.frontend import openai_to_messages, images_of
@@ -128,6 +143,7 @@ assert req['messages'][0]['content'][0]['type']=='strata_video'
 class OptIn(unittest.TestCase):
     def test_restart_preserves_opt_in_and_explicit_disable(self):
         from tools.portable_shape_launch import temporal_settings, TEMPORAL_MODEL
+        from tools.portable_qwen4_temporal_runtime import ATOMIC_MODEL
         model=dict(model_name=TEMPORAL_MODEL,vision_available=True)
         with_native={'vision':{'qwen4_temporal':True}}
         for old,vision,flag,expected in [({},None,None,(None,False)),
@@ -135,9 +151,12 @@ class OptIn(unittest.TestCase):
             (with_native,'auto',None,('auto',True)),(with_native,'no',None,('no',False)),
             (with_native,'cpu',False,('cpu',False))]:
             self.assertEqual(temporal_settings(model,old,vision,flag),expected)
-        with self.assertRaisesRegex(ValueError,'matching OpenUncensored'):
+        atomic=dict(model,model_name=ATOMIC_MODEL)
+        self.assertEqual(temporal_settings(atomic,{},'cpu',True),('cpu',True))
+        self.assertEqual(temporal_settings(atomic,{},'cpu',False),('cpu',False))
+        with self.assertRaisesRegex(ValueError,'matching projector'):
             temporal_settings(dict(model,vision_available=False),{},'cpu',True)
-        with self.assertRaisesRegex(ValueError,'matching OpenUncensored'):
+        with self.assertRaisesRegex(ValueError,'matching projector'):
             temporal_settings(dict(model,model_name='orca-other'),{},'cpu',True)
 
 class OptionalPackaging(unittest.TestCase):
@@ -149,7 +168,7 @@ class OptionalPackaging(unittest.TestCase):
             (source/rt.RUNTIME_DIR).mkdir(parents=True)
             (source/rt.PIN).parent.mkdir()
             approved={'strata.exe':b'language', 'strata-vision.exe':b'vision'}
-            pin={'protocol':rt.PROTOCOL,'variant':'cuda13','archs':['sm_89'],'files':{
+            pin={'protocol':rt.PROTOCOL,'geometry':'q4_lite','variant':'cuda13','archs':['sm_89'],'files':{
                 name:{'size':len(data),'sha256':hashlib.sha256(data).hexdigest()} for name,data in approved.items()}}
             (source/rt.PIN).write_text(json.dumps(pin),encoding='utf8')
             for name,data in approved.items(): (source/rt.RUNTIME_DIR/name).write_bytes(data)

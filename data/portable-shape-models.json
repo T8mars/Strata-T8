@@ -705,5 +705,39 @@
         "cuda12"
       ]
     ]
+  },
+  {
+    "family": "qwen4-35b-a3b",
+    "shape": "q4_lite",
+    "arch": "qwen4exp_q4_lite",
+    "model": "AD-Q4_K_M",
+    "model_name": "qwen4-35b-a3b-atomicchat-ad-q4_k_m",
+    "title": "AtomicChat Qwen4-35B-A3B AD",
+    "format": "gguf",
+    "gguf_layout": "single-file-ple",
+    "entry": "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M.gguf",
+    "files": [
+      {
+        "file": "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M.gguf",
+        "size": 38576714016,
+        "sha256": "3081f7e216cc65e1d07073a7df90917a175cc1d36a00b6f2aac5676d2d3ec683"
+      }
+    ],
+    "vision": {
+      "file": "mmproj-Qwen4-35B-A3B-BF16.gguf",
+      "size": 902822048,
+      "sha256": "50f12922161be273b5c369663863f9e6f9d64023eaabc367905154fa5a8a7ae1"
+    },
+    "source": "https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF/tree/cad1f6be6a0dfaf5fa1fbdd47b2f7a18dd547681",
+    "allowed_components": [
+      [
+        "cuda",
+        "cuda13"
+      ],
+      [
+        "cuda",
+        "cuda12"
+      ]
+    ]
   }
 ]

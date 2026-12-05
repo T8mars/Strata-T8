@@ -5,8 +5,10 @@ from pathlib import Path
 import shutil
 
 MODEL = 'qwen4-35b-a3b-openuncensored-q4_k_m'
+ATOMIC_MODEL = 'qwen4-35b-a3b-atomicchat-ad-q4_k_m'
+NATIVE_MODELS = (MODEL, ATOMIC_MODEL)
 PROTOCOL = 'qwen4-sqv1'
-RUNTIME_DIR = Path('runtime/qwen4-temporal')
+RUNTIME_DIR = Path('runtime/qwen4-temporal-v2')
 PIN = Path('data/portable-qwen4-temporal.json')
 PACKAGE_TARGET = {'arch':'sm_89','backend':'cuda','variant':'cuda13'}
 
@@ -17,7 +19,7 @@ def files(root, *, arch, backend, variant):
     if pin.resolve() != pin or not pin.is_file():
         raise ValueError('Qwen4 native video runtime is not installed; sampled frames are a separate mode.')
     data = json.loads(pin.read_bytes())
-    if (data.get('protocol') != PROTOCOL or backend != 'cuda' or variant != data.get('variant')
+    if (data.get('protocol') != PROTOCOL or data.get('geometry') != 'q4_lite' or backend != 'cuda' or variant != data.get('variant')
         or arch not in data.get('archs', ())):
         raise ValueError('Qwen4 native video runtime does not match this GPU/driver; no automatic fallback.')
     folder = root / RUNTIME_DIR

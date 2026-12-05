@@ -82,7 +82,7 @@ def runtime_ignore(directory, names):
         'native-cuda', 'ASR-CUDA.json', 'ASR-RUNTIME.json')(directory, names))
     if Path(directory).resolve() == (ROOT/'runtime').resolve():
         # The opt-in Qwen4 binaries are staged from an exact allowlist below.
-        excluded.add('qwen4-temporal')
+        excluded.update(('qwen4-temporal','qwen4-temporal-v2'))
     if not Path(directory).resolve().is_relative_to((ROOT/'runtime/asr').resolve()):
         excluded.update(shutil.ignore_patterns('test_*.py', '*_test.py')(directory, names))
     return excluded

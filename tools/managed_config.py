@@ -100,7 +100,7 @@ def main():
     context = min(args.context, 8192) if deepseek else args.context
     modern = bool(model.get('t8_shape_engine'))
     if args.qwen4_temporal and (not modern or args.vision != 'cpu'):
-        raise RuntimeError('Managed Qwen4 temporal video requires the supported OpenUncensored model and CPU vision mode')
+        raise RuntimeError('Managed Qwen4 temporal video requires a supported pinned Qwen4 model and CPU vision mode')
     if modern:
         from tools.portable_shape_launch import build_shape_config,server_entry
         config = build_shape_config(portable,data,model,context,None,args.vision,None,args.qwen4_temporal,None)

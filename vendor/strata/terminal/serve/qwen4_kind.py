@@ -104,6 +104,11 @@ def extra_args(cfg: dict, base_args: list, exe: str | None = None, *, announce: 
     args = list(base_args)
     info = probe(exe, args, cfg) if exe and ("--vision" in args or cfg.get(qwen4_family.MTP_CONFIG_KEY)) else None
     build = qwen4_family.build_of_model_name(cfg.get("model_name"))
+    # Pinned T8 single-file models deliberately retain distinct public model
+    # IDs. The configured GGUF path still uses the same external image reader.
+    if (build is None and cfg.get("t8_single_file_qwen4_gguf") is True
+            and cfg.get("t8_shape") == "q4_lite" and "--native" in args and "--ple-gguf" in args):
+        build = qwen4_family.GGUF_BUILD
     be = str(cfg.get("backend") or "cuda").lower()
     metal = qwen4_family.uses_metal_converter(build, be)                   # a .strata tier on a Mac: the converted GGUF on `strata` (--mtp <rt> with the --spec 2 already in the arguments)
     if "--vision" in args and (not qwen4_family.vision_ready(build, be) or (info is not None and info.get("images") != "1")):          # a .strata build: the engine takes no --vision yet (it would exit 2); an engine that cannot be asked (the Metal `strata` has no --info: probe gives None) keeps it
