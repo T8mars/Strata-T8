@@ -45,21 +45,63 @@ def verify(folder,item,*,full):
     return m
 
 
+def reusable(folder,item):
+    if folder.is_symlink() or getattr(folder,'is_junction',lambda:False)():
+        raise ValueError('Linked installed engine path')
+    if not folder.exists():
+        return False
+    if not folder.is_dir():
+        raise ValueError('The installed engine path is not a directory')
+    try:
+        verify(folder,item,full=True)
+    except (ValueError, FileNotFoundError):
+        return False
+    return True
+
+
+def publish_repair(stage,dst):
+    # Stay on the same volume. Keep all bytes of the previous directory,
+    # including any notes, and put it back if publication does not complete.
+    backup=Path(tempfile.mkdtemp(prefix='.damaged-',dir=dst.parent))
+    saved=backup/'engine'
+    try:
+        dst.rename(saved)
+        stage.rename(dst)
+    except BaseException:
+        if saved.exists() and not dst.exists():
+            try:
+                saved.rename(dst)
+            except OSError as error:
+                raise RuntimeError(f'Engine repair could not restore the previous location; old files are at {saved}') from error
+        if not saved.exists():
+            backup.rmdir()
+        raise
+    print(f'[Strata] Previous engine files retained at {saved}',file=sys.stderr,flush=True)
+
+
 def install(root,item,archive):
     from strata_control import updater
-    root=Path(root);dst=location(root,item);root.mkdir(parents=True,exist_ok=True)
-    if dst.exists():
-        verify(dst,item,full=True)
-        return dst
-    # Only our own TemporaryDirectory is cleaned. No updates in place.
-    with tempfile.TemporaryDirectory(prefix='.install-',dir=root) as tmp:
-        stage=Path(tmp)/'engine'; file=Path(archive)
-        if not file.is_file() or file.stat().st_size!=item['size'] or hash_file(file)!=item['sha256']:
-            raise ValueError('Engine archive does not match signed feed')
-        updater.extract(file,stage,item['format'],item['installed_bytes'])
-        verify(stage,item,full=True)
-        try:stage.rename(dst)
-        except FileExistsError:verify(dst,item,full=True)
+    root=Path(root);dst=location(root,item)
+    root.mkdir(parents=True,exist_ok=True)
+    root=root.resolve()
+    dst=root/dst.name
+    with updater.update_lock(root):
+        if reusable(dst,item):
+            return dst
+        # Check the exact signed archive and unpack in a fresh staging folder
+        # before moving the previous installation.
+        with tempfile.TemporaryDirectory(prefix='.install-',dir=root) as tmp:
+            stage=Path(tmp)/'engine'; file=Path(archive)
+            if not file.is_file() or file.stat().st_size!=item['size'] or hash_file(file)!=item['sha256']:
+                raise ValueError('Engine archive does not match signed feed')
+            updater.extract(file,stage,item['format'],item['installed_bytes'])
+            verify(stage,item,full=True)
+            if dst.exists():
+                if not reusable(dst,item):
+                    publish_repair(stage,dst)
+            else:
+                try:stage.rename(dst)
+                except FileExistsError:verify(dst,item,full=True)
     return dst
 
 
@@ -74,8 +116,7 @@ def main():
     if a.action=='download':
         # 'download' is an explicit user action. Reuse a locally verified component.
         dst=location(a.store,item)
-        if dst.exists():
-            verify(dst,item,full=True)
+        if reusable(dst,item):
             path=dst
         else:
             from portable_download import download
