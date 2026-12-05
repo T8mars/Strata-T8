@@ -8,7 +8,7 @@
 
 DeepSeek 使用独立引擎和模型目录，默认完整质量与文本模式。具备完整视觉塔的 pack 可在运行设置中开启 GPU 图片识别；视频与语音融合使用 Qwen。[DeepSeek 安装与路径](docs/DEEPSEEK-T8.zh-CN.md)。
 
-## 新模型（本地 0.2.26 适配）
+## 新模型（0.2.26 附带适配）
 
 **Qwen4-35B-A3B：** 本机已验证 Unsloth `UD-Q4_K_XL` 的两片 GGUF。文本需要两片；图片和抽帧视频另需同一发布的 `mmproj-BF16.gguf`。不要使用 Qwen3.8 或其他家族的投影器。来源：[ModelScope](https://modelscope.cn/models/unsloth/Qwen4-35B-A3B-GGUF) · [Hugging Face 固定修订](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/85a51187d937d87d799be9a10fa30732ee31432c)。
 

@@ -6,7 +6,7 @@
 
 **内置 Python、锁定依赖、NVIDIA/AMD 引擎及运行库。VisionReady 另含视觉权重、配置模板和许可证；主模型与 MTP 独立分发。** 无需安装 Python、Git 或 CUDA Toolkit，仍需兼容显卡驱动。
 
-## 新模型（本地 0.2.26 适配）
+## 新模型（0.2.26 附带适配）
 
 **Qwen4-35B-A3B：** 本机已验证 Unsloth `UD-Q4_K_XL` 的两片 GGUF。文本需要两片；图片和抽帧视频另需同一发布的 `mmproj-BF16.gguf`。不要使用 Qwen3.8 或其他家族的投影器。来源：[ModelScope](https://modelscope.cn/models/unsloth/Qwen4-35B-A3B-GGUF) · [Hugging Face 固定修订](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/85a51187d937d87d799be9a10fa30732ee31432c)。
 
