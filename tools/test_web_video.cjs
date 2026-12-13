@@ -989,6 +989,8 @@ test('third audit truncated final SSE keeps observations and reports the answer 
   ui.context.fetch=async(url,options)=>{
     const body=JSON.parse(options.body);
     if(!body.stream)return original(url,options);
+    ui.fields.pending={...element(),querySelector:()=>element()};
+    ui.context.pending={mode:'queue',text:'wait for completion',images:[],videos:[],files:[]};
     let sent=false;
     return {ok:true,body:{getReader:()=>({read:async()=>{
       if(sent)return {done:true};sent=true;
@@ -996,6 +998,8 @@ test('third audit truncated final SSE keeps observations and reports the answer 
     }})}};
   };
   await ui.run('send()');
+  assert.equal(ui.context.pending?.text,'wait for completion');
+  assert.equal(ui.context.messages.length,2);
   const reply=ui.context.messages.at(-1);
   assert.match(reply.text,/收到一半/);
   assert.match(reply.text,/最终回答连接中断/);
@@ -1898,4 +1902,183 @@ test('interaction audit a late successful parser never clears a newer subtitle d
   };
   await ui.run("prepareVideoSpeech({plan:{start_s:0,end_s:2}},new AbortController().signal,()=>{})");
   assert.equal(ui.fields['video-timed-transcript'].value,'the new draft');
+});
+
+test('model recheck never leaves a different folder marked as verified',async()=>{
+  const ui=setupPage();
+  await ui.run('scan()');
+  ui.nodes['model-path'].value='E:\\new';
+  await ui.run('check()');
+  assert.equal(ui.nodes['check-result'].hidden,false);
+  await ui.nodes.candidates.children[0].querySelector('.candidate-select').onclick();
+  assert.equal(ui.nodes['check-result'].hidden,true);
+  assert.equal(ui.nodes['checked-api-model'].hidden,true);
+});
+
+test('a past prepared folder cannot displace the live model after reload',()=>{
+  const ui=setupPage();
+  ui.run("render({...state,prepared_model:{path:'stale',family:'qwen'}})");
+  assert.equal(ui.nodes['model-path'].value,'E:\\old');
+  ui.run("render({...state,running:false,job:{state:'prepared'},prepared_model:{path:'new',family:'qwen'}})");
+  assert.equal(ui.nodes['model-path'].value,'new');
+});
+
+test('retry after an earlier job error enters only the newly started chat',async()=>{
+  const ui=setupPage();
+  ui.run("render({...state,job:{state:'error',message:'failed',error:'previous failure'}})");
+  ui.nodes['model-path'].value='E:\\new';
+  await ui.run('importSelectedModel()');
+  assert.equal(ui.navigations.length,0);
+  assert.equal(ui.nodes['error-box'].hidden,true);
+  ui.run("render({...state,job:{state:'ready',message:'ready'}})");
+  assert.deepEqual(ui.navigations,['http://127.0.0.1:8080/']);
+});
+
+test('failed to load a saved configuration is visible without launching anything',()=>{
+  const ui=setupPage();
+  ui.run("initialized=false;render({...state,running:false,configured:false,model:null,job:{state:'idle'},configuration_error:'model moved'})");
+  assert.match(ui.nodes['error-detail']?.textContent || '',/model moved/);
+  assert.equal(ui.nodes['error-box'].hidden,false);
+  assert.equal(ui.calls.length,0);
+});
+
+test('a saved DeepSeek tower is not downgraded on first paint or on save',async()=>{
+  const ui=setupPage(false,false,'deepseek41');
+  ui.run("initialized=false; selectedFamily=null; render({...state, model:{family:'deepseek41',vision_available:true,path:'D:/DS'},defaults:{...state.defaults,path:'D:/DS',vision:'gpu'}})");
+  assert.equal(ui.nodes.vision.value,'gpu');
+  const prior=ui.context.fetch;
+  ui.context.fetch=async(url,opt)=>url==='/api/check'?{ok:true,json:async()=>({model:{family:'deepseek41',vision_available:true,path:'D:/DS'}})}:prior(url,opt);
+  await ui.run('importSelectedModel()');
+  assert.equal(ui.calls.find(c=>c.url==='/api/import').body.vision,'gpu');
+  ui.run("applyModelCapabilities({family:'deepseek41',vision_available:false})");
+  assert.equal(ui.nodes.vision.value,'no');
+});
+
+test('HIP and text-only choices cannot submit native video without a reader',()=>{
+  const ui=setupPage();
+  ui.nodes.backend.value='hip';ui.nodes.backend.onchange();
+  ui.run('render(state)');
+  assert.equal(ui.nodes['native-video'].disabled,true);
+  assert.equal(ui.nodes['native-video'].checked,false);
+  ui.nodes.backend.value='cuda';ui.nodes.backend.onchange();
+  ui.nodes.vision.value='no';ui.nodes.vision.onchange();
+  if(!ui.nodes['native-video'].disabled){
+    ui.nodes['native-video'].checked=true;ui.nodes['native-video'].onchange();
+    assert.notEqual(ui.nodes.vision.value,'no');
+  }
+  ui.nodes.vision.value='cpu';ui.nodes.vision.onchange();
+  assert.equal(ui.nodes['native-video'].disabled,false);
+  ui.run("applyModelCapabilities({family:'qwen36'})");
+  assert.equal(ui.nodes['native-video'].disabled,true);
+});
+
+test('engine choices and extension checkboxes freeze during a job and unlock afterwards',()=>{
+  const ui=setupPage();
+  for(const state of ['configuring','starting','updating','ready']){
+    ui.run("render({...state,job:{state:'"+state+"'}})");
+    for(const id of ['q4-mtp','q4-loop','runtime-lane','shape-archive'])
+      assert.equal(ui.nodes[id].disabled,state!=='ready',id);
+  }
+});
+
+test('API save status tracks completion and recovery instead of showing indefinite progress',async()=>{
+  for(const error of [null,'old service restored']){
+    const ui=setupPage();
+    await ui.nodes['network-form'].onsubmit({preventDefault(){}});
+    ui.run("render({...state,job:{state:'starting'}})");
+    assert.match(ui.nodes['network-save-status'].textContent,/正在/);
+    ui.run("render({...state,job:{state:'ready',message:'done',error:"+JSON.stringify(error)+"}})");
+    assert.match(ui.nodes['network-save-status'].textContent,error?/未应用|失败/:/已保存/);
+  }
+});
+
+test('late status and repeated click cannot interrupt an API save',async()=>{
+  const ui=setupPage(), queue=[];
+  ui.context.setTimeout=()=>1;ui.context.clearTimeout=()=>{};
+  ui.context.fetch=async url=>new Promise(resolve=>queue.push({url,resolve}));
+  const poll=ui.run('poll()');
+  const submit=()=>ui.nodes['network-form'].onsubmit({preventDefault(){}});
+  const save=submit();submit();
+  assert.deepEqual(queue.map(v=>v.url),['/api/status','/api/network']);
+  queue[1].resolve({ok:true,json:async()=>({accepted:true})});await save;
+  const older=ui.run("({...state,job:{state:'ready',message:'previous'}})");
+  queue[0].resolve({ok:true,json:async()=>older});await poll;
+  assert.equal(ui.nodes['save-network'].disabled,true);
+});
+
+test('source frames do not claim a preset rate and user presets exit source mode',()=>{
+  for(const choice of ['8','32','64','dense24','dense30','single']){
+    const {fields:f,run}=videoPage();
+    f['video-mode'].value='frames';f['video-duration'].value='12';
+    f['video-preset'].value='dense24';f['video-preset'].onchange();
+    f['video-strategy'].value='source';f['video-strategy'].onchange();
+    assert.equal(f['video-preset'].value,'custom');
+    assert.doesNotMatch(f['video-sampling-status'].textContent,/288/);
+    const field=f[choice==='single'?'video-processing':'video-preset'];
+    field.value=choice;field.onchange();
+    const options=run('videoSamplingOptions()');
+    assert.equal(options.sampling_strategy,undefined);
+    assert.equal(f['video-fps'].disabled,false);
+    assert.equal(!!options.segmented,choice.startsWith('dense'));
+    if(/^\d+$/.test(choice))assert.equal(options.max_frames,Number(choice));
+  }
+});
+
+test('single-pass estimates respect preset and native segment caps',()=>{
+  const {fields:f,run}=videoPage();
+  f['video-duration'].value='12';
+  f['video-preset'].value='64';f['video-preset'].onchange();
+  assert.doesNotMatch(f['video-sampling-status'].textContent,/48 帧/);
+  assert.match(f['video-sampling-status'].textContent,/16 帧/);
+  f['video-mode'].value='frames';
+  f['video-preset'].value='8';f['video-preset'].onchange();
+  assert.match(f['video-sampling-status'].textContent,/8 帧/);
+  assert.doesNotMatch(f['video-sampling-status'].textContent,/12 帧/);
+  f['video-preset'].value='dense24';f['video-preset'].onchange();
+  assert.match(f['video-sampling-status'].textContent,/288 帧/);
+  assert.equal(run('videoSamplingOptions().segmented'),true);
+});
+
+test('source indexing cannot be blocked by a disabled invalid manual rate',()=>{
+  for (const stale of ['', '0', '125']) {
+    const {fields:f,run}=videoPage();
+    f['video-fps'].value=stale;
+    f['video-strategy'].value='source';
+    f['video-strategy'].onchange();
+    assert.equal(f['video-fps'].disabled,true);
+    assert.equal(run('videoSamplingOptions().sampling_strategy'),'source');
+  }
+});
+
+test('checking continuity enables segments; one-shot mode clears it',()=>{
+  const {fields:f,run}=videoPage();
+  f['video-continuity'].checked=true;
+  f['video-continuity'].onchange?.();
+  assert.equal(run('videoSamplingOptions().continuity'),true);
+  assert.equal(f['video-processing'].value,'segmented');
+  f['video-processing'].value='single';f['video-processing'].onchange();
+  assert.equal(f['video-continuity'].checked,false);
+  f['video-continuity'].checked=true;f['video-continuity'].onchange();
+  f['video-preset'].value='32';f['video-preset'].onchange();
+  assert.equal(f['video-continuity'].checked,false);
+});
+
+test('an older directory list does not replace a newer manual scan',async()=>{
+  const ui=setupPage(), requests=[];
+  ui.context.fetch=()=>new Promise(resolve=>requests.push(resolve));
+  const first=ui.run('scan()'),now=ui.run('scan()');
+  const list=label=>({ok:true,json:async()=>({models:[{path:label,label}]})});
+  requests[1](list('new')); await now;
+  requests[0](list('old')); await first;
+  assert.equal(ui.nodes.candidates.children[0].dataset.path,'new');
+});
+
+test('repeated sampling leaves the latest inline coverage, not a stack of blocking notices',async()=>{
+  const ui=videoPage();
+  await ui.run("addVideo({name:'clip.mp4',size:100})");
+  await ui.run('addVideo(attachments[0].file,attachments[0])');
+  assert.equal(ui.run('attachments.length'),1);
+  assert.equal(ui.notices.length,0);
+  ui.run('updateVideoSampling()');
+  assert.match(ui.fields['video-sampling-status'].textContent,/分析范围/);
 });

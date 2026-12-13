@@ -652,6 +652,8 @@ class ModelSetup:
         with self.lock:
             if self.closed.is_set() or self.job['state'] in ('preparing','configuring','starting','stopping','updating'):
                 raise SetupError('请先完成当前操作，再安装引擎。')
+            # Both job types end in 'prepared'. Only a model download may select a folder.
+            self.prepared_model = None
             self.set_job('preparing','正在校验并安装 '+plan['name']+'，仅安装引擎，不下载模型。')
             self._start_job(self._install_engine,(args,))
 

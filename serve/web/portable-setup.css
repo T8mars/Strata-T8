@@ -5,3 +5,11 @@
 .candidate{cursor:default}.candidate-select{display:block;width:100%;border:0;background:none;padding:0;color:inherit;text-align:left;font:inherit;cursor:pointer}.candidate-select:focus-visible{outline:2px solid #0b756f;outline-offset:4px;border-radius:3px}.candidate-api-label{font-size:12px;color:#607571;font-weight:400;margin:10px 0 5px}.candidate-id-row{display:flex;gap:8px;align-items:center}.candidate-id-row .candidate-api-id{min-width:0;font:12px Consolas,monospace;padding:8px;min-height:36px;user-select:text}.candidate-copy{font-size:12px;min-height:36px;padding:7px 10px}.candidate-copy-status:not(:empty){margin-top:6px}
 .running-notice{padding:12px 14px;background:#eaf5f2;border:1px solid #bdded5;border-radius:10px;color:#175c52;font-size:14px;line-height:1.6}.candidate.selected{border-color:#0b756f;background:#eaf5f2;box-shadow:inset 0 0 0 1px #0b756f}
 .byline{font-size:12px;font-weight:500;letter-spacing:0;color:#607571}.release-card{margin-top:24px}.release-card h2{font-size:16px}.release-card .directory-actions{align-items:center;flex-wrap:wrap}.resource-links{display:flex;flex-wrap:wrap;gap:10px 20px}.resources{margin-top:18px}.resources nav{padding-top:12px}@media(max-width:500px){.brand{gap:7px;font-size:20px}.byline{font-size:11px}.topbar{padding:0 16px}}
+
+/* A long model identifier must not widen the grid over the API / service column. */
+.layout > *, .side > *, .candidates, .candidate, .fields > * { min-width: 0; }
+.candidate-select, .card { overflow-wrap: anywhere; }
+.step { flex: none; white-space: nowrap; }
+.fields select, .model-card select { min-width: 0; max-width: 100%; }
+.error-box { margin-block: 12px; padding: 12px 14px; }
+.error-box pre { margin: 4px 0 0; }

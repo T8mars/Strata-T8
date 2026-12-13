@@ -428,6 +428,17 @@ HTTPServer(('127.0.0.1',int(sys.argv[1])),H).serve_forever()
         for path in ('','   ','""','x\x00y','x\ny'):
             self.assertEqual(self.request('/api/check',{'path':path})[0],400)
 
+    def test_engine_only_job_cannot_reselect_a_previously_prepared_model(self):
+        self.app.prepared_model = {'path':'old-model', 'family':'qwen'}
+        plan = {'shape':'engine','name':'offline-test','backend':'cuda','variant':'cuda13','sha256':'a'*64}
+        with mock.patch.object(self.app,'engine_plan',return_value=plan), \
+             mock.patch.object(self.app,'_start_job') as start:
+            self.app.prepare_engine({'path':'other-model', 'backend':'cuda', 'accept':True,
+                                     'archive':'','sha256':plan['sha256']})
+            start.assert_called_once()
+        self.app.set_job('prepared','引擎已校验。')
+        self.assertIsNone(self.app.snapshot()['prepared_model'])
+
     def test_prepared_model_is_detected_and_validated_offline(self):
         data = self.model()
         with mock.patch('urllib.request.urlopen',side_effect=AssertionError('No downloads')):

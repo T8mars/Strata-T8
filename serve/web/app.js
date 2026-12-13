@@ -145,6 +145,7 @@ async function loadHealth() {
     $('video-sampling').hidden = !modes.includes('frames');
     videoFrameLimit = Math.min(64, videoStatus.capabilities?.video?.limits?.max_frames || 64);
     videoSegmentLimit = Math.min(16, videoStatus.capabilities?.video?.limits?.max_segment_frames || 16, videoFrameLimit);
+    updateVideoSampling();
     if (health.portable_model_settings) $('video-mode').title = modes.includes('native') ? '选择视频分析模式' : '原生视频需在模型设置的运行设置中启用 NVIDIA 原生双帧视频分析';
     const displayModel = typeof health.portable_model_label === 'string' ? health.portable_model_label : health.model;
     $("chat-empty-sub").textContent = `${displayModel} runs on this PC. Nothing leaves it.`;
@@ -1549,10 +1550,18 @@ function updateVideoSampling() {
   for (const id of ['video-source-reuse','video-save-progress','video-continuity','video-strategy','video-task-refresh']) if($(id))$(id).disabled=locked;
   $('video-resample').hidden = !video?.file || !!video?.task;
   const duration = Number($('video-duration').value), fps = Number($('video-fps').value);
-  const nativeSingleLimit = $('video-mode').value === 'native' && $('video-processing').value !== 'segmented' &&
-    $('video-strategy')?.value !== 'source' && Number($('video-max-frames').value) > videoSegmentLimit
-    ? `当前原生单段最多 ${videoSegmentLimit} 帧；需要更多帧时请选择全程分段。` : '';
-  const estimate = (duration > 0 && fps > 0 ? `已选 ${duration} 秒 × ${fps} 帧/秒，预计约 ${Math.ceil(duration * fps)} 帧。` : '') + nativeSingleLimit;
+  const segmented = $('video-processing').value === 'segmented' || $('video-save-progress')?.checked || $('video-strategy')?.value === 'source';
+  const limit = Math.min(Number($('video-max-frames').value), $('video-mode').value === 'native' ? videoSegmentLimit : videoFrameLimit);
+  let estimate = '';
+  if ($('video-strategy')?.value === 'source') {
+    if (!video?.plan?.source_rate) estimate = '按原视频的实际帧率逐帧分析，读取视频后确定帧数。';
+  } else if (duration > 0 && fps > 0) {
+    const frames = Math.ceil(duration * fps);
+    estimate = !segmented && frames > limit
+      ? '已选 ' + duration + ' 秒，单次最多观察 ' + limit + ' 帧。'
+      : '已选 ' + duration + ' 秒 × ' + fps + ' 帧/秒，预计约 ' + frames + ' 帧。';
+  } else if (!segmented) estimate = '单次最多观察 ' + limit + ' 帧。';
+  const guidance = segmented ? '逐段观察后汇总。' : '需要更多帧可选择全程分段。';
   const audioHint=video?.task ? (video.task.state.speech ? '恢复时使用已保存的时标对白。' :
     video.task.config.asr ? '恢复时按该任务的语音设置转录。' : '该任务未启用对白分析。') :
     $('video-timed-transcript').value.trim() ? '发送时将使用提供的时标字幕。' :
@@ -1560,7 +1569,8 @@ function updateVideoSampling() {
   let changed=false;
   try { changed=!!video && videoParametersChanged(video); } catch(e) { changed=!!video; }
   $('video-sampling-status').textContent = videoUploadError || (pending ? '正在读取视频并准备采样…' : video ?
-    videoCoverageText(video) + (changed ? '。参数已更改，发送时自动按当前设置重新采样。' : '。修改参数后发送会自动重新采样。') + estimate + audioHint : estimate + '全程分段会自动计算帧数，逐段观察后汇总；时长留空分析整个视频。'+audioHint);
+    videoCoverageText(video) + (changed ? '。参数已更改，发送时自动重新采样。' + estimate : video.task ? '。' : '。修改参数后发送会自动重新采样。') + audioHint :
+    estimate + guidance + '时长留空分析至片尾。' + audioHint);
 }
 function rememberVideoSampling(sampling) {
   store.set('video_sampling', {...sampling, ui_version:2, ui_max_frames:Number($('video-max-frames').value)});
@@ -1585,14 +1595,23 @@ function markVideoPreset() {
   const pairs = {'8': 1, '32': 2, '64': 4};
   const frames = $('video-max-frames').value;
   const fps = Number($('video-fps').value);
+  if ($('video-strategy')?.value === 'source') { $('video-preset').value = 'custom'; return; }
   $('video-preset').value = $('video-processing').value === 'segmented' ? (fps === 24 ? 'dense24' : fps === 30 ? 'dense30' : 'custom') : pairs[frames] === fps ? frames : 'custom';
+}
+function selectSinglePass() {
+  $('video-processing').value = 'single';
+  $('video-save-progress').checked = false;
+  $('video-continuity').checked = false;
+  if ($('video-strategy')?.value === 'source') $('video-strategy').value = 'uniform';
 }
 markVideoPreset();
 $('video-preset').onchange = () => {
   const frames = $('video-preset').value;
+  // A fixed-rate preset and indexing every source frame are mutually exclusive.
+  if (frames !== 'custom' && $('video-strategy')?.value === 'source') $('video-strategy').value = 'uniform';
   if (frames.startsWith('dense')) { $('video-processing').value = 'segmented'; $('video-max-frames').value = videoSegmentLimit; $('video-fps').value = frames === 'dense24' ? 24 : 30; }
   else if (frames !== 'custom') {
-    $('video-processing').value = 'single'; $('video-save-progress').checked = false;
+    selectSinglePass();
     $('video-max-frames').value = frames; $('video-fps').value = {'8':1,'32':2,'64':4}[frames];
   }
   saveVideoSampling();
@@ -1603,16 +1622,22 @@ for (const id of ['video-fps','video-start','video-duration']) $(id).oninput = $
   markVideoPreset(); saveVideoSampling(); updateVideoSampling();
 };
 if ($('video-strategy')) $('video-strategy').onchange = () => {
-  if ($('video-strategy').value === 'source') { $('video-processing').value='segmented'; $('video-max-frames').value=videoSegmentLimit; }
+  if ($('video-strategy').value === 'source') {
+    // Indexing uses source timestamps, but the transport still requires a valid FPS.
+    const fps = Number($('video-fps').value);
+    if (!(fps > 0 && fps <= 120)) $('video-fps').value = 1;
+    $('video-processing').value = 'segmented'; $('video-max-frames').value = videoSegmentLimit;
+  }
   markVideoPreset(); saveVideoSampling(); updateVideoSampling();
 };
 $('video-processing').onchange = () => {
   if ($('video-processing').value === 'segmented') $('video-max-frames').value = videoSegmentLimit;
-  else $('video-save-progress').checked = false;
+  else selectSinglePass();
   markVideoPreset(); saveVideoSampling(); updateVideoSampling();
 };
-$('video-save-progress').onchange = () => {
-  if ($('video-save-progress').checked) $('video-processing').value = 'segmented';
+$('video-source-reuse').onchange = updateVideoSampling;
+for (const id of ['video-save-progress','video-continuity']) $(id).onchange = () => {
+  if ($(id).checked) $('video-processing').value = 'segmented';
   markVideoPreset(); saveVideoSampling(); updateVideoSampling();
 };
 $('video-resample').onclick = () => { const video = attachments.find(a => a.kind === 'video'); if (video?.file) addVideo(video.file, video); };
@@ -1862,14 +1887,14 @@ async function addVideo(file, replace = null, signal = null) {
       createdSource=null;
       showVideoSpeech(null);
       $('video-asr-status').textContent=$('video-timed-transcript').value.trim() ? '已提供时标字幕，请确认它对应当前视频。' : $('video-asr-enabled').checked ? '发送后转录当前视频所选范围。' : '自动转录已关闭。';
-      toast('info', segmented ? '视频已准备好，发送后逐段分析' : '视频采样完成', videoCoverageText(result));
+      // The live attachment reports the latest coverage. Stacked notices obscure Send.
     }
   } catch (error) {
     const index = attachments.indexOf(pending);
     if (index >= 0) {
       if (!controller.signal.aborted && error.name !== 'AbortError') {
         videoUploadError = `视频上传失败：${error.message}`;
-        toast('warn', 'Video could not be sampled', error.message);
+        // renderAttachments exposes the failure as an inline alert with a retry path.
       }
       // Stopping Send keeps the old attachment; removing its pending chip doesn't.
       if (replace && (!controller.signal.aborted || signal?.aborted)) attachments.splice(index, 1, replace);
@@ -1936,6 +1961,7 @@ if ($('video-task-refresh')) $('video-task-refresh').onclick=async()=>{
           $('video-duration').value=sampling.end_s===undefined?'':sampling.end_s-(sampling.start_s||0);$('video-processing').value='segmented';
           $('video-max-frames').value=sampling.max_frames+(sampling.continuity?1:0);
           $('video-mode').value=config.mode;$('video-strategy').value=sampling.sampling_strategy||'uniform';
+          markVideoPreset();
           $('video-continuity').checked=!!sampling.continuity;$('video-save-progress').checked=true;
           $('video-source-reuse').checked=true;
           $('video-timed-transcript').value='';$('input').value=config.question;
@@ -2022,8 +2048,9 @@ function renderAttachments() {
     const c = document.createElement("span");
     c.className = a.kind.startsWith('video') ? 'chip chip--video' : 'chip';
     c.innerHTML = icon(a.kind === "file" ? "attach" : "image", "st-icon st-icon--sm");
+    if (a.kind === 'video') c.setAttribute('role', 'status');
     const coverage = a.analysis?.coverage || a.manifest?.coverage;
-    c.append(a.name + (coverage ? ` · ${videoCoverageText(a)}` : ''));
+    c.append((a.kind === 'video' ? '已就绪 · ' : '') + a.name + (coverage ? ` · ${videoCoverageText(a)}` : ''));
     const x = document.createElement("button");
     x.type = "button"; x.className = "st-btn st-btn--icon"; x.setAttribute("aria-label", tr("file.remove", "Remove"));
     x.innerHTML = icon("trash");

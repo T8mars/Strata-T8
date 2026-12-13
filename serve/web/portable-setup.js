@@ -2,10 +2,12 @@
 const $ = id => document.getElementById(id);
 const token = document.querySelector('meta[name="strata-setup-token"]').content;
 let initialized = false, redirect = new URLSearchParams(location.search).get("enter") === "1", state = null, polling = false, choosing = false, preparedPath = null;
-let updateStartedAt = 0, updateRequestSerial = 0, updatePosting = false;
+let updateStartedAt = 0, statusRevision = 0, updatePosting = false;
+let networkPosting = false, networkApplying = false;
+let modelHasVision = false;
 let selectedFamily = null, qwenSettings = null, shapeSelected = false, q4Temporal = false, previousModelId = null;
 let confirmedPort = null, confirmedScope = 'local';
-let checkedModelPath = null, modelCheckSerial = 0, backupListSerial = 0;
+let checkedModelPath = null, modelCheckSerial = 0, scanSerial = 0, backupListSerial = 0;
 async function api(path, body) {
   const options = {headers: {"X-Strata-Setup-Token": token}, cache: "no-store"};
   if (body !== undefined) { options.method = "POST"; options.headers["Content-Type"] = "application/json"; options.body = JSON.stringify(body); }
@@ -20,8 +22,19 @@ async function api(path, body) {
     return result;
   } finally { if (timer !== null) clearTimeout(timer); }
 }
-function fail(error) { $("error-detail").textContent = error.message || String(error); $("error-box").hidden = false; }
+function fail(error, before = 'log-box') {
+  const box = $('error-box');
+  $(before).before?.(box);
+  $('error-detail').textContent = error.message || String(error);
+  box.hidden = false;
+}
 function clearError() { $("error-box").hidden = true; }
+function resetModelCheck() {
+  modelCheckSerial++;
+  $('check-result').hidden = true;
+  renderCheckedModelId();
+  clearError();
+}
 function markSelectedModel() {
   refreshEngineControls();
   if (checkedModelPath && checkedModelPath !== $("model-path").value.trim()) renderCheckedModelId();
@@ -131,10 +144,8 @@ function render(current) {
     $("browse").hidden = !current.folder_picker;
     $("download-path").value = d.path || "";
     $('api-scope').value = confirmedScope = current.network?.scope === 'lan' ? 'lan' : 'local';
-    for (const option of $("vision").options) if (["gpu", "cpu"].includes(option.value)) {
-      option.disabled = current.model?.family === 'deepseek41'
-        ? option.value === 'cpu' || !current.model.vision_available : current.model?.shape_engine
-        ? option.value === 'gpu' || !current.model.vision_available : !current.vision_available;
+    if (current.configuration_error && !current.job.error) {
+      fail('上次保存的配置无法读取，请检查模型目录和 API 设置。\n' + current.configuration_error, 'candidates');
     }
     initialized = true;
   }
@@ -152,30 +163,37 @@ function render(current) {
     confirmedScope = actualScope;
   }
   const busy = setupJobBusy(current);
-  if (busy) backupListSerial++;
-  const blocked = busy || choosing;
+  const blocked = busy || choosing || networkPosting;
+  if (blocked) backupListSerial++;
+  if (networkApplying && !busy) {
+    networkApplying = false;
+    $('network-save-status').textContent = current.job.error || current.job.state === 'error'
+      ? 'API 设置未应用，请查看服务状态和错误详情。'
+      : 'API 访问设置已保存。' + (current.running ? '服务已重新启动。' : '启动模型服务后生效。');
+  }
   for (const id of ['api-scope','network-key','generate-network-key','copy-network-key','clear-network-key','save-network']) $(id).disabled = blocked;
   $('clear-network-key').disabled = blocked || $('api-scope').value === 'lan';
   $('network-key-status').textContent = current.network?.api_key_configured ? '已有密钥；页面不回显。留空保留，填写新值则替换。' : '尚未设置密钥。局域网模式必须先设置。';
   for (const id of ["model-path", "browse", "check", "scan", "port", "context", "backend", "vision", "native-video", "deepseek-speed", "save"]) $(id).disabled = blocked;
-  if ((shapeSelected && !q4Temporal) || selectedFamily === 'deepseek41' || (!$('runtime-lane-field')?.hidden && $('runtime-lane')?.value === 'standard')) $('native-video').disabled = true;
+  for (const id of ['runtime-lane', 'q4-mtp', 'q4-loop', 'shape-archive']) if ($(id)) $(id).disabled = blocked;
+  syncVisionControls();
   for (const id of ["download-path", "download-consent", "prepare"]) $(id).disabled = blocked || current.running;
   for (const button of $("candidates").querySelectorAll(".candidate-select")) button.disabled = blocked;
   $("running-notice").hidden = !current.running;
   $("save").textContent = current.running ? "保存并切换模型" : "保存并进入";
   markSelectedModel();
-  $("start").hidden = !current.configured || current.running; $("start").disabled = busy;
-  $("stop").hidden = !current.running; $("stop").disabled = busy;
+  $("start").hidden = !current.configured || current.running; $("start").disabled = blocked;
+  $("stop").hidden = !current.running; $("stop").disabled = blocked;
   const badges = {idle: "待设置", preparing: "准备模型", prepared: "模型已准备", configuring: "保存配置", starting: "正在启动", stopping: "正在停止", updating: "正在更新", ready: "已就绪", error: "需要处理"};
   $("status-badge").textContent = badges[current.job.state] || "待设置"; $("status-badge").dataset.state = current.job.state;
   $("status-message").textContent = current.job.message;
   const update = current.update;
   $("update-message").textContent = current.job.state === 'updating' ? current.job.message :
     update ? update.message + (!update.supported ? ' 源码仓库请使用 Git 更新。' : '') : '重启此启动器后可检查版本更新。';
-  $("update-check").disabled = busy || update?.state === 'checking' || !update;
-  $("update-start").disabled = busy || !update?.supported || update.state !== 'ready' || !update.available;
-  if ($('backup-list')) $('backup-list').disabled = busy;
-  for (const button of $('backup-versions')?.querySelectorAll('.backup-restore') || []) button.disabled = busy || button.dataset.restoreAvailable !== 'true';
+  $("update-check").disabled = blocked || update?.state === 'checking' || !update;
+  $("update-start").disabled = blocked || !update?.supported || update.state !== 'ready' || !update.available;
+  if ($('backup-list')) $('backup-list').disabled = blocked;
+  for (const button of $('backup-versions')?.querySelectorAll('.backup-restore') || []) button.disabled = blocked || button.dataset.restoreAvailable !== 'true';
   if (current.job.state === 'updating') { redirect = false; if (!updateStartedAt) updateStartedAt = Date.now(); }
   else updateStartedAt = 0;
   $("current-model").textContent = current.model ? current.model.label + " · " + current.model.path : "尚未连接模型";
@@ -183,14 +201,16 @@ function render(current) {
   renderApiConnection(current, chat);
   renderModelIds();
   $("enter-chat").hidden = !chat; if (chat) $("enter-chat").href = chat;
-  if (current.job.error) {
+  if (current.job.error && !choosing && !networkPosting) {
     redirect = false;
-    fail(current.job.error);
+    fail(current.job.error, 'current-model');
   }
   $("log-box").hidden = !current.log_tail; $("log-detail").textContent = current.log_tail || "";
-  if (current.prepared_model && current.prepared_model.path !== preparedPath) {
+  if (current.job.state !== 'prepared') preparedPath = null;
+  else if (current.prepared_model && !current.running && current.prepared_model.path !== preparedPath) {
+    resetModelCheck();
     preparedPath = current.prepared_model.path; $("model-path").value = preparedPath; $("check-result").hidden = false;
-    markSelectedModel();
+    applyModelCapabilities(current.prepared_model); markSelectedModel();
     $("check-result").textContent = "模型已准备好，可保存设置并进入。";
   }
   if (first && redirect && current.configured && !current.running && current.job.state === "idle") {
@@ -201,8 +221,11 @@ function render(current) {
 async function poll() {
   if (polling) return;
   polling = true;
-  const serial = updateRequestSerial, duringPost = updatePosting;
-  const fresh = () => !duringPost && !updatePosting && serial === updateRequestSerial;
+  // A status response that predates a write must not unlock controls or redirect into the old service.
+  const serial = statusRevision;
+  const pending = () => updatePosting || networkPosting || choosing;
+  const duringPost = pending();
+  const fresh = () => !duringPost && !pending() && serial === statusRevision;
   try { const current = await api("/api/status"); if (fresh()) render(current); }
   catch (e) {
     if (fresh()) {
@@ -228,7 +251,7 @@ async function reconnectAfterUpdate() {
 async function requestUpdate(path, body, message) {
   if (updatePosting) return;
   updatePosting = true;
-  updateRequestSerial++;
+  statusRevision++;
   const previous = state;
   if (state) render({...state,job:{state:'updating',message}});
   try { await api(path,body); }
@@ -242,9 +265,12 @@ async function requestUpdate(path, body, message) {
   } finally { updatePosting = false; }
 }
 async function scan() {
+  const serial = ++scanSerial;
   clearError();
   try {
-    const result = await api("/api/models"); const container = $("candidates"); container.replaceChildren(); container.hidden = false;
+    const result = await api("/api/models");
+    if (serial !== scanSerial) return;
+    const container = $("candidates"); container.replaceChildren(); container.hidden = false;
     if (!result.models.length) { container.textContent = "未在程序附近发现完整模型，请选择模型所在文件夹。"; return; }
     let index = 0;
     for (const model of result.models) {
@@ -266,9 +292,10 @@ async function scan() {
         copy.onclick = () => copyModelField(field, status);
         row.append(field, copy); card.append(label, row, status);
       }
-      button.disabled = choosing || !!(state && ['preparing', 'configuring', 'starting', 'stopping', 'updating'].includes(state.job.state));
+      button.disabled = choosing || networkPosting || setupJobBusy(state);
       button.onclick = async () => {
-        if (choosing || (state && ["preparing", "configuring", "starting", "stopping"].includes(state.job.state))) return;
+        if (choosing || networkPosting || setupJobBusy(state)) return;
+        resetModelCheck();
         $("model-path").value = model.path; applyModelCapabilities(model); markSelectedModel();
         if (state?.running && state.model?.path?.toLowerCase() === model.path.toLowerCase()) return;
         await importSelectedModel();
@@ -277,7 +304,7 @@ async function scan() {
     }
     markSelectedModel();
     renderModelIds();
-  } catch (e) { fail(e); }
+  } catch (e) { if (serial === scanSerial) fail(e, 'candidates'); }
 }
 async function check() {
   clearError();
@@ -293,28 +320,41 @@ async function check() {
     $("check-result").hidden = false;
     return true;
   } catch (e) {
-    if (fresh()) { $("check-result").hidden = true; renderCheckedModelId(); fail(e); }
+    if (fresh()) { $("check-result").hidden = true; renderCheckedModelId(); fail(e, 'candidates'); }
     return false;
   }
 }
+function syncVisionControls() {
+  const ds = selectedFamily === 'deepseek41';
+  const hip = $('backend').value === 'hip';
+  const regular = !shapeSelected && (!selectedFamily || selectedFamily === 'qwen');
+  const standard = regular && $('runtime-lane')?.value === 'standard';
+  const available = ds || shapeSelected ? modelHasVision : regular && !hip && !!state?.vision_available;
+  for (const option of $('vision').options) {
+    if (option.value === 'gpu') option.disabled = !available || shapeSelected;
+    if (option.value === 'cpu') option.disabled = !available || ds;
+  }
+  for (const option of $('backend').options) if (option.value === 'hip') option.disabled = ds;
+  if (!available && ['gpu','cpu'].includes($('vision').value)) $('vision').value = 'no';
+  const canUseNative = !hip && !standard && available && (regular || q4Temporal);
+  if (!canUseNative) $('native-video').checked = false;
+  $('native-video').disabled = !canUseNative || choosing || networkPosting || setupJobBusy(state);
+}
 function applyModelCapabilities(model) {
+  modelHasVision = !!model.vision_available;
   $('deepseek-options').hidden = model.family !== 'deepseek41';
   if (model.family === 'deepseek41') {
     if (selectedFamily && selectedFamily !== 'deepseek41') {
       qwenSettings = {context:$('context').value, vision:$('vision').value, native:$('native-video').checked, backend:$('backend').value};
     }
     $('context').value = String(Math.min(Number($('context').value) || 8192, 8192));
-      if (!model.vision_available || selectedFamily !== 'deepseek41' || $('vision').value === 'cpu') $('vision').value = 'no';
-      for (const option of $('vision').options) {
-        if (option.value === 'gpu') option.disabled = !model.vision_available;
-        if (option.value === 'cpu') option.disabled = true;
-      }
-      $('native-video').checked = false; $('backend').value = 'cuda';
+    // Preserve an existing DeepSeek GPU tower, but never inherit Qwen's reader on a switch.
+    if (!modelHasVision || (initialized && selectedFamily !== 'deepseek41') || $('vision').value === 'cpu') $('vision').value = 'no';
+    $('native-video').checked = false; $('backend').value = 'cuda';
   } else if (selectedFamily === 'deepseek41') {
     const saved = qwenSettings || {context:'32768', vision:state?.vision_available ? 'auto' : 'no', native:false, backend:'auto'};
     $('context').value = saved.context; $('vision').value = saved.vision;
     $('native-video').checked = saved.native; $('backend').value = saved.backend;
-    for (const option of $('vision').options) if (['gpu','cpu'].includes(option.value)) option.disabled = !state?.vision_available;
   }
   if ($('q4-sidecars')) $('q4-sidecars').hidden = model.family !== 'qwen4-35b-a3b' || model.qwen4_sidecars === false;
   shapeSelected = !!model.shape_engine;
@@ -338,35 +378,32 @@ function applyModelCapabilities(model) {
     if ($('vision').value === 'gpu') $('vision').value = model.vision_available ? 'cpu' : 'no';
     if (!model.vision_available) $('vision').value = 'no';
   }
-  if (model.family !== 'deepseek41') {
-    for (const option of $('vision').options) if (['gpu','cpu'].includes(option.value))
-      option.disabled = shapeSelected ? option.value === 'gpu' || !model.vision_available : !state?.vision_available;
-  }
-  $('native-video').disabled = (shapeSelected && !q4Temporal) || standard || model.family === 'deepseek41';
   selectedFamily = model.family || 'qwen'; // Older launchers omit the family for Qwen cards.
+  syncVisionControls();
   refreshEngineControls();
 }
-$("model-path").oninput = () => { modelCheckSerial++; $("check-result").hidden = true; renderCheckedModelId(); markSelectedModel(); clearError(); };
+$("model-path").oninput = () => { resetModelCheck(); markSelectedModel(); };
 $("scan").onclick = scan; $("check").onclick = check;
 $("browse").onclick = async () => {
   clearError(); choosing = true; if (state) render(state); let selected = false;
-  try { const result = await api('/api/browse', {}); if (result.path) { $("model-path").value = result.path; markSelectedModel(); selected = await check(); } }
+  try { const result = await api('/api/browse', {}); if (result.path) { resetModelCheck(); $("model-path").value = result.path; markSelectedModel(); selected = await check(); } }
   catch (e) { fail(e); }
   finally { choosing = false; if (state) render(state); }
   if (selected) await importSelectedModel();
 };
 $("backend").onchange = () => {
   if ($("backend").value === "hip") { $("vision").value = "no"; $("native-video").checked = false; }
+  syncVisionControls();
   refreshEngineControls();
 };
 $("vision").onchange = () => { if ($("vision").value === "no") $("native-video").checked = false; };
 $("native-video").onchange = () => {
-  if ($("native-video").checked && q4Temporal && $("vision").value === "no") $("vision").value = "cpu";
+  if ($("native-video").checked && $("vision").value === "no") $("vision").value = q4Temporal ? "cpu" : "auto";
 };
 async function importSelectedModel() {
-  if (choosing || !$("model-form").reportValidity()) return;
-  modelCheckSerial++;
-  clearError(); redirect = true; choosing = true; if (state) render(state);
+  if (choosing || networkPosting || setupJobBusy(state) || !$("model-form").reportValidity()) return;
+  modelCheckSerial++; statusRevision++;
+  clearError(); redirect = false; choosing = true; if (state) render(state);
   try {
     const checked = await api('/api/check', {path:$('model-path').value.trim()});
     applyModelCapabilities(checked.model);
@@ -397,7 +434,8 @@ async function importSelectedModel() {
     }
     confirmedPort = payload.port;
     render(await api('/api/status'));
-  } catch (error) { redirect = false; fail(error); }
+    redirect = !state.job.error;
+  } catch (error) { redirect = false; fail(error, 'candidates'); }
   finally { choosing = false; if (state) render(state); }
 }
 $("model-form").onsubmit = async e => { e.preventDefault(); await importSelectedModel(); };
@@ -412,7 +450,7 @@ $("update-start").onclick = async () => {
 if ($('backup-list')) $('backup-list').onclick=async()=>{
   if (setupJobBusy(state)) return;
   const list=$('backup-versions'), serial=++backupListSerial;
-  const fresh=()=>serial===backupListSerial && !setupJobBusy(state);
+  const fresh=()=>serial===backupListSerial && !choosing && !networkPosting && !setupJobBusy(state);
   clearError();
   try {
     const result=await api('/api/update/backups',{});
@@ -447,13 +485,23 @@ $('generate-network-key').onclick = () => {
 };
 $('copy-network-key').onclick = () => copyModelField($('network-key'),$('network-save-status'));
 $('network-form').onsubmit = async e => {
-  e.preventDefault();clearError();$('save-network').disabled=true;
+  e.preventDefault();
+  if (!state || networkPosting || choosing || setupJobBusy(state)) return;
+  networkPosting = true; statusRevision++;
+  render(state); clearError();
+  $('network-save-status').textContent = '正在保存 API 访问设置…';
   try {
     await api('/api/network',{scope:$('api-scope').value,api_key:$('network-key').value,clear_api_key:$('clear-network-key').checked});
     $('network-key').value='';$('clear-network-key').checked=false;
+    networkApplying = true;
     $('network-save-status').textContent='正在应用访问设置；已运行的模型服务会自动重启。';
     render({...state,job:{state:'configuring',message:'正在应用 API 访问设置…'}});
-  } catch(e) { fail(e);$('save-network').disabled=false; }
+  } catch(e) {
+    $('network-save-status').textContent = 'API 设置未保存。';
+    fail(e, 'network-save-status');
+  } finally {
+    networkPosting = false; render(state);
+  }
 };
 const asrFields = ['model_dir','vad_dir','quantization','device','language','context','audio_track','channel','offset_ms'];
 const asrElement = key => $('asr-'+key.replaceAll('_','-'));
@@ -513,7 +561,7 @@ let plannedEngine = null, engineSelection = '', enginePlanSerial = 0, enginePost
 function engineInputs() {
   return {path:$('model-path').value.trim(),backend:$('backend').value};
 }
-function engineBlocked() { return choosing || setupJobBusy(state) || enginePosting; }
+function engineBlocked() { return choosing || networkPosting || setupJobBusy(state) || enginePosting; }
 function refreshEngineControls() {
   if (!$('shape-plan') || !$('shape-install-go')) return;
   const {path,backend} = engineInputs();
@@ -566,7 +614,7 @@ if ($('runtime-lane')) $('runtime-lane').onchange = () => {
   const standard = $('runtime-lane').value === 'standard';
   $('shape-install').hidden = !standard;
   if (standard) $('native-video').checked = false;
-  $('native-video').disabled = standard || (shapeSelected && !q4Temporal);
+  syncVisionControls();
   refreshEngineControls();
 };
 
