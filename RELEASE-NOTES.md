@@ -1,3 +1,12 @@
+## Strata-T8 0.2.30-t8.1（本地候选）
+
+- 同步 [Strata v0.2.30](https://github.com/Niko1221/Strata/releases/tag/v0.2.30) 源码和经签名的 Windows 引擎索引。新版 Qwen4 引擎是 0.1.79；旧的兼容引擎、本地模型/API ID 和 ComfyUI 协议 1 保留。
+- 程序更新后优先验证并复用已配置的本地引擎，保留原模型、缓存、运行参数和视觉设置。旧引擎不完整时提示修复或选择匹配引擎，不自动重新下载模型。
+- Qwen4 Compact 和 Balanced 识别 v2、v3 两套已校验的本地文件，同一模型的 API 名称不变。不会自动替换 v2。手工获取 v3 时使用官方本地文件名，并保留匹配的 PLE 文件；建议单独放置。
+- 本次在 Windows RTX 4060 Ti 上验证了现有 Qwen4 本地模型可分别由签名引擎 0.1.74 和 0.1.79 启动并通过同一 API 请求。此验证不代表 AMD、Intel 或所有模型量化的实机验收。
+
+By T8star · 感谢 Strata 上游和各依赖维护者。
+
 ## Strata-T8 0.2.26-t8.2
 
 基于 [Strata v0.2.26](https://github.com/Niko1221/Strata/releases/tag/v0.2.26)，建议搭配 [ComfyUI-Strata-T8 1.3.5](https://github.com/T8mars/Comfyui-Strata-T8/releases/tag/v1.3.5)。保留模型目录、配置、API 协议 1 和现有工作流。

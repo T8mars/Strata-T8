@@ -36,10 +36,16 @@ class StopFailureRecovery(unittest.TestCase):
                 else:
                     response = self.request('/api/network', {'scope':'lan','api_key':'fixture-private-key-1234'})
                 self.assertEqual(response[0], 202)
+                # A failed switch/network change now keeps the already live
+                # service ready and exposes the error separately. An explicit
+                # failed Stop remains an error and can be retried.
+                expected = 'error' if operation == 'stop' else 'ready'
                 deadline = time.monotonic()+2
-                while self.app.job['state'] not in ('error', 'idle') and not failures and time.monotonic()<deadline:
+                while self.app.job['state'] not in ('error', 'idle', 'ready') and not failures and time.monotonic()<deadline:
                     time.sleep(.01)
-                self.assertEqual(self.app.job['state'], 'error', f'{operation}: {failures}')
+                self.assertEqual(self.app.job['state'], expected, f'{operation}: {failures}')
+                if expected == 'ready':
+                    self.assertIn('原服务仍可使用', self.app.job['message'])
                 self.assertEqual(failures, [])
                 self.assertIn('owned backend', self.app.job['error'])
                 self.assertIs(self.app.process, original, 'uncertain process ownership must not be discarded')

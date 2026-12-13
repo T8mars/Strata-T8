@@ -89,6 +89,7 @@
     "title": "Qwen Qwen4-35B-A3B",
     "format": "strata",
     "entry": "Qwen4-35B-A3B-Compact.strata",
+    "primary_versions": {"v3": {"file": "Qwen4-35B-A3B-Compact.strata","size": 15262613504,"sha256": "8719b8a8062958b26345759020c6f72317ef1a1acd83df2387ca032cf226cbf7"}},
     "files": [
       {
         "file": "Qwen4-35B-A3B-Compact.strata",
@@ -122,6 +123,7 @@
     "title": "Qwen Qwen4-35B-A3B",
     "format": "strata",
     "entry": "Qwen4-35B-A3B-Balanced.strata",
+    "primary_versions": {"v3": {"file": "Qwen4-35B-A3B-Balanced.strata","size": 24869666816,"sha256": "ee776ee9d5603d0c61d8242e536235c908ba99a582a9f1a7527a0044216a8044"}},
     "files": [
       {
         "file": "Qwen4-35B-A3B-Balanced.strata",

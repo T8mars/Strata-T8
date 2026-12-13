@@ -1,11 +1,12 @@
 """T8 launcher adapter for pinned upstream shape engines; the old DS/video lane is separate."""
 from __future__ import annotations
+import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
-from tools.portable_feed_catalog import frozen,select
+from tools.portable_feed_catalog import frozen,saved_component,select
 from tools.portable_qwen4_temporal_runtime import MODEL as TEMPORAL_MODEL, NATIVE_MODELS, files as temporal_files
 
 RUNTIME='strata-0.2.26'
@@ -127,16 +128,45 @@ def standard_qwen(root, cfg, system, backend):
     return cfg
 
 
+def verify_saved_runtime(root, cfg, system):
+    root=Path(root).resolve()
+    shape, backend=cfg.get('t8_shape'), cfg.get('backend')
+    pin=cfg.get('t8_component_sha256')
+    item=saved_component(root,pin,shape,backend)
+    variant=item.get('variant') or ''
+    _,_,arch=hardware(backend, {'shape':shape}, system, {(shape,backend,variant):item})
+    command=[sys.executable,'-I','-B','-X','utf8',str(root/'tools/portable_shape_component.py'),
+             'verify','--shape',shape,'--backend',backend,'--saved-sha256',pin]
+    result=subprocess.run(command,cwd=root,capture_output=True,text=True,encoding='utf-8',errors='replace')
+    if result.returncode:
+        raise ValueError(result.stderr.strip().splitlines()[-1] if result.stderr.strip() else 'Signed engine verification failed')
+    receipt=json.loads(result.stdout)
+    folder=Path(receipt['directory']).resolve()
+    expected=root/'optional-engines'/(item['name'].removesuffix('.tar.gz')+'-'+pin[:16])
+    if (folder!=expected or receipt['sha256']!=pin or receipt['asset']!=item['name']
+            or [Path(p).resolve() for p in cfg.get('lib_dirs',[])]!=[folder]):
+        raise ValueError('Saved executable libraries do not match the signed component')
+    signed={folder/name for name in receipt['executables']}
+    vis=cfg.get('vision') or {}
+    if vis.get('qwen4_temporal') is True:
+        if shape!='q4_lite' or cfg.get('model_name') not in NATIVE_MODELS:
+            raise ValueError('Unexpected saved Qwen4 temporal model')
+        exe,reader=temporal_files(root,arch=arch,backend=backend,variant=variant)
+        expected_exe,expected_vision={exe.resolve()},{reader.resolve()}
+    else:
+        expected_exe=expected_vision=signed
+    if (Path(cfg['exe']).resolve() not in expected_exe or not Path(cfg['exe']).is_file()
+            or (vis and (Path(vis['exe']).resolve() not in expected_vision or not Path(vis['exe']).is_file()))):
+        raise ValueError('Saved engine or vision executable does not match the verified runtime')
+
+
 def refresh_shape(portable,path,state,current):
+    # A program update must not implicitly prepare a new model or force a new
+    # optional engine. Explicit model/engine selection is the opt-in upgrade.
     cfg=portable.read_config(path)
-    if cfg.get('t8_legacy_delivery'):
-        cfg=standard_qwen(portable.ROOT,cfg,current,cfg.get('backend'))
-        portable.save_json(path,cfg)
-        state['portable_fingerprint']=current
-        portable.save_json(portable.STATE,state)
-        return
-    args=cfg.get('args',[])
-    ctx=int(args[args.index('--max-context')+1]) if '--max-context' in args else None
-    d=Path(state['portable_data_dir'])
-    configure_shape(portable,d,portable.model_delivery(d),ctx,cfg.get('backend'),'cpu' if cfg.get('vision') else 'no',
-                    cfg.get('port'),None,None,(cfg.get('vision') or {}).get('max_tokens'))
+    try:
+        verify_saved_runtime(portable.ROOT,cfg,current)
+    except (OSError,ValueError,KeyError,TypeError,RuntimeError) as error:
+        raise RuntimeError('已保留原模型、配置和缓存。请在设置页修复或安装匹配的引擎，再选择现有模型目录；无需重新下载模型。 '+str(error)) from error
+    state['portable_fingerprint']=current
+    portable.save_json(portable.STATE,state)

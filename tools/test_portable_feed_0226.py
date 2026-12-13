@@ -4,7 +4,8 @@ from tools import portable_feed_catalog as cat
 
 class FrozenFeed(unittest.TestCase):
     def test_carried_and_shape_packages(self):
-        c=cat.frozen()
+        d=cat.ROOT/'data'/('upstream-'+cat.TAG)
+        c=cat.load_verified((d/'strata-feed.json').read_bytes(),(d/'strata-feed.json.sig').read_bytes(),cat.TAG)
         self.assertEqual(len(c),30)
         self.assertEqual(cat.select(c,'dsv41','cuda','cuda13')['source_tag'],'v0.2.13')
         self.assertEqual(cat.select(c,'engine','hip','rdna3')['version'],'0.1.73')

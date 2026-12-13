@@ -207,6 +207,10 @@ def configure(a):
 def official_local_setup(a,d,cache,model,eng,item,vision):
     # All network acquisition is disabled here. Explicit downloads belong to a separate user action.
     os.environ.update(STRATA_CONTROL_INSTALL='1',STRATA_INSTALL_DIR=str(cache),STRATA_NO_ACQUIRE='1')
+    if model['shape']=='q4_lite':
+        # The adapter has selected the standalone signed component. Keep the
+        # upstream planner on the same route instead of substituting main.
+        os.environ['STRATA_QWEN4_ON_MAIN']='0'
     import setup as modern
     modern.CONTROL=True;modern.home=lambda:cache
     modern.settings_path=lambda:cache/'setup-settings.json'

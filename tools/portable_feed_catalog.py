@@ -67,6 +67,33 @@ def frozen(root=ROOT):
     return load_verified(raw,(d/'strata-feed.json.sig').read_bytes(),tag,minimum_sequence=lock['sequence'])
 
 
+# A previous signed engine can still start a saved model after an app update.
+# These feeds are validation-only; they are never used for new installs.
+COMPATIBILITY_FEEDS = {
+    'v0.2.26': ('686f8679c94749551dede3e1e80a02c9160ecaa1bb099d2b4efdfbde3ac02fba', 142),
+}
+
+
+def saved_component(root, sha256, shape, backend):
+    if not isinstance(sha256, str) or not SHA.fullmatch(sha256):
+        raise ValueError('Invalid saved engine identity')
+    root = Path(root)
+    current = frozen(root)
+    for item in current.values():
+        if (item['sha256'], item['shape'], item['backend']) == (sha256, shape, backend):
+            return item
+    for tag, (digest, sequence) in COMPATIBILITY_FEEDS.items():
+        folder = root/'data'/('upstream-'+tag)
+        raw = (folder/'strata-feed.json').read_bytes()
+        if hashlib.sha256(raw).hexdigest() != digest:
+            raise ValueError('Compatibility feed digest differs')
+        catalog = load_verified(raw, (folder/'strata-feed.json.sig').read_bytes(), tag, minimum_sequence=sequence)
+        for item in catalog.values():
+            if (item['sha256'], item['shape'], item['backend']) == (sha256, shape, backend):
+                return item
+    raise ValueError('Saved engine is not in a trusted T8 feed')
+
+
 def select(catalog,shape,backend,variant=None,*,arch=None,driver=None):
     """Select one explicit package; never substitute another family or driver build."""
     try: item=catalog[(shape,backend,variant or '')]

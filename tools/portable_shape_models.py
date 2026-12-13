@@ -28,6 +28,18 @@ def inspect(folder,*,rows=None):
     if not matches:return None
     if len(matches)>1:raise ValueError('Select a directory with one build; more than one model matches.')
     row=dict(matches[0])
+    versions=row.get('primary_versions')
+    if versions:
+        current=(folder/row['entry']).stat().st_size
+        known=[(version,spec) for version,spec in versions.items()
+               if spec['file']==row['entry'] and spec['size']==current]
+        if len(known)>1:
+            raise ValueError('Ambiguous local model version')
+        if known:
+            row['model_file_version'],primary=known[0]
+            row['files']=[primary,*row['files'][1:]]
+        elif row['files'][0]['size']==current:
+            row['model_file_version']='v2'
     alternate=row.get('ple_alternative')
     if alternate:
         primary,default=row['files']
