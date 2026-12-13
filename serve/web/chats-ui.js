@@ -53,7 +53,18 @@ function stillWriting() { toast("warn", tr("busy.stillWriting", "Still writing")
 // store is empty.
 async function openChats(fromScreen) {
   await chatStore.start();
-  chats = await chatStore.all();
+  const records = await chatStore.all();
+  if (fromScreen?.branchSource) {
+    if (historyLocked() || listOn || messages !== fromScreen.branchSource ||
+        messages.at(-1) !== fromScreen.last) return false;
+    // A single chat may be newer than pre-existing saved chats. Keep both.
+    chat = {...H.newChat(), messages};
+    chatId = chat.id;
+    chats = [...records, chat];
+    chatStore.put(H.cleanChat(chat));
+    return true;
+  }
+  chats = records;
   if (!chats.length) {
     const old = fromScreen ? messages : store.get("chat", []);
     if (old.length) {
@@ -68,6 +79,7 @@ async function openChats(fromScreen) {
   setMessages(chat.messages);
 }
 async function setChatList(on, fromScreen) {
+  if (on && await openChats(fromScreen) === false) return false;
   listOn = on;
   $("sidebar").hidden = !on;
   $("new-btn").hidden = on;                              // the list has its own New chat
@@ -78,8 +90,8 @@ async function setChatList(on, fromScreen) {
     renderChat();
     return;
   }
-  await openChats(fromScreen);
   renderChat();
+  return true;
 }
 
 function groupName(key) {
@@ -254,8 +266,35 @@ function undoHistory() {
 }
 const hiddenText = (n) => tr("hist.hidden", {one: "{n} message hidden", other: "{n} messages hidden"}, {n});
 
+let openingBranch = false;
+function syncChatTools() {
+  const locked = historyLocked() || openingBranch;
+  $('branch-chat').disabled = $('delete-chat').disabled = locked || !messages.length;
+}
+async function quickBranch(i) {
+  if (historyLocked() || openingBranch || !messages[i]) return;
+  const plan = H.rewind(messages, i);
+  if (!plan) return;
+  if (plan.draft && ($('input').value || attachments.length)) {
+    toast('warn', t8Text('请先发送或清空当前草稿。', 'Send or clear your draft first.'));
+    return;
+  }
+  if (!listOn) {
+    if (!window.confirm(t8Text('创建分支会开启此浏览器的对话列表，保留原对话。继续吗？', 'Enable saved chats in this browser to keep both the original and the branch?'))) return;
+    const original = messages, last = messages.at(-1);
+    openingBranch = true; syncChatTools();
+    try {
+      if (!await setChatList(true, {branchSource:original, last})) return;
+      settings.chatList = true;
+      store.set('sampling', settings);
+      $('s-list').setAttribute('aria-checked','true');
+      setSidebar(window.innerWidth > 680, false);
+    } finally { openingBranch = false; syncChatTools(); }
+  }
+  if (plan.draft && ($('input').value || attachments.length)) return;
+  return makeBranch(plan);
+}
 function msgActions(m, i) {
-  if (!settings.chatEdit) return null;
   if (busy && busy.msg === m) return null;              // the answer being written has no buttons until it is done
   const row = node("div", "history-actions");
   const lock = historyLocked();
@@ -264,6 +303,8 @@ function msgActions(m, i) {
     b.type = "button"; b.title = title; b.disabled = lock; b.onclick = run;
     row.appendChild(b);
   };
+  add(t8Text('从此处分支', 'Branch here'), t8Text('保留原对话，从此处继续', 'Continue from here without changing the original'), () => quickBranch(i));
+  if (!settings.chatEdit) return row;
   const last = i === messages.length - 1;
   if (m.role === "assistant" || last) {
     add(tr("hist.regenerate", "Regenerate"), tr("hist.regenerateTitle", "Ask for a new answer to this question. Tools may run again."), () => regenerateAt(i));
@@ -417,6 +458,9 @@ function branchHere(i) {
   const plan = H.rewind(messages, i);
   if (!plan) return false;
   closePanel();
+  return makeBranch(plan);
+}
+function makeBranch(plan) {
   const prev = chatId;
   const c = H.branch(chat, plan.keep, plan.keep.length, tr("branch.title", "Branch of {title}", {title: H.chatTitle(chat, untitled())}));
   chats.push(c);
@@ -430,6 +474,13 @@ function branchHere(i) {
 
 // ------------------------------------------------------------------ wiring (called once by app.js)
 function initChats() {
+  $('branch-chat').onclick = () => quickBranch(messages.length - 1);
+  $('delete-chat').onclick = () => {
+    if (historyLocked() || openingBranch || !messages.length) return;
+    if (!window.confirm(t8Text('删除当前对话？其他对话和已有分支不会被删除。', 'Delete this chat? Other chats and existing branches will be kept.'))) return;
+    if (listOn) deleteChat(chat);
+    else $('new-btn').click();
+  };
   $("sidebar-toggle").onclick = () => setSidebar(!sidebarOpen, true);
   $("sidebar-new").onclick = startChat;
   $("sidebar-search").addEventListener("input", () => { sidebarQuery = $("sidebar-search").value; renderSidebar(); });
@@ -441,7 +492,11 @@ function initChats() {
     if (!row) return;
     const c = chats.find((x) => x.id === row.dataset.id);
     if (!c) return;
-    if (e.target.closest("[data-delete]")) { deleteChat(c); return; }
+    if (e.target.closest("[data-delete]")) {
+      if (historyLocked() || openingBranch) return;
+      if (window.confirm(t8Text('删除这条对话？其他分支将保留。', 'Delete this chat? Other branches will be kept.'))) deleteChat(c);
+      return;
+    }
     if (e.target.closest("[data-rename]")) { renameChat(row, c); return; }
     openChat(c.id);
   });

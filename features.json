@@ -56,6 +56,10 @@
   "portable_component_updates": true,
   "portable_successful_update_restore": true,
   "locked_family_engines": true,
+  "chat_quick_context": true,
+  "chat_default_language": "zh",
+  "chat_branch_controls": true,
+  "qwen4_context_default": 32768,
   "qwen4_gguf": true,
   "qwen4_cpu_picture_reader": true,
   "modern_video_modes": [

@@ -109,6 +109,47 @@ $("api-key").onchange = () => saveApiKey(true);
 $("api-key-save").onclick = () => saveApiKey(true);
 
 let health = {model: "strata", images: false, max_context: 0};
+const t8Text = (zh, en) => StrataI18n.lang === 'zh' ? zh : en;
+let setupLink = null, lastVideoModes = null;
+function contextChoices() {
+  const select = $('quick-context');
+  if (!select) return;
+  const current = Number(health.max_context);
+  select.hidden = !setupLink || !Number.isInteger(current) || current < 512;
+  if (select.hidden) return;
+  const ds = health.family === 'deepseek41' || /^deepseek/i.test(health.model);
+  const values = ds ? [2048,4096,8192] : [4096,8192,16384,32768,65536,131072];
+  if (!values.includes(current)) values.push(current);
+  const label = t8Text('上下文', 'Context');
+  select.replaceChildren(...values.sort((a,b)=>a-b).map(n => {
+    const size = n % 1024 ? String(n) : n/1024 + 'K';
+    return new Option(label + ' ' + size, String(n));
+  }));
+  select.value = String(current);
+  select.title = t8Text('当前上下文：','Current context: ') + current + t8Text(' tokens。选择后在设置页确认并重启服务。',' tokens. Confirm in settings to restart the service.');
+  select.setAttribute('aria-label', label);
+  select.disabled = !!busy;
+}
+$('quick-context').onchange = () => {
+  const field = $('quick-context'), n = Number(field.value);
+  field.value = String(health.max_context);
+  if (!setupLink || busy || n === Number(health.max_context) || !Number.isInteger(n) || n < 512 || n > 131072) return;
+  // The settings origin owns restarts. A fragment can preview but never apply a change.
+  const a = document.createElement('a');
+  a.href = setupLink + '#context=' + n;
+  a.target = '_blank'; a.rel = 'noopener noreferrer';
+  a.click();
+};
+window.addEventListener('focus', async () => {
+  if (!setupLink || busy) return;
+  try {
+    const refreshed = await (await fetch('health', {cache:'no-store'})).json();
+    if (refreshed.model === health.model && refreshed.max_context > 0) {
+      health.max_context = refreshed.max_context;
+      contextChoices();
+    }
+  } catch (_) { /* The settings page reports progress during a restart. */ }
+});
 // the texts that depend on what this server offers: the empty chat's line and the attach button's hint
 function renderEmptyChat() {
   $("attach-btn").title = health.images ? tr("composer.attachPictures", "Attach a text file or a picture (or drop it here)")
@@ -118,13 +159,22 @@ function renderEmptyChat() {
 async function loadHealth() {
   try {
     health = await (await fetch("health")).json();
+    setupLink = null;
     const modelSettings = $("portable-model-settings");
+    const videoSetup = $("video-setup");
+    if (videoSetup) { videoSetup.hidden = true; videoSetup.removeAttribute('href'); }
     if (modelSettings && health.portable_model_settings && ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname)) {
       try {
         const url = new URL(health.portable_model_settings);
         if (url.protocol === "http:" && url.hostname === "127.0.0.1" && url.port && url.pathname === "/" && !url.search && !url.hash && !url.username && !url.password) {
+          setupLink = url.href;
           modelSettings.href = url.href;
           modelSettings.hidden = false;
+          if (videoSetup && health.images === false) {
+            videoSetup.href = url.href + '#vision-settings';
+            videoSetup.title = '当前服务仅支持文字。前往模型设置查看图片和视频选项。';
+            videoSetup.hidden = false;
+          }
           const updateSettings = $('portable-update-settings');
           if (updateSettings) { updateSettings.href = url.href; updateSettings.hidden = false; }
         }
@@ -132,16 +182,20 @@ async function loadHealth() {
     }
     $("attach-btn").title = health.images ? "Attach a text file, picture or video (or drop it here)"
                                           : "Attach a text file (or drop it here)";
+    contextChoices();
     const videoStatus = await (await fetch('v1/status', {headers: headers()})).json();
     const modes = videoStatus.capabilities?.video?.modes || [];
     $('video-mode').hidden = !modes.includes('frames');
+    if (videoSetup && modes.includes('frames')) videoSetup.hidden = true;
     $('video-native').disabled = !modes.includes('native');
-    const videoCapability = videoStatus.capabilities?.video;
+    const videoCapability = lastVideoModes = videoStatus.capabilities?.video;
     if (videoCapability?.native_protocol === 'qwen4-sqv1') {
+      if (modes.includes('native') && !$('video-mode').dataset.initialized) $('video-mode').value = 'native';
       $('video-native').textContent = videoCapability.native_verified
         ? '视频：Qwen4 时序编码（组件已握手）' : '视频：Qwen4 时序编码（实验，首次发送时握手）';
     }
     if (modes.length && !modes.includes($('video-mode').value)) $('video-mode').value = modes[0];
+    $('video-mode').dataset.initialized = 'true';
     $('video-sampling').hidden = !modes.includes('frames');
     videoFrameLimit = Math.min(64, videoStatus.capabilities?.video?.limits?.max_frames || 64);
     videoSegmentLimit = Math.min(16, videoStatus.capabilities?.video?.limits?.max_segment_frames || 16, videoFrameLimit);
@@ -150,6 +204,7 @@ async function loadHealth() {
     const displayModel = typeof health.portable_model_label === 'string' ? health.portable_model_label : health.model;
     $("chat-empty-sub").textContent = `${displayModel} runs on this PC. Nothing leaves it.`;
     renderEmptyChat();
+    t8Labels();
     $("tab-btn-images").hidden = !health.image_generation;
     if (location.hash === "#images" && health.image_generation) showTab("images");
   } catch (e) {
@@ -992,9 +1047,10 @@ function updateAssistant(el, m, streaming) {
     if (!thinkingNow && det.open && !det.dataset.touched) { det._auto = true; det.open = false; }
   }
   const bubble = el.querySelector(".st-bubble");
-  if (m.error) {
+  const noAnswer = !streaming && !m.text?.trim() && !m.tools?.length && !m.stopped && m.reasoning;
+  if (m.error || noAnswer) {
     bubble.innerHTML = `<div class="msg-error"></div>`;
-    bubble.firstChild.textContent = m.error;
+    bubble.firstChild.textContent = m.error || t8Text('这轮只生成了思考，没有正文。请调大上下文或关闭思考后重试。', 'No answer after reasoning. Increase context or turn thinking off and retry.');
   } else if (!m.text && streaming && !(m.tools && m.tools.length)) {
     bubble.innerHTML = m.reasoning ? `<span class="muted cursor">Writing</span>` : `<span class="cursor"></span>`;
   } else {
@@ -1013,6 +1069,7 @@ function renderChat() {
   messages.forEach((m, i) => chat.appendChild(msgEl(m, i)));
   renderSidebar();
   renderParent();
+  syncChatTools();
   renderUndoBar();
   scrollDown(true);
 }
@@ -1152,7 +1209,10 @@ function setBusy(on) {
   $("input").disabled = !!panel;
   $("composer-hint").textContent = panel ? tr("composer.finishOpen", "Save or cancel what is open above to continue")
                                          : on ? busyHint() : tr("composer.newline", "Shift+Enter: new line");
-  if (settings.chatEdit) syncActions();                 // the buttons follow the state: none under the answer being written
+  syncActions();
+  syncChatTools();
+  $('quick-context').disabled = on;
+  $('quick-lang').disabled = $('lang').disabled = on || !!panel;
   $("s-list").disabled = $("s-edit").disabled = !!busy || !!panel;      // they change the messages on the screen
   renderUndoBar();
   renderPending();
@@ -1293,6 +1353,11 @@ async function generateReply(newTurn = false) {
   }
   if (settings.seed) body.seed = +settings.seed;
   if (settings.max) body.max_tokens = +settings.max;
+  // In a video conversation leave room for a real answer even when the
+  // server has to clip this request to the remaining context.
+  if (settings.thinking && settings.thinking !== 'none' && messages.some(turn => turn.videos?.length || turn.videoEvidence)) {
+    body.reasoning_budget_tokens = {low:512, medium:1024, high:2048}[settings.thinking] || 2048;
+  }
   if (projectionLoaded()) body.experimental_speed_projection = !!settings.esp;
   if (settings.mcp !== false && mcpInfo.tools > 0) body.strata_mcp = true;   // this server may run MCP tools for it
 
@@ -1389,6 +1454,13 @@ async function generateReply(newTurn = false) {
         if (!frame) frame = requestAnimationFrame(paint);
       }
     }
+    if (!denseVideo && !m.text.trim() && !m.tools?.length && !controller.signal.aborted) {
+      const short = finishReason === 'length' || !!m.reasoning;
+      throw new Error(short
+        ? t8Text('本轮没有生成正文。请调大下方的上下文，或在聊天设置中关闭思考；视频较长时请用全程分段分析。', 'No answer was generated. Increase context, disable thinking, or use segmented video analysis.')
+        : t8Text('没有收到回答，请检查服务状态后重试。', 'No response. Check the service and retry.'));
+    }
+    if (!denseVideo && finishReason === 'length') m.truncated = true;
     if (denseVideo && !streamDone) throw new Error('最终回答连接中断；已完成的分段记录仍然可用。');
     if (denseVideo && finishReason === 'length') throw new Error('最终回答达到输出长度限制；已完成的分段记录仍然可用。');
   } catch (e) {
@@ -1414,6 +1486,7 @@ async function generateReply(newTurn = false) {
   } else if (m.stopped) {
     m.meta = cut ? tr("chat.interrupted", "Interrupted") : tr("chat.stopped", "Stopped");
   }
+  if (m.truncated) m.meta = (m.meta || '') + t8Text(' · 回答达到长度上限，可调大上下文或输出上限。', ' · Length limit reached. Increase context or output limit.');
   if (denseVideo?.analysis?.coverage) m.meta = `${m.meta || ''} · ${videoCoverageText(denseVideo)}`;
   for (const t of m.tools || []) if (t.state === "writing" || t.state === "running") { t.state = "skipped"; t.ms = null; }
   const ran = (m.tools || []).filter((t) => t.state === "done" || t.state === "error").length;
@@ -2206,10 +2279,32 @@ $("scrim").onclick = () => openDrawer(false);
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("drawer").dataset.open === "true") openDrawer(false); });
 
 // ------------------------------------------------------------------ language (serve/web/i18n.js)
-// The user's own choice, kept in this browser: English until they pick another. /?lang=de shows one for this visit only.
+// Explicit browser preferences and ?lang=... take priority over the T8 Chinese default.
 const urlLang = new URLSearchParams(location.search).get("lang");
 $("lang").innerHTML = StrataI18n.LANGUAGES.map(([code, name]) => `<option value="${esc(code)}">${esc(name)}</option>`).join("");
+function t8Labels() {
+  const chinese = StrataI18n.lang === 'zh';
+  $('quick-lang').textContent = chinese ? 'EN' : '中文';
+  $('quick-lang').title = chinese ? '切换到英文 / Switch to English' : '切换到中文 / Switch to Chinese';
+  $('quick-lang').setAttribute('aria-label', $('quick-lang').title);
+  $('portable-model-settings').textContent = t8Text('模型设置', 'Models');
+  $('branch-chat').textContent = t8Text('对话分支', 'Branch chat');
+  $('delete-chat').textContent = t8Text('删除对话', 'Delete chat');
+  $('video-setup').textContent = t8Text('仅文本 · 视频设置', 'Text only · Video settings');
+  $('video-setup').title = t8Text('前往模型设置查看图片和视频选项', 'Open image and video settings');
+  $('video-mode').options[0].textContent = t8Text('视频：抽帧分析','Video: sampled frames');
+  const sq = lastVideoModes?.native_protocol === 'qwen4-sqv1';
+  $('video-native').textContent = sq ? (lastVideoModes.native_verified
+    ? t8Text('视频：Qwen4 时序编码（已验证）', 'Qwen4 temporal (verified)')
+    : t8Text('视频：Qwen4 时序编码（首次发送时验证）', 'Qwen4 temporal (verify on first request)'))
+    : t8Text('视频：原生时序编码', 'Video: native temporal encoding');
+  $('video-mode').title = t8Text('选择视频分析模式', 'Select video analysis mode');
+  $('video-sampling').querySelector('summary').textContent = t8Text('视频分析设置', 'Video analysis settings');
+  contextChoices();
+  requestAnimationFrame(fitHeader);
+}
 function showLanguage() {
+  t8Labels();
   $("lang").value = StrataI18n.lang;
   renderEmptyChat();
   setSidebar(sidebarOpen, false);
@@ -2218,15 +2313,25 @@ function showLanguage() {
   setBusy(!!busy);
   if (lastMetrics) render(lastMetrics);
 }
-$("lang").onchange = async () => {
-  store.set("lang", $("lang").value);
-  await StrataI18n.setLanguage($("lang").value);
-  showLanguage();
-};
+async function chooseLanguage(code) {
+  if (busy || panel) return;
+  $('quick-lang').disabled = $('lang').disabled = true;
+  try {
+    await StrataI18n.setLanguage(code);
+    if (code === StrataI18n.lang) store.set('lang', code);
+    if (busy || panel) { t8Labels(); return; }
+    showLanguage();
+  } finally {
+    $('quick-lang').disabled = $('lang').disabled = !!busy || !!panel;
+  }
+}
+$('lang').onchange = () => chooseLanguage($('lang').value);
+$('quick-lang').onclick = () => chooseLanguage(StrataI18n.lang === 'zh' ? 'en' : 'zh');
 
 // ------------------------------------------------------------------ start
 async function start() {
-  await StrataI18n.setLanguage(urlLang || store.get("lang", "en"));
+  await StrataI18n.setLanguage(urlLang || store.get("lang", "zh"));
+  t8Labels();
   $("lang").value = StrataI18n.lang;
   renderEmptyChat();
   initChats();

@@ -10,7 +10,15 @@
   <script src="/setup.js" defer></script>
 </head>
 <body>
-  <header class="topbar"><a class="brand" href="/" aria-label="Strata-T8 模型设置"><span class="brand-mark" aria-hidden="true">S</span>Strata<span class="brand-t8">T8</span><span class="byline">By T8star</span></a><span class="version">@@VERSION@@</span></header>
+  <header class="topbar"><a class="brand" href="/" aria-label="Strata-T8 模型设置"><span class="brand-mark" aria-hidden="true">S</span>Strata<span class="brand-t8">T8</span><span class="byline">By T8star</span></a>
+    <div class="top-actions">
+      <span class="version">@@VERSION@@</span>
+      <a id="top-chat" class="button primary top-chat" aria-disabled="true" title="服务就绪后可进入聊天">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 11.5a8.5 8.5 0 0 1-8.5 8.4 10 10 0 0 1-4-.8L3 21l1.5-4.8a8.5 8.5 0 1 1 16-4.7Z"/><path d="M8.5 10h7M8.5 14H13"/></svg>
+        进入聊天
+      </a>
+    </div>
+  </header>
   <main>
     <section class="intro"><span class="eyebrow">本地运行 · 一次设置</span><h1>选择模型，开始使用。</h1><p>Python 和运行依赖已包含。连接你收到的模型文件夹，即可进入聊天、图像与视频分析。</p></section>
     <div class="layout">
@@ -23,6 +31,16 @@
           <p class="field-help">选择完整的 <strong>Strata-data</strong> 文件夹，或点击下方模型卡片，程序会检查模型和辅助文件。</p>
           <div class="directory-actions"><button type="button" id="check" class="text-button">检查目录</button><button type="button" id="scan" class="text-button">发现本机模型</button></div>
           <div id="candidates" class="candidates" hidden aria-label="本机发现的模型"></div>
+          <section id="vision-settings" class="media-options" aria-labelledby="media-heading">
+            <h3 id="media-heading">图片与视频</h3>
+            <div id="q4-modes" role="group" aria-label="选择使用模式" aria-describedby="media-note" hidden>
+              <button type="button" id="mode-text" aria-pressed="false">仅文本</button>
+              <button type="button" id="mode-frames" aria-pressed="false">图片和视频</button>
+              <button type="button" id="mode-native" aria-pressed="false">原生视频</button>
+            </div>
+            <div id="vision-manual"><div><label for="vision">视觉模式</label><select id="vision"><option value="auto">自动选择</option><option value="no">仅文本</option><option value="gpu">NVIDIA GPU 视觉</option><option value="cpu">CPU 视觉</option></select></div><label class="checkbox"><input id="native-video" type="checkbox">启用 NVIDIA 原生双帧视频分析</label><p id="native-video-hint" class="field-help">需要兼容的 Qwen 模型和视觉权重；默认关闭。</p></div>
+            <p id="media-note" aria-live="polite"></p>
+          </section>
           <div id="check-result" class="check-result" hidden role="status"></div>
           <div id="checked-api-model" hidden>
             <label for="checked-api-model-id">检查后的 API 模型 ID</label>
@@ -36,12 +54,16 @@
             <label>离线引擎包（可留空）<input type="text" id="shape-archive" placeholder="本地 .tar.gz 完整路径"></label>
             <button type="button" id="shape-plan">检查所需引擎</button><p id="shape-info" role="status"></p>
             <button type="button" id="shape-install-go" disabled>确认安装此引擎</button></details>
-          <details class="advanced"><summary>运行设置</summary><div class="fields">
+          <section id="context-preview" class="running-notice" hidden>
+            <strong>确认修改上下文</strong><p id="context-preview-text"></p>
+            <button id="context-apply" class="button primary" type="button">确认并重启服务</button>
+            <button id="context-cancel" class="button secondary" type="button">取消</button>
+          </section>
+          <details class="advanced" id="runtime-settings"><summary>运行设置</summary><div class="fields">
             <div><label for="port">服务端口</label><input id="port" type="number" min="1" max="65535" required><p class="field-help">默认选择空闲端口。</p></div>
             <div><label for="context">上下文长度</label><input id="context" type="number" min="512" max="131072" value="32768" required><p class="field-help">Qwen 默认 32768；DeepSeek 当前最高 8192。更长上下文需要更多内存。</p></div>
             <div><label for="backend">显卡</label><select id="backend"><option value="auto">自动选择</option><option value="cuda">NVIDIA</option><option value="hip">AMD（文本）</option></select></div>
-            <div><label for="vision">视觉模式</label><select id="vision"><option value="auto">自动选择</option><option value="no">仅文本</option><option value="gpu">NVIDIA GPU 视觉</option><option value="cpu">CPU 视觉</option></select></div>
-          </div><div id="deepseek-options" hidden><label for="deepseek-speed">DeepSeek 质量模式</label><select id="deepseek-speed"><option value="full">完整质量 · Full · 6 个专家（默认）</option><option value="faster">更快 · Faster · 5 个专家</option></select><p class="field-help">Faster 少使用一个专家，可能改变回答质量，速度取决于硬件。含完整视觉塔的 DeepSeek 模型可选择 NVIDIA GPU 识别图片；视频分析请切换到支持视频的 Qwen 模型。</p></div><label class="checkbox"><input id="native-video" type="checkbox">启用 NVIDIA 原生双帧视频分析</label><p id="native-video-hint" class="field-help">需要兼容的 Qwen 模型和视觉权重；默认关闭。</p></details>
+          </div><div id="deepseek-options" hidden><label for="deepseek-speed">DeepSeek 质量模式</label><select id="deepseek-speed"><option value="full">完整质量 · Full · 6 个专家（默认）</option><option value="faster">更快 · Faster · 5 个专家</option></select><p class="field-help">Faster 少使用一个专家，可能改变回答质量，速度取决于硬件。含完整视觉塔的 DeepSeek 模型可选择 NVIDIA GPU 识别图片；视频分析请切换到支持视频的 Qwen 模型。</p></div></details>
           <div class="form-footer"><button type="submit" id="save" class="button primary">保存并进入</button><span class="footer-note">只使用本机文件</span></div>
         </form>
       </section>
@@ -96,7 +118,7 @@
         </form>
       </details>
     </section>
-    <section id="error-box" class="error-box" hidden role="alert"><strong>操作未完成</strong><pre id="error-detail"></pre></section>
+    <section id="error-box" class="error-box" hidden role="alert"><strong>操作未完成</strong><pre id="error-detail"></pre><details id="error-trace" hidden><summary>查看技术详情</summary><pre id="error-raw"></pre></details></section>
     <details id="log-box" class="card logs" hidden><summary>查看处理日志</summary><pre id="log-detail"></pre></details>
     <section class="card release-card" aria-labelledby="release-heading">
       <h2 id="release-heading">版本与更新 <span class="muted">@@VERSION@@</span></h2>

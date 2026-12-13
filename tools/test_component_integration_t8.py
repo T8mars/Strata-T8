@@ -15,6 +15,26 @@ from tools import portable_vendor_payload as payload
 
 
 class Adapter(unittest.TestCase):
+    def test_saved_qwen4_cache_requires_same_identity_and_explicit_override_wins(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict('os.environ', {'STRATA_T8_MODEL_CACHE':''}):
+            root=Path(tmp).resolve()
+            data=root/'models'/'user'
+            sha='a'*64
+            model=dict(shape='q4_lite',format='gguf',model_name='sample',files=[dict(sha256=sha)])
+            cache=root/'other'/('qwen4-'+sha[:16])
+            tok=cache/'pack'/'tokenizer'
+            tok.mkdir(parents=True)
+            old=dict(t8_shape='q4_lite',model_name='sample',tokenizer=str(tok))
+            self.assertIsNone(launch.saved_qwen4_cache(data,model,old))
+            marker=cache/'prepared.json'
+            marker.write_text(json.dumps(dict(input=sha,outputs={'x':1})))
+            self.assertEqual(launch.saved_qwen4_cache(data,model,old),cache.parent)
+            with mock.patch.dict('os.environ',{'STRATA_T8_MODEL_CACHE':str(root/'explicit')}):
+                self.assertIsNone(launch.saved_qwen4_cache(data,model,old))
+            self.assertIsNone(launch.saved_qwen4_cache(data,model,dict(old,model_name='different')))
+            marker.write_text(json.dumps(dict(input=sha[:-1]+'b',outputs={'x':1})))
+            self.assertIsNone(launch.saved_qwen4_cache(data,model,old))
+
     def test_qwen4_preparation_serializes_shared_cache_publishers(self):
         code = r"""
 from concurrent.futures import ThreadPoolExecutor

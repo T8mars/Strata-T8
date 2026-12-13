@@ -131,7 +131,12 @@ from tools import portable_modern_server
 from serve import qwen4_kind
 args=['--native','trunk.gguf','--ple-gguf','source.gguf','--vision']
 profile={'model_name':'qwen4-35b-a3b-atomicchat-ad-q4_k_m','t8_shape':'q4_lite','backend':'cuda'}
-assert '--vision' not in qwen4_kind.extra_args(profile,args,'strata.exe',announce=False)
+# New upstream versions recognize even a custom .gguf suffix. Exercise
+# both that route and the T8 alias fallback with an unrecognized path.
+with patch.object(qwen4_kind,'probe',return_value=None):
+    assert '--vision' in qwen4_kind.extra_args(profile,args,'strata.exe',announce=False)
+    args[1]='custom-trunk'
+    assert '--vision' not in qwen4_kind.extra_args(profile,args,'strata.exe',announce=False)
 profile['t8_single_file_qwen4_gguf']=True
 with patch.object(qwen4_kind,'probe',return_value=None):
     assert '--vision' in qwen4_kind.extra_args(profile,args,'strata.exe',announce=False)

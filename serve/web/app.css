@@ -372,3 +372,22 @@ main { flex: 1; min-height: 0; display: flex; }
 /* a message may use the room a wide window gives the chat column (#3176 widened the column; the kit's 720px kept the messages narrow in it) */
 .st-msg { max-width: min(100%, 900px); }
 .st-toast .st-btn { white-space: nowrap; }
+
+/* T8: the live service context, not a maximum output-token control. */
+#quick-context { width: auto; max-width: 100%; padding: 6px 9px; color: var(--st-ink); background: var(--st-surface); border: 1px solid var(--st-line); border-radius: var(--st-r-pill); font: inherit; font-size: var(--st-fs-xs); cursor: pointer; }
+#quick-lang { flex: none; min-width: 58px; padding: 0 11px; }
+.chat-tools { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding: 7px 16px; }
+.chat-tools .st-btn { height: 30px; padding: 0 11px; font-size: var(--st-fs-xs); }
+#delete-chat:enabled:hover { color: #c54338; border-color: currentColor; }
+@media (max-width: 890px) {
+  .st-header { gap: 6px; padding-inline: 9px; }
+  .st-header .st-tabs { min-width: 0; margin-left: 0; overflow-x: auto; }
+  .st-header__brand .t8-byline { display: none; }
+  #quick-lang { min-width: 42px; padding-inline: 7px; }
+}
+@media (max-width: 590px) {
+  .st-header { height: auto; flex-wrap: wrap; padding-block: 6px; }
+  .st-header .st-tabs { order: 10; flex: 0 0 100%; width: 100%; }
+  .chat-tools { padding-block: 4px; }
+  #quick-context { min-height: 34px; }
+}

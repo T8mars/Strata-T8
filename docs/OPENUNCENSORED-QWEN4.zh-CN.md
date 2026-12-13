@@ -1,6 +1,6 @@
 # OpenUncensored Qwen4-35B-A3B 本机接入
 
-这是 **本地开发候选**，不是已发版功能。整合包不附带主权重或这个模型的视觉权重。
+从 **0.2.30-t8.2** 开始，两种 Windows 发行包均附带可选的 SQV1 时序组件。整合包不附带主权重或这个模型的视觉权重。
 
 ## 模型和路径
 
@@ -11,7 +11,7 @@
 | `Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf` | 单体 Q4_K_M 主权重，文本所需 | 36.01 GB |
 | `mmproj-Qwen4-35B-A3B-Uncensored-BF16.gguf` | 可选视觉编码器，图片和两种视频模式共用 | 0.90 GB |
 
-只做文本时不需要第二个文件。图片与视频请选择 CPU 视觉，不混用其他 Qwen 的视觉权重。此入口没有 MTP／Loop；不要额外下载辅助主模型。首次准备生成可复用的转换缓存，原 GGUF 仍需保留；要把缓存放到其他盘，在启动前设置绝对目录 `STRATA_T8_MODEL_CACHE`。预留额外磁盘空间，不要把未校验的 `.part` 改名导入。
+只做文本时不需要第二个文件。在模型卡片下方选择「图片和视频」或「原生视频」并保存，程序会启用 CPU 视觉，不混用其他 Qwen 的视觉权重。此入口没有 MTP／Loop；不要额外下载辅助主模型。首次准备生成可复用的转换缓存，原 GGUF 仍需保留；要把缓存放到其他盘，在启动前设置绝对目录 `STRATA_T8_MODEL_CACHE`。预留额外磁盘空间，不要把未校验的 `.part` 改名导入。
 
 API ID：`qwen4-35b-a3b-openuncensored-q4_k_m`。客户端以模型设置可复制的 ID 或当前服务 `GET /v1/models` 为准。
 
@@ -29,11 +29,11 @@ API ID：`qwen4-35b-a3b-atomicchat-ad-q4_k_m`。加载已有文件不需要重�
 - **语音**不是模型的原生音频能力。可选 [Confucius4-R2T2 2B 配置](VIDEO-SPEECH.zh-CN.md) 或导入已有时标字幕。转录默认关闭。启用后对白和画面按源视频时间结合，转录内容不能替代画面证据。
 - [ComfyUI 节点](https://github.com/T8mars/Comfyui-Strata-T8) 连接正在运行的 Strata API，不从 ComfyUI 直接加载这些权重。长视频用 `StrataVideoAnalyzeFull`；`sampling_strategy=source` 单独选择原始帧率。
 
-## 开发候选构建
+## 从源码构建
 
 在 VS 2022 x64 工具环境中用 CMake + Ninja 构建。语言引擎源为 `vendor/strata/engine`，开启 CUDA、Native Experts、Own CPU Quant、Q6K Experts，关闭其它可选模型目标和测试，指定 `STRATA_GEOMETRY=q4_lite`和`CMAKE_CUDA_ARCHITECTURES=89`，目标 `strata`。视觉源为 `tools/vision`，`LLAMA_DIR` 指向 llama.cpp **`59b716523f1ba73be12a9f0f51eb4c072b7fa523`**，`STRATA_VISION_CUDA=OFF`、`STRATA_PORTABLE=ON`，目标 `strata-vision`。
 
-只有经过 QA 并写入 `data/portable-qwen4-temporal.json` 的二进制放在 `runtime/qwen4-temporal-v2`；本机重编译文件不一定具有相同 SHA。不要替换已签名的上游 stock 组件。Native 路由复用它的已验证依赖和独立的本地二进制。常规整合包不会复制这个实验组件；仅在明确使用 `--include-qwen4-temporal` 后打入两份固定 SHA 的程序，不包含任何 Qwen4 权重。
+只有经过 QA 并写入 `data/portable-qwen4-temporal.json` 的二进制放在 `runtime/qwen4-temporal-v2`；本机重编译文件不一定具有相同 SHA。不要替换已签名的上游 stock 组件。Native 路由复用它的已验证依赖和独立的本地二进制。从源码打包时，仅在明确使用 `--include-qwen4-temporal` 后打入两份固定 SHA 的程序，不包含任何 Qwen4 权重。
 
 ## 本机验收与限制
 

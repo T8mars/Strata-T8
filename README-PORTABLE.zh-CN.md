@@ -2,6 +2,13 @@
 
 **By T8star**
 
+## 本版更新 · 0.2.30-t8.2
+
+- 聊天界面默认中文，右上角可切换英文。设置页顶部固定「进入聊天」。从任意消息创建分支，删除对话前会请求确认。
+- Qwen4 新配置默认 32K 上下文。聊天设置旁可选择长度，确认后重启服务。长视频建议使用分段分析；超出生成预算时提示原因，不再只显示一个空白气泡。
+- 支持 [OpenUncensored 与 AtomicChat Qwen4 的模型和视觉权重](docs/OPENUNCENSORED-QWEN4.zh-CN.md)。将主 GGUF 和同版 mmproj 放在同一目录，在模型卡片下方选择「仅文本」「图片和视频」或「原生视频」，保存后进入聊天。
+- 原生视频为可选实验功能，限 Windows x64、NVIDIA CUDA 13、sm_89，使用 CPU 视觉。首次安装如需 Q4 Lite 0.1.79 CUDA 13 引擎，可在「新版模型专用引擎」中离线导入包内的 `runtime/qwen4-offline/strata-q4-lite-0.1.79-windows-x86_64-cuda-cuda13.tar.gz`。请先检查所需引擎是否匹配。
+
 内置独立 Python、锁定 Python 依赖、NVIDIA CUDA / AMD HIP 引擎及运行库。无需安装 Python、Git、编译器或 CUDA Toolkit；显卡驱动由电脑提供。VisionReady 包含视觉权重与配置模板，主模型和 MTP 独立分发。
 
 完整运行包较大时，Release 提供分卷。将同版本的全部 `.zip.001` 等分卷、`.parts.json` 和 `ASSEMBLE` 两个文件放在一起，双击 `*-ASSEMBLE.bat` 校验并合成 ZIP。自动更新使用组件，无需手动合并。
@@ -18,7 +25,7 @@ DeepSeek 使用独立引擎和模型目录，默认完整质量与文本模式�
 2. 双击 **Strata-T8.exe**，选择该目录并检查。展开“新版模型专用引擎”，核对名称和大小，可下载匹配的签名引擎，或导入离线 `.tar.gz`。这一步不下载模型。
 3. 选择 CPU 视觉或仅文本，点击“保存并进入”。首次准备会在模型目录旁的 `.strata-t8-cache` 生成可复用索引；不要删原始 GGUF。客户端使用设置页可复制的 ID；本量化为 `qwen4-35b-a3b-ud-q4_k_xl`，以当前服务的 `/v1/models` 为准。
 
-上面列出的 Unsloth Qwen4 GGUF 使用**抽帧多图**。另有独立的 [OpenUncensored 单体 Q4_K_M 本地开发候选](docs/OPENUNCENSORED-QWEN4.zh-CN.md)，不属于已发布功能。打开视频设置、勾选语音转录后，CPU 转录器按时间戳把对白与画面一起送入模型；默认不转录。旧 Qwen 的 T8 原生视频仍走原来的 CUDA 引擎和读头。DeepSeek V4.1 保留独立旧引擎；不要用新版 Control 替换它。
+上面列出的 Unsloth Qwen4 GGUF 使用**抽帧多图**。原生视频请参阅 [Qwen4 单体 Q4_K_M](docs/OPENUNCENSORED-QWEN4.zh-CN.md)。打开视频设置、勾选语音转录后，CPU 转录器按时间戳把对白与画面一起送入模型；默认不转录。旧 Qwen 的 T8 原生视频仍走原来的 CUDA 引擎和读头。DeepSeek V4.1 保留独立旧引擎；不要用新版 Control 替换它。
 
 Inkling 2 Mini、Ling-3.2-Air、Tencent Hy4-Flash 本轮仅做代码和无权重检查，未下载真机推理权重。Hy4 AngelSlim GGUF 只走 NVIDIA CUDA 13 通用引擎，不能用 Hy4 的 `.strata` 专用引擎。家族来源、格式和可选文件以 [上游 v0.2.26](https://github.com/Niko1221/Strata/releases/tag/v0.2.26) 为准。感谢上游 Strata、模型作者及 Unsloth。
 
@@ -100,7 +107,7 @@ ComfyUI 节点在 [Comfyui-Strata-T8](https://github.com/T8mars/Comfyui-Strata-T
 
 勾选“自动转录语音并分析对白”可联合分析视频音轨与画面，默认关闭。独立 CPU Python 与语音推理依赖已内置；在模型设置页填写外置 Confucius4-R2T2 2B **Q4_K_M 主模型、Q8 音频 projector 和 FireRedVAD** 的目录。语音权重不包含，最低两份 GGUF 合计约 1.46 GB。也可直接提供时标字幕，无需开启 ASR；支持校对与 SRT/JSON 导出。[模型来源、下载和路径](docs/VIDEO-SPEECH.zh-CN.md)
 
-NVIDIA 原生双帧编码需主动启用：`START-HERE.bat --native-video`；关闭用 `--no-native-video`。它复用现有 Qwen 主模型和 VisionReady 视觉权重，无需额外模型。网页的视频模式可切换抽帧或原生编码；AMD 目前只保留既有文本引擎能力。详细限制、API 与验收见 [视频分析说明](docs/VIDEO-ANALYSIS.zh-CN.md)。
+旧版 Qwen3.8 的 NVIDIA 原生双帧编码需主动启用：`START-HERE.bat --native-video`；关闭用 `--no-native-video`。它复用现有 Qwen 主模型和 VisionReady 视觉权重，无需额外模型。网页的视频模式可切换抽帧或原生编码；AMD 目前只保留既有文本引擎能力。详细限制、API 与验收见 [视频分析说明](docs/VIDEO-ANALYSIS.zh-CN.md)。
 
 ## T8star 与资源
 

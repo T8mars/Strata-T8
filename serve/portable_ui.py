@@ -104,6 +104,35 @@ def _regular(path, root):
     return resolved
 
 
+def _q4_preferences(portable, path, model):
+    # Only restore choices for this exact model and folder; never inherit
+    # another model's native opt-in, or reveal any of its settings to the UI.
+    name = model['model_name']
+    try:
+        cfg_file = portable.config_path({'portable_config': 'strata-' + name + '.json'})
+        if not cfg_file.is_file():
+            return {}
+        cfg = portable.read_config(cfg_file)
+        args = cfg.get('args', [])
+        if cfg.get('model_name') != name or '--ple-gguf' not in args:
+            return {}
+        if Path(args[args.index('--ple-gguf') + 1]).parent != path:
+            return {}
+        prefs = {}
+        if '--max-context' in args:
+            value = int(args[args.index('--max-context') + 1])
+            if 512 <= value <= 131072:
+                prefs['qwen4_saved_context'] = value
+        vision = cfg.get('vision') or {}
+        if not vision:
+            prefs['qwen4_saved_mode'] = 'text'
+        elif Path(vision.get('mmproj', '')).parent == path:
+            prefs['qwen4_saved_mode'] = 'native' if vision.get('qwen4_temporal') and '--qwen4-video' in args else 'frames'
+        return prefs
+    except (OSError, ValueError, KeyError, TypeError, IndexError, RuntimeError):
+        return {}
+
+
 def model_summary(data, portable):
     path = Path(data).expanduser().resolve()
     if not path.is_dir():
@@ -130,6 +159,8 @@ def model_summary(data, portable):
             'text_only': model.get('text_only', False), 'vision_available': model.get('vision_available', False),
             **({'vision_issue': model['vision_issue']} if model.get('vision_issue') else {}),
             'qwen4_temporal': model.get('model_name') in NATIVE_MODELS and bool(model.get('vision_available')),
+            **(_q4_preferences(portable, path, model)
+               if model.get('model_name') in NATIVE_MODELS and model.get('vision_available') else {}),
             'qwen4_sidecars': model.get('qwen4_sidecars', False)}
 
 
@@ -331,6 +362,8 @@ class ModelSetup:
         vision = getattr(self.options, 'vision', None)
         if vision is None:
             vision = ('gpu' if cfg['vision'].get('gpu', True) else 'cpu') if cfg.get('vision') else ('auto' if self.vision_available() else 'no')
+            if cfg and not cfg.get('vision') and cfg.get('t8_shape') == 'q4_lite':
+                vision = 'no'
         native_arg = getattr(self.options, 'native_video', None)
         from tools.portable_qwen4_temporal_runtime import NATIVE_MODELS
         current_vision = cfg.get('vision') or {}

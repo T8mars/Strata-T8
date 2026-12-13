@@ -56,6 +56,36 @@ def preflight_temporal(portable, data, model, backend):
     temporal_files(root, arch=arch, backend=item['backend'], variant=item.get('variant'))
 
 
+def saved_qwen4_cache(data, model, old):
+    """Hint only: the worker still verifies the model and every prepared output."""
+    if (os.environ.get('STRATA_T8_MODEL_CACHE') or model.get('shape') != 'q4_lite'
+            or model.get('format') != 'gguf' or old.get('model_name') != model.get('model_name')
+            or old.get('t8_shape') != 'q4_lite' or not isinstance(old.get('tokenizer'), str)):
+        return None
+    digest = model['files'][0]['sha256']
+    name = 'qwen4-' + digest[:16]
+    default = data.parent / '.strata-t8-cache' / name
+    tokenizer = Path(old['tokenizer'])
+    if not tokenizer.is_absolute() or tokenizer.drive.startswith('\\\\') or '..' in tokenizer.parts:
+        return None
+    cache = tokenizer.parent.parent
+    if cache == default or tokenizer.parts[-3:] != (name, 'pack', 'tokenizer'):
+        return None
+    try:
+        if (default / 'prepared.json').is_file() or not tokenizer.is_dir():
+            return None
+        marker = cache / 'prepared.json'
+        if (not marker.is_file() or marker.stat().st_size > 65536
+                or any(p.resolve() != p for p in (marker, tokenizer))):
+            return None
+        saved = json.loads(marker.read_bytes())
+        if isinstance(saved, dict) and saved.get('input') == digest and saved.get('outputs'):
+            return cache.parent
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return None
+
+
 def build_shape_config(portable,data,model,context,backend,vision,port,native_video,speed,vision_tokens=None,
                        q4_sidecars=None, *, old=None, system=None):
     """Build an offline engine config without saving user settings or selecting a web model."""
@@ -70,11 +100,13 @@ def build_shape_config(portable,data,model,context,backend,vision,port,native_vi
         out=Path(tmp)/'configuration.json'
         cmd=[sys.executable,'-I','-B','-X','utf8','-u',str(root/'tools/portable_shape_worker.py'),'--directory',str(data),
              '--output',str(out),'--backend',item['backend'],'--variant',item.get('variant') or '',
-             '--context',str(context or 4096),'--port',str(port or old.get('port',8080)),'--ram-gib',str(system['ram'])]
+             '--context',str(context or (32768 if model['shape']=='q4_lite' else 4096)),'--port',str(port or old.get('port',8080)),'--ram-gib',str(system['ram'])]
         if model['shape']=='q4_lite':
             for key,field in [('mtp','qwen4_mtp'),('loop','qwen4_loop')]:
                 choice=(q4_sidecars or {}).get(key,'on' if old.get(field) else 'off')
                 cmd+=['--qwen4-'+key,choice]
+        cache = saved_qwen4_cache(data, model, old)
+        if cache is not None:cmd+=['--cache',str(cache)]
         if q4_temporal:cmd+=['--qwen4-temporal']
         if arch:cmd+=['--gpu-arch',arch]
         if card.get('driver') and item['backend']=='cuda':cmd+=['--driver',str(card['driver'])]

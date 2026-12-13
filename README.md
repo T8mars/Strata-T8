@@ -2,6 +2,13 @@
 
 **By T8star**
 
+## 本版更新 · 0.2.30-t8.2
+
+- 聊天界面默认中文，右上角可切换英文。设置页顶部固定「进入聊天」。从任意消息创建分支，删除对话前会请求确认。
+- Qwen4 新配置默认 32K 上下文。聊天设置旁可选择长度，确认后重启服务。长视频建议使用分段分析；超出生成预算时提示原因，不再只显示一个空白气泡。
+- 支持 [OpenUncensored 与 AtomicChat Qwen4 的模型和视觉权重](docs/OPENUNCENSORED-QWEN4.zh-CN.md)。将主 GGUF 和同版 mmproj 放在同一目录，在模型卡片下方选择「仅文本」「图片和视频」或「原生视频」，保存后进入聊天。
+- 原生视频为可选实验功能，限 Windows x64、NVIDIA CUDA 13、sm_89，使用 CPU 视觉。首次安装如需 Q4 Lite 0.1.79 CUDA 13 引擎，可在「新版模型专用引擎」中离线导入包内的 `runtime/qwen4-offline/strata-q4-lite-0.1.79-windows-x86_64-cuda-cuda13.tar.gz`。请先检查所需引擎是否匹配。
+
 [Strata](https://github.com/Niko1221/Strata) 的 Windows 整合发行版，提供网页聊天及 OpenAI / Anthropic API。[ComfyUI 节点](https://github.com/T8mars/Comfyui-Strata-T8) 在独立仓库维护和发布。
 
 **内置 Python、锁定依赖、NVIDIA/AMD 引擎及运行库。VisionReady 另含视觉权重、配置模板和许可证；主模型与 MTP 独立分发。** 无需安装 Python、Git 或 CUDA Toolkit，仍需兼容显卡驱动。
@@ -16,7 +23,7 @@
 2. 双击 **Strata-T8.exe**，选择该目录并检查。展开“新版模型专用引擎”，核对名称和大小，可下载匹配的签名引擎，或导入离线 `.tar.gz`。这一步不下载模型。
 3. 选择 CPU 视觉或仅文本，点击“保存并进入”。首次准备会在模型目录旁的 `.strata-t8-cache` 生成可复用索引；不要删原始 GGUF。客户端使用设置页可复制的 ID；本量化为 `qwen4-35b-a3b-ud-q4_k_xl`，以当前服务的 `/v1/models` 为准。
 
-Qwen4 GGUF 在本机使用**抽帧**，不是原生时序编码。打开视频设置、勾选语音转录后，CPU 转录器按时间戳把对白与画面一起送入模型；默认不转录。旧 Qwen 的 T8 原生视频仍走原来的 CUDA 引擎和读头。DeepSeek V4.1 保留独立旧引擎；不要用新版 Control 替换它。
+上面列出的 Unsloth 双片 Qwen4 使用抽帧多图，不能代替支持原生视频的单体版本。打开视频设置、勾选语音转录后，CPU 转录器按时间戳把对白与画面一起送入模型；默认不转录。旧 Qwen 的 T8 原生视频仍走原来的 CUDA 引擎和读头。DeepSeek V4.1 保留独立旧引擎；不要用新版 Control 替换它。
 
 Inkling 2 Mini、Ling-3.2-Air、Tencent Hy4-Flash 本轮仅做代码和无权重检查，未下载真机推理权重。Hy4 AngelSlim GGUF 只走 NVIDIA CUDA 13 通用引擎，不能用 Hy4 的 `.strata` 专用引擎。家族来源、格式和可选文件以 [上游 v0.2.26](https://github.com/Niko1221/Strata/releases/tag/v0.2.26) 为准。感谢上游 Strata、模型作者及 Unsloth。
 
@@ -89,7 +96,7 @@ Windows 10 1903+/11 x64、AVX2 CPU、SSD。NVIDIA RTX 20/30/40/50 系列建议 1
 
 仓库每日检查上游正式版本并生成升级候选；完成合并审查和回归验收后，再手动触发发布。用户整合包仍自动检查 T8 正式版，并支持一键更新。[更新机制](docs/UPDATING-T8.md)
 
-本版 **0.2.30-t8.1** 基于上游 [v0.2.30](https://github.com/Niko1221/Strata/releases/tag/v0.2.30)。整合包保留基础引擎 **0.1.59**，Qwen4 可使用签名引擎 **0.1.79**。兼容 [ComfyUI 节点 1.3.5](https://github.com/T8mars/Comfyui-Strata-T8/releases/tag/v1.3.5)（协议 1）。保留 T8 的 EXE、模型切换、局域网 API、完整时长视频分段、进度恢复、语音转录和音画联合分析。已有模型无需重新下载。详见 [Release](https://github.com/T8mars/Strata-T8/releases/latest) 和[更新说明](docs/UPDATING-T8.md)。
+本版 **0.2.30-t8.2** 基于上游 [v0.2.30](https://github.com/Niko1221/Strata/releases/tag/v0.2.30)。整合包保留基础引擎 **0.1.59**，Qwen4 可使用签名引擎 **0.1.79**。兼容 [ComfyUI 节点 1.3.5](https://github.com/T8mars/Comfyui-Strata-T8/releases/tag/v1.3.5)（协议 1）。保留 T8 的 EXE、模型切换、局域网 API、完整时长视频分段、进度恢复、语音转录和音画联合分析。已有模型无需重新下载。详见 [Release](https://github.com/T8mars/Strata-T8/releases/latest) 和[更新说明](docs/UPDATING-T8.md)。
 
 上游在适用 NVIDIA 配置中默认启用专家尾部跳过和实测 PCIe 分配，回答可能略有变化。需要恢复此前行为，可在运行配置的 `env` 对象设置 `"STRATA_ROUTE_TAIL_SKIP":"0"` 和 `"STRATA_PCIE_FRAC_DEFAULT":"old"`，然后重启；已有显式 `--pcie-frac` 参数继续优先。上游性能数字取决于硬件与模型，不代表本机速度。
 

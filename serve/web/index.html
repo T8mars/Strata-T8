@@ -32,6 +32,7 @@
       <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-info"/></svg><span data-i18n="tab.about">About</span></button>
   </nav>
   <span class="st-header__spacer"></span>
+  <button class="st-btn st-btn--secondary" type="button" id="quick-lang" aria-label="切换语言 / Switch language" disabled>中 / EN</button>
   <span class="st-pill" id="pill" data-state="idle" role="status" aria-live="polite">
     <span class="st-pill__dot"></span><span id="pill-text" data-i18n="pill.connecting">Connecting&hellip;</span></span>
   <button class="st-btn st-btn--secondary" id="unload-btn" type="button" title="Waiting for the server" disabled>&hellip;</button>
@@ -57,6 +58,10 @@
       <p class="muted small sidebar-foot" id="sidebar-foot"></p>
     </aside>
     <div class="chat-main">
+      <div class="chat-tools">
+        <button class="st-btn st-btn--secondary" type="button" id="branch-chat" disabled>对话分支</button>
+        <button class="st-btn st-btn--secondary" type="button" id="delete-chat" disabled>删除对话</button>
+      </div>
       <div class="chat-parent" id="chat-parent" hidden></div>
       <div class="chat-scroll" id="chat-scroll">
         <div class="chat" id="chat">
@@ -106,6 +111,7 @@
             <button type="button" class="st-btn st-btn--icon" id="attach-btn" title="Attach a text file (or drop it here)" aria-label="Attach a file" data-i18n-label="composer.attachLabel">
               <svg class="st-icon"><use href="web/sprite.svg#i-attach"/></svg></button>
             <input type="file" id="file" multiple hidden>
+          <a id="video-setup" class="st-btn st-btn--secondary" hidden>仅文本 · 视频设置</a>
           <select id="video-mode" aria-label="Video analysis mode" title="Video sampling mode" hidden>
             <option value="frames">Video: sampled frames</option>
             <option id="video-native" value="native" disabled>Video: native temporal encoding</option>
@@ -117,6 +123,7 @@
             <button type="button" class="st-btn st-btn--secondary chat-settings-button" id="sampling-btn" title="Chat settings" aria-label="Chat settings" data-i18n-title="drawer.title" data-i18n-label="drawer.title">
               <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-settings"/></svg>
               <span class="chat-settings-label" data-i18n="drawer.title">Chat settings</span><span class="chat-settings-short" aria-hidden="true" data-i18n="drawer.short">Settings</span></button>
+            <select id="quick-context" aria-label="上下文长度" hidden></select>
             <span class="spacer"></span>
             <span class="composer-hint" id="composer-hint"></span>
             <button type="button" class="st-btn st-btn--secondary" id="stop-btn" hidden>

@@ -276,7 +276,7 @@ test('invalid upload displays a persistent error, and resampling replaces the ex
   assert.equal(ui.run('attachments.length'),1); assert.equal(ui.run('attachments[0].plan.estimated_frames'),240);
 });
 function installChat(ui) {
-  Object.assign(ui.context,{messages:[],busy:null,pending:null,panel:null,clearUndo(){},paintLive(){},renderUndoBar(){},
+  Object.assign(ui.context,{messages:[],busy:null,pending:null,panel:null,clearUndo(){},paintLive(){},renderUndoBar(){},syncActions(){},syncChatTools(){},t8Text:zh=>zh,
     tr:(_key,fallback)=>typeof fallback==='string'?fallback:'',settings:{thinking:'none',temperature:0.6,top_p:0.95,top_k:20},
     mcpInfo:{tools:0},projectionLoaded:()=>false,renderChat(){},updateAssistant(){},scrollDown(){},autosize(){},
     requestAnimationFrame:()=>0,cancelAnimationFrame(){},performance,fmt:n=>String(n)});
@@ -2081,4 +2081,60 @@ test('repeated sampling leaves the latest inline coverage, not a stack of blocki
   assert.equal(ui.notices.length,0);
   ui.run('updateVideoSampling()');
   assert.match(ui.fields['video-sampling-status'].textContent,/分析范围/);
+});
+
+test('T8 sticky chat entry keeps a running model on failed import and clears stale links',()=>{
+  const ui=setupPage();
+  assert.equal(ui.nodes['top-chat'].href,'http://127.0.0.1:8080/');
+  ui.run("render({...state,job:{state:'ready',message:'restored',error:'Traceback (most recent call last): Not enough space to prepare the Qwen4 GGUF'}})");
+  assert.match(ui.nodes['error-detail'].textContent,/空间不足/);
+  assert.equal(ui.nodes['error-trace'].hidden,false);
+  assert.equal(ui.nodes['top-chat'].href,ui.nodes['enter-chat'].href);
+  ui.run("render({...state,job:{state:'starting'}})");
+  assert.equal(ui.nodes['top-chat'].href,undefined);
+  ui.run("render({...state,job:{state:'ready'},chat_url:'https://other.invalid/'})");
+  assert.equal(ui.nodes['top-chat'].href,undefined);
+  ui.run("render({...state,job:{state:'ready'},chat_url:'http://127.0.0.1:8888/',running:false})");
+  assert.equal(ui.nodes['top-chat'].href,undefined);
+});
+
+test('T8 Qwen4 has explicit modes and never inherits text-only or native from a different model',()=>{
+  const ui=setupPage();
+  ui.run("applyModelCapabilities({family:'qwen4-35b-a3b',shape_engine:true, path:'A',vision_available:false})");
+  assert.equal(ui.nodes.vision.value,'no');
+  assert.match(ui.nodes['media-note'].textContent,/mmproj/);
+  ui.run("applyModelCapabilities({family:'qwen4-35b-a3b',shape_engine:true,path:'B',vision_available:true,qwen4_temporal:true})");
+  assert.equal(ui.nodes.vision.value,'cpu');
+  assert.equal(ui.nodes['native-video'].checked,false);
+  ui.nodes['mode-native'].onclick();
+  assert.equal(ui.nodes['native-video'].checked,true);
+  ui.run("applyModelCapabilities({family:'qwen4-35b-a3b',shape_engine:true,path:'C',vision_available:true,qwen4_temporal:true})");
+  assert.equal(ui.nodes['native-video'].checked,false);
+  ui.run("applyModelCapabilities({family:'qwen4-35b-a3b',shape_engine:true,path:'B',vision_available:true,qwen4_temporal:true,qwen4_saved_mode:'native'})");
+  assert.equal(ui.nodes['native-video'].checked,true);
+  ui.nodes['mode-text'].onclick();
+  assert.equal(ui.nodes.vision.value,'no');
+  assert.equal(ui.nodes['native-video'].checked,false);
+  assert.match(ui.nodes['media-note'].textContent,/仅文本不能/);
+  ui.nodes['mode-frames'].onclick();
+  assert.equal(ui.nodes.vision.value,'cpu');
+});
+
+test('T8 video answer clipped while thinking shows a useful error instead of a blank bubble',async()=>{
+  const ui=videoPage();installChat(ui);
+  ui.context.settings.thinking='high';
+  ui.context.messages=[{role:'user',text:'test',videoEvidence:'sample'}];
+  let payload;
+  ui.context.fetch=async (url,options)=>{
+    payload=JSON.parse(options.body);
+    let done=false;
+    return {ok:true,body:{getReader:()=>({read:async()=>{
+      if(done)return {done:true};done=true;
+      return {done:false,value:new TextEncoder().encode('data: '+JSON.stringify({choices:[{delta:{reasoning_content:'partial'},finish_reason:'length'}]})+'\n\ndata: [DONE]\n\n')};
+    }})}};
+  };
+  await ui.run('generateReply()');
+  assert.equal(payload.reasoning_budget_tokens,2048);
+  assert.match(ui.context.messages.at(-1).error,/上下文/);
+  assert.equal(ui.context.busy,null);
 });

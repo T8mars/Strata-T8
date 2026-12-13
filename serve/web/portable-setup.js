@@ -24,8 +24,19 @@ async function api(path, body) {
 }
 function fail(error, before = 'log-box') {
   const box = $('error-box');
-  $(before).before?.(box);
-  $('error-detail').textContent = error.message || String(error);
+  if (box.nextElementSibling !== $(before)) $(before).before?.(box);
+  const raw = error.message || String(error);
+  const trace = $('error-trace');
+  const technical = raw.includes('Traceback (most recent call last):');
+  const summary = raw.includes('Not enough space to prepare the Qwen4 GGUF')
+    ? '模型缓存所在磁盘空间不足。请释放空间，或在启动前用 STRATA_T8_MODEL_CACHE 指定已有缓存目录。'
+    : technical ? (raw.match(/^[\w.]+(?:Error|Exception): .+$/m)?.[0] || '配置失败，请查看技术详情。') : raw;
+  $('error-detail').textContent = summary;
+  if (trace) {
+    if ($('error-raw').textContent !== raw) trace.open = false;
+    trace.hidden = !technical;
+    $('error-raw').textContent = technical ? raw : '';
+  }
   box.hidden = false;
 }
 function clearError() { $("error-box").hidden = true; }
@@ -57,6 +68,20 @@ function renderModelIds() {
 function localChatURL(value) {
   try { const u = new URL(value); if (u.protocol === "http:" && u.hostname === "127.0.0.1" && u.pathname === "/" && !u.username && !u.password && !u.search && !u.hash) return u.href; } catch (e) {}
   return null;
+}
+function renderChatLinks(chat, model) {
+  const top = $('top-chat');
+  const entry = $('enter-chat');
+  entry.hidden = !chat;
+  for (const link of [entry, top]) {
+    if (!link) continue;
+    if (chat) link.href = chat;
+    else link.removeAttribute('href');
+  }
+  if (top) {
+    top.setAttribute('aria-disabled', String(!chat));
+    top.title = chat ? '进入当前服务的聊天' + (model ? ' · ' + model : '') : '服务就绪后可进入聊天';
+  }
 }
 function renderApiConnection(current, chat) {
   const info = current.api_connection;
@@ -197,10 +222,10 @@ function render(current) {
   if (current.job.state === 'updating') { redirect = false; if (!updateStartedAt) updateStartedAt = Date.now(); }
   else updateStartedAt = 0;
   $("current-model").textContent = current.model ? current.model.label + " · " + current.model.path : "尚未连接模型";
-  const chat = current.job.state === "ready" ? localChatURL(current.chat_url) : null;
+  const chat = current.running && current.job.state === "ready" ? localChatURL(current.chat_url) : null;
   renderApiConnection(current, chat);
   renderModelIds();
-  $("enter-chat").hidden = !chat; if (chat) $("enter-chat").href = chat;
+  renderChatLinks(blocked || updatePosting ? null : chat, current.model?.label);
   if (current.job.error && !choosing && !networkPosting) {
     redirect = false;
     fail(current.job.error, 'current-model');
@@ -213,10 +238,42 @@ function render(current) {
     applyModelCapabilities(current.prepared_model); markSelectedModel();
     $("check-result").textContent = "模型已准备好，可保存设置并进入。";
   }
+  if (first) previewContext(current);
   if (first && redirect && current.configured && !current.running && current.job.state === "idle") {
     api("/api/start", {}).catch(e => { redirect = false; fail(e); });
   }
   if (chat && redirect && !choosing && !current.job.error) { redirect = false; window.location.assign(chat); }
+}
+// Quick context changes are preview-only until confirmed in this origin.
+// Opening a link cannot reconfigure the service by itself.
+function previewContext(current) {
+  const request = /^#context=(4096|8192|16384|32768|65536|131072)$/.exec(location.hash || '');
+  if (!request || !current.running || current.job.state !== 'ready' || !current.model) return;
+  const limit = current.model.family === 'deepseek41' ? 8192 : 131072;
+  const n = Number(request[1]);
+  const prompt = $('context-preview');
+  if (n > limit || !prompt) return;
+  const original = current.model.path;
+  const old = current.defaults.context;
+  $('context').value = String(n);
+  $('runtime-settings').open = true;
+  $('context-preview-text').textContent = current.model.label + ' · 上下文：' + old + ' → ' + n +
+    ' tokens。保存后服务将重启，正在生成的回答会中断。更长的上下文需要更多内存。';
+  prompt.hidden = false;
+  $('context-cancel').onclick = () => {
+    $('context').value = String(old); prompt.hidden = true;
+    history.replaceState(null, '', location.pathname);
+  };
+  $('context-apply').onclick = async () => {
+    if (state?.job.state !== 'ready' || state.model?.path !== original || $('model-path').value !== original ||
+        Number($('context').value) !== n || state.defaults?.context !== old) {
+      fail('模型或设置已改变，请刷新后重新选择。', 'context-preview'); return;
+    }
+    prompt.hidden = true;
+    history.replaceState(null, '', location.pathname);
+    await importSelectedModel();
+  };
+  requestAnimationFrame(() => prompt.scrollIntoView({block:'center'}));
 }
 async function poll() {
   if (polling) return;
@@ -229,6 +286,7 @@ async function poll() {
   try { const current = await api("/api/status"); if (fresh()) render(current); }
   catch (e) {
     if (fresh()) {
+      renderChatLinks(null);
       if (state?.job.state === 'updating') await reconnectAfterUpdate();
       else fail(e);
     }
@@ -278,6 +336,8 @@ async function scan() {
       const button = document.createElement("button"); button.type = "button"; button.className = "candidate-select";
       const title = document.createElement("strong"), path = document.createElement("span");
       title.textContent = model.label + (model.bytes ? " · " + (model.bytes / 1e9).toFixed(1) + " GB" : ""); path.textContent = model.path;
+      if (model.qwen4_temporal) title.textContent += ' · 支持图片和视频';
+      else if (model.text_only) title.textContent += ' · 仅文本';
       button.append(title, path); card.append(button);
       if (model.api_model_id) {
         card.dataset.apiModelId = model.api_model_id;
@@ -324,6 +384,47 @@ async function check() {
     return false;
   }
 }
+// Keep one source of truth for both the quick choices and the import payload.
+function selectMediaMode(mode) {
+  $('vision').value = mode === 'text' ? 'no' : 'cpu';
+  $('native-video').checked = mode === 'native';
+}
+for (const mode of ['text', 'frames', 'native']) {
+  const button = $('mode-' + mode);
+  if (button) button.onclick = () => {
+    if (button.disabled || !q4Temporal) return;
+    selectMediaMode(mode);
+    syncVisionControls();
+  };
+}
+function renderMediaOptions(available, canUseNative) {
+  const note = $('media-note');
+  if (!note) return;
+  const text = !available || $('vision').value === 'no';
+  const mode = text ? 'text' : $('native-video').checked ? 'native' : 'frames';
+  const locked = choosing || networkPosting || setupJobBusy(state);
+  $('q4-modes').hidden = !q4Temporal;
+  $('vision-manual').hidden = q4Temporal || (shapeSelected && !available);
+  for (const id of ['text', 'frames', 'native']) {
+    const button = $('mode-' + id);
+    button.setAttribute('aria-pressed', String(mode === id));
+    button.disabled = locked || !q4Temporal || (id === 'native' && !canUseNative);
+  }
+  note.dataset.warning = String(text);
+  if (!selectedFamily) note.textContent = '请先选择模型，或点击「检查目录」查看它支持的模式。';
+  else if (!available) note.textContent = shapeSelected
+    ? '此目录目前只能进行文字对话。请使用支持视觉的模型，并把匹配的 mmproj 视觉文件放在模型目录后重新检查。'
+    : '当前模型或显卡配置未启用视觉，不能分析图片或视频。';
+  else if (q4Temporal) {
+    const hint = text ? '仅文本不能识别图片或视频。请选择「图片和视频」或「原生视频」。'
+      : mode === 'native' ? '支持图片和视频。Qwen4 原生模式用 CPU 联合编码相邻两帧，需匹配的 NVIDIA 组件。'
+      : '支持图片和抽帧视频，使用 CPU 视觉。需要分析连续动作时可选「原生视频」。';
+    note.textContent = hint + (canUseNative ? '' : '原生视频需选择 NVIDIA 显卡。') + ' 修改后点击下方「' +
+      (state?.running ? '保存并切换模型' : '保存并进入') + '」生效。';
+  } else if (selectedFamily === 'deepseek41') note.textContent = '此模型不支持视频分析；识别图片请选择 NVIDIA GPU 视觉。';
+  else note.textContent = text ? '仅文本不能分析图片或视频。请选择可用的视觉模式，保存后生效。'
+    : '选择视觉模式后请保存。是否支持视频取决于当前模型和引擎。';
+}
 function syncVisionControls() {
   const ds = selectedFamily === 'deepseek41';
   const hip = $('backend').value === 'hip';
@@ -339,6 +440,7 @@ function syncVisionControls() {
   const canUseNative = !hip && !standard && available && (regular || q4Temporal);
   if (!canUseNative) $('native-video').checked = false;
   $('native-video').disabled = !canUseNative || choosing || networkPosting || setupJobBusy(state);
+  renderMediaOptions(available, canUseNative);
 }
 function applyModelCapabilities(model) {
   modelHasVision = !!model.vision_available;
@@ -362,7 +464,18 @@ function applyModelCapabilities(model) {
   q4Temporal = model.qwen4_temporal === true;
   // The previously selected model's video checkbox must not follow a model switch.
   const modelId = model.api_model_id || model.model_name || model.path;
+  if (q4Temporal && !previousModelId && !state?.model) selectMediaMode(model.qwen4_saved_mode || 'frames');
+  if (model.family === 'qwen4-35b-a3b' && previousModelId && previousModelId !== modelId &&
+      Number($('context').value) === state?.defaults?.context && Number($('context').value) < 32768) {
+    $('context').value = String(model.qwen4_saved_context || 32768);
+  }
   if (previousModelId && modelId && previousModelId !== modelId && (q4Temporal || wasQ4Temporal)) $('native-video').checked = false;
+  if (q4Temporal && modelId && previousModelId && previousModelId !== modelId) {
+    // Fresh visual models start with frames; native encoding always needs an
+    // explicit choice for this model. Never copy a text-only model's 'no'.
+    const saved = model.qwen4_saved_mode;
+    selectMediaMode(saved === 'native' || saved === 'text' ? saved : 'frames');
+  }
   previousModelId = modelId || null;
   const hint = $('native-video-hint');
   if (hint) hint.textContent = q4Temporal
@@ -396,9 +509,13 @@ $("backend").onchange = () => {
   syncVisionControls();
   refreshEngineControls();
 };
-$("vision").onchange = () => { if ($("vision").value === "no") $("native-video").checked = false; };
+$("vision").onchange = () => {
+  if ($("vision").value === "no") $("native-video").checked = false;
+  syncVisionControls();
+};
 $("native-video").onchange = () => {
   if ($("native-video").checked && $("vision").value === "no") $("vision").value = q4Temporal ? "cpu" : "auto";
+  syncVisionControls();
 };
 async function importSelectedModel() {
   if (choosing || networkPosting || setupJobBusy(state) || !$("model-form").reportValidity()) return;
