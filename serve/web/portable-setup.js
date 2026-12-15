@@ -329,7 +329,7 @@ async function scan() {
     const result = await api("/api/models");
     if (serial !== scanSerial) return;
     const container = $("candidates"); container.replaceChildren(); container.hidden = false;
-    if (!result.models.length) { container.textContent = "未在程序附近发现完整模型，请选择模型所在文件夹。"; return; }
+    if (!result.models.length && !result.pending?.length) { container.textContent = "未在程序附近发现完整模型，请选择模型所在文件夹。"; return; }
     let index = 0;
     for (const model of result.models) {
       const card = document.createElement('div'); card.className = 'candidate'; card.dataset.path = model.path;
@@ -361,6 +361,27 @@ async function scan() {
         await importSelectedModel();
       };
       container.append(card);
+    }
+    // Raw checkpoints are informative only. Never offer a switch or API ID.
+    for (const item of result.pending || []) {
+      const notice = document.createElement("div");
+      notice.className = "running-notice";
+      const text = document.createElement("div"), folder = document.createElement("small");
+      text.textContent = item.message;
+      folder.textContent = item.path;
+      folder.style.overflowWrap = "anywhere";
+      notice.append(text, folder);
+      if (!item.sizes_complete) {
+        const progress = document.createElement("progress");
+        progress.max = item.total; progress.value = item.received;
+        progress.setAttribute("aria-label", "DeepSeek 1214 已接收字节");
+        progress.style.width = "100%";
+        notice.append(progress);
+        const hint = document.createElement("small");
+        hint.textContent = "点击「发现本机模型」刷新进度，不会打断当前服务。";
+        notice.append(hint);
+      }
+      container.append(notice);
     }
     markSelectedModel();
     renderModelIds();
@@ -421,7 +442,9 @@ function renderMediaOptions(available, canUseNative) {
       : '支持图片和抽帧视频，使用 CPU 视觉。需要分析连续动作时可选「原生视频」。';
     note.textContent = hint + (canUseNative ? '' : '原生视频需选择 NVIDIA 显卡。') + ' 修改后点击下方「' +
       (state?.running ? '保存并切换模型' : '保存并进入') + '」生效。';
-  } else if (selectedFamily === 'deepseek41') note.textContent = '此模型不支持视频分析；识别图片请选择 NVIDIA GPU 视觉。';
+  } else if (selectedFamily === 'deepseek41') note.textContent = modelHasVision
+      ? '选择 NVIDIA GPU 视觉后可分析图片、按时间戳抽帧的视频。DeepSeek 不支持 Qwen 原生视频编码。'
+      : '此 DeepSeek 包只有文本。请用匹配的 1214 或 1017 视觉塔重新导入，二者不能混用。';
   else note.textContent = text ? '仅文本不能分析图片或视频。请选择可用的视觉模式，保存后生效。'
     : '选择视觉模式后请保存。是否支持视频取决于当前模型和引擎。';
 }
@@ -446,6 +469,8 @@ function applyModelCapabilities(model) {
   modelHasVision = !!model.vision_available;
   $('deepseek-options').hidden = model.family !== 'deepseek41';
   if (model.family === 'deepseek41') {
+    if ($('dspark-mode')) $('dspark-mode').disabled = !model.dspark_available;
+    if (!model.dspark_available && $('deepseek-speed').value === 'dspark') $('deepseek-speed').value = 'full';
     if (selectedFamily && selectedFamily !== 'deepseek41') {
       qwenSettings = {context:$('context').value, vision:$('vision').value, native:$('native-video').checked, backend:$('backend').value};
     }

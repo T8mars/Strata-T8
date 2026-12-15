@@ -165,6 +165,7 @@ def main() -> int:
                     help="(--requant) libggml-base")
     ap.add_argument("--jobs", type=int, default=8)
     ap.add_argument("--out", help="(--requant) the folder to write to (default: --dir)")
+    ap.add_argument('--source-dir',type=pathlib.Path,help='Read the checkpoint without writing into its directory')
     a = ap.parse_args()
     d = pathlib.Path(a.dir)
     if a.requant:
@@ -184,7 +185,7 @@ def main() -> int:
 
     with (d / "dspark.bin.part").open("wb") as f:
         for name in SHARDS:
-            raw, head, base = shard(d / name)
+            raw, head, base = shard((a.source_dir or d) / name)
             for t, packed in order(head):
                 e, shape = head[t], list(head[t]["shape"])
                 if e["dtype"] == "F8_E4M3":

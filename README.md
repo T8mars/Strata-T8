@@ -2,7 +2,9 @@
 
 **By T8star**
 
-## 本版更新 · 0.2.30-t8.2
+## 本地开发版 · 0.2.31-t8.0
+
+- 增加 [DeepSeek 1214 离线导入](docs/DEEPSEEK-T8.zh-CN.md)，区分官方版、OpenUncensored 和 1017。完整 1214 推理待实测。
 
 - 聊天界面默认中文，右上角可切换英文。设置页顶部固定「进入聊天」。从任意消息创建分支，删除对话前会请求确认。
 - Qwen4 新配置默认 32K 上下文。聊天设置旁可选择长度，确认后重启服务。长视频建议使用分段分析；超出生成预算时提示原因，不再只显示一个空白气泡。
@@ -86,7 +88,7 @@ Strata-data 可位于运行包内、旁边或导入的其他路径；仅下载�
 
 ## DeepSeek 本地模型
 
-支持独立的 DeepSeek-V4.1-Flash-1017 pack 目录，默认 Full 完整质量，可选择 Faster，上下文最高 8192。具备完整视觉塔的 pack 可在运行设置中选择 GPU 图片识别，默认关闭；已有文本 pack 可继续使用。视频和语音融合仍使用 Qwen。[文件要求、模型来源与导入](docs/DEEPSEEK-T8.zh-CN.md)。
+支持独立的 DeepSeek-V4.1-Flash-1017 和 1214 pack 目录，默认 Full 完整质量，可选择 Faster，上下文最高 8192。具备完整视觉塔的 pack 可在运行设置中选择 GPU 图片识别，默认关闭；已有文本 pack 可继续使用。视频按时间戳抽帧，可附带转录对白，不支持 Qwen 原生时序编码。[文件要求、模型来源与导入](docs/DEEPSEEK-T8.zh-CN.md)。
 
 ## 环境与更新
 
@@ -96,7 +98,7 @@ Windows 10 1903+/11 x64、AVX2 CPU、SSD。NVIDIA RTX 20/30/40/50 系列建议 1
 
 仓库每日检查上游正式版本并生成升级候选；完成合并审查和回归验收后，再手动触发发布。用户整合包仍自动检查 T8 正式版，并支持一键更新。[更新机制](docs/UPDATING-T8.md)
 
-本版 **0.2.30-t8.2** 基于上游 [v0.2.30](https://github.com/Niko1221/Strata/releases/tag/v0.2.30)。整合包保留基础引擎 **0.1.59**，Qwen4 可使用签名引擎 **0.1.79**。兼容 [ComfyUI 节点 1.3.5](https://github.com/T8mars/Comfyui-Strata-T8/releases/tag/v1.3.5)（协议 1）。保留 T8 的 EXE、模型切换、局域网 API、完整时长视频分段、进度恢复、语音转录和音画联合分析。已有模型无需重新下载。详见 [Release](https://github.com/T8mars/Strata-T8/releases/latest) 和[更新说明](docs/UPDATING-T8.md)。
+开发版 **0.2.31-t8.0** 使用上游 [v0.2.31](https://github.com/Niko1221/Strata/releases/tag/v0.2.31) 稳定组件。整合包保留基础引擎 **0.1.59**，Qwen4 可使用签名引擎 **0.1.79**。兼容 [ComfyUI 节点 1.3.5](https://github.com/T8mars/Comfyui-Strata-T8/releases/tag/v1.3.5)（协议 1）。保留 T8 的 EXE、模型切换、局域网 API、完整时长视频分段、进度恢复、语音转录和音画联合分析。已有模型无需重新下载。详见 [Release](https://github.com/T8mars/Strata-T8/releases/latest) 和[更新说明](docs/UPDATING-T8.md)。
 
 上游在适用 NVIDIA 配置中默认启用专家尾部跳过和实测 PCIe 分配，回答可能略有变化。需要恢复此前行为，可在运行配置的 `env` 对象设置 `"STRATA_ROUTE_TAIL_SKIP":"0"` 和 `"STRATA_PCIE_FRAC_DEFAULT":"old"`，然后重启；已有显式 `--pcie-frac` 参数继续优先。上游性能数字取决于硬件与模型，不代表本机速度。
 

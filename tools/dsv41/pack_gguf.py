@@ -275,6 +275,9 @@ def apply_source_config(kv: dict, config: dict):
             continue
         keys = ["%s.%s" % (a, k) for k in (name, *ALIASES.get(name, ()))]
         for key in keys:
+            if (source=='compress_ratios' and key in kv and len(kv[key])==text['num_hidden_layers']
+                    and kv[key]==text[source][:len(kv[key])]):
+                kv[key]=text[source]
             if key in kv and kv[key] != text[source]:
                 raise SystemExit("source config %s disagrees with GGUF %s" % (source, key))
         kv.setdefault(keys[0], text[source])
@@ -455,6 +458,47 @@ def write_tokenizer(out: pathlib.Path, kv: dict, template: str | None):
         (out / "chat_template.jinja").write_text(template, encoding="utf-8")
 
 
+def indexed_1214_table(header, layer, rows, file_size):
+    """Build the reader's two raw tensors from one V4.1-1214 safetensors header."""
+    info=json.loads(header)
+    records=[]
+    end=0
+    for suffix,code,width,extra in [('weight','F8_E4M3',256,''),('scale','F8_E8M0',8,'_scale')]:
+        key=f'layers.{layer}.engram.embed.{suffix}'
+        spec=info.get(key,{})
+        expected=[end,end+rows*width]
+        if (spec.get('dtype')!=code or spec.get('shape')!=[rows,width]
+                or spec.get('data_offsets')!=expected or expected[1]+8+len(header)>file_size):
+            raise SystemExit('Invalid raw 1214 tensor: '+key)
+        records.append((f'blk.{layer}.engram_embd{extra}.weight',24,[width,rows],end))
+        end=expected[1]
+    return records
+
+
+def shared_1214(model,gs):
+    from types import SimpleNamespace
+    if len(gs)!=1 or gs[0].kv.get('ds1017.recipe')!='native-mxfp4-q8-dense-raw-engram-v1':
+        raise SystemExit('Sharing Engram requires one native 1214 trunk')
+    catalog=json.loads((pathlib.Path(__file__).resolve().parents[2]/'data/deepseek1214.json').read_bytes())
+    pin=next((p for k,p in catalog.items() if k in ('OpenUncensored','deepseek-ai')
+              and p['repository']==gs[0].kv.get('strata.source.repository')
+              and p['revision']==gs[0].kv.get('strata.source.revision')),None)
+    if pin is None:raise SystemExit('Unknown 1214 source for Engram')
+    views={}
+    for i,layer,rows in [(47,1,384006168),(48,14,384016682)]:
+        name=f'model-{i:05d}-of-00048.safetensors'
+        path=model/name
+        size=path.stat().st_size
+        if path.resolve()!=path or size!=pin['files'][name][0]:raise SystemExit('Unexpected Engram table: '+name)
+        with path.open('rb') as stream:
+            length=int.from_bytes(stream.read(8),'little')
+            if not 1<=length<=65536:raise SystemExit('Invalid 1214 Engram header size')
+            header=stream.read(length)
+        records=indexed_1214_table(header,layer,rows,size)
+        views[path]=SimpleNamespace(path=path,tensors=records,kv={},data_start=8+length)
+    return views
+
+
 def raw_engram_types(shards, enabled=False):
     """Accept only paired original FP8/E8M0 bytes from the explicit ds1017 recipe.
 
@@ -488,6 +532,7 @@ def main() -> int:
     ap.add_argument("--model", required=True, help="the directory of the GGUF's shards")
     ap.add_argument("--out", help="default: <model>/maya-ds4")
     ap.add_argument("--chat-template", help="explicit validated local template when the GGUF has none")
+    ap.add_argument("--shared-engram-1214", action="store_true", help="read verified 1214 Engram shards beside the native trunk")
     ap.add_argument("--raw-engram", action="store_true", help="accept ds1017's native FP8 Engram layout")
     ap.add_argument("--config-json", help="the exact source model config.json, to fill sparse-attention geometry omitted by older GGUF converters")
     ap.add_argument("--vision", help="vision_pack.py's folder (default: <model>/../vision; taken when it is there)")
@@ -522,6 +567,8 @@ def main() -> int:
                                           "carry no token map); the tables themselves still come from --engram")
     ap.add_argument("--shards", nargs="+", help="the GGUF's files in --model (default: every .gguf there - one "
                                                 "model's; the setup names them: a folder may hold an earlier layout)")
+    ap.add_argument("--explicit-sidecars", action="store_true",
+                    help="Use only named vision and draft components; never pick a sibling from another model")
     a = ap.parse_args()
     model = pathlib.Path(a.model).expanduser().resolve()
     out = pathlib.Path(a.out).expanduser() if a.out else model / "maya-ds4"
@@ -590,8 +637,15 @@ def main() -> int:
         return False
     lacking = not layers or any(not has_part(il, part, have)
                                 for il in layers for part in ("engram_embd", "engram_kv", "engram_gate"))
-    eg_dir, egs = engram_set(model, a.engram) if lacking or a.engram else (None, [])
-    eg_from = {}
+    if a.shared_engram_1214:
+        if (not a.raw_engram or a.engram or list(layers)!=[1,14]
+                or any(has_part(i,'engram_embd',have) for i in layers)):
+            raise SystemExit('Do not mix embedded and linked Engram tables')
+        eg_from=shared_1214(model,gs)
+        eg_dir,egs=None,[]
+    else:
+        eg_dir,egs=engram_set(model,a.engram) if lacking or a.engram else (None,[])
+        eg_from={}
     if eg_dir is not None:
         eshards = [g.path for g in egs]
         for g in egs:
@@ -761,7 +815,7 @@ def main() -> int:
     # the DSpark drafter from unsloth's GGUF (architecture dflash): blk.N.* -> mtp.N.*, the head tensors under the
     # checkpoint's names (fc -> main_proj, enc.output_norm -> main_norm, output_norm -> norm of the last block,
     # conf_proj -> confidence_head.proj, markov_w1 / w2 -> markov_head.embed / head)
-    ds_path = pathlib.Path(a.dspark_gguf).expanduser().resolve() if a.dspark_gguf else next(
+    ds_path = pathlib.Path(a.dspark_gguf).expanduser().resolve() if a.dspark_gguf else None if a.explicit_sidecars else next(
         iter(sorted(model.parent.glob("dspark-*.gguf"))), None)
     dspark_gguf = False
     if ds_path is not None:
@@ -831,7 +885,7 @@ def main() -> int:
         print("DSpark drafter from %s: %d blocks" % (ds_path.name, nb))
     # the vision tower from unsloth's mmproj GGUF (clip, projector deepseek41v): llama.cpp's names -> the checkpoint's;
     # the F32 norms / biases / marker rows are read as BF16 by the engine; mlp.w1 is the file's gate and up
-    mm_path = pathlib.Path(a.mmproj).expanduser().resolve() if a.mmproj else find_mmproj(model)
+    mm_path = pathlib.Path(a.mmproj).expanduser().resolve() if a.mmproj else None if a.explicit_sidecars else find_mmproj(model)
     mm_geo = {}
     if mm_path is not None:
         if not mm_path.is_file():
@@ -929,7 +983,7 @@ def main() -> int:
     drafter = pathlib.Path(a.drafter).expanduser().resolve() if a.drafter else model.parent / "dspark" / "dspark.json"
     if a.drafter and not drafter.is_file():
         raise SystemExit("%s: no drafter there" % drafter)
-    drafter_in = (drafter.is_file() and drafter.with_suffix(".bin").is_file()) and not dspark_gguf
+    drafter_in = (not a.explicit_sidecars or a.drafter) and (drafter.is_file() and drafter.with_suffix(".bin").is_file()) and not dspark_gguf
     if drafter_in:
         files.append(rel(drafter.with_suffix(".bin")))
         groups = int(kv["%s.attention.output_group_count" % kv["general.architecture"]])
@@ -944,7 +998,7 @@ def main() -> int:
     # names, the picture span's marker rows, and the geometry config.json gives them
     vdir = pathlib.Path(a.vision).expanduser().resolve() if a.vision else model.parent / "vision"
     vision = {}
-    if (vdir / "vision.json").is_file() and (vdir / "vision.bin").is_file():
+    if (not a.explicit_sidecars or a.vision) and (vdir / "vision.json").is_file() and (vdir / "vision.bin").is_file():
         try:
             rel = os.path.relpath(vdir / "vision.bin", model).replace(os.sep, "/")
         except ValueError:     # (Windows: another drive)
@@ -961,8 +1015,16 @@ def main() -> int:
     vocab = next(t[5][0] for t in tensors if t[0] == "embed.weight")
     geo = geometry(kv, vocab)
 
+    if (drafter_in or dspark_gguf) and a.config_json:
+        source_cfg=json.loads(pathlib.Path(a.config_json).read_bytes())
+        text=source_cfg.get('text_config',source_cfg)
+        for key in ('dspark_block_size','dspark_noise_token_id','dspark_markov_rank',
+                    'dspark_n_routed_experts','dspark_num_experts_per_tok','dspark_target_layer_ids'):
+            if key in text:
+                if geo.get(key) and geo[key]!=text[key]:raise SystemExit('Incorrect draft geometry: '+key)
+                geo[key]=text[key]
     out.mkdir(parents=True, exist_ok=True)
-    with (out / "ds4.txt").open("w") as f:
+    with (out / "ds4.txt").open("w", encoding="utf-8") as f:
         for k, v in geo.items():
             if v is None:
                 continue
@@ -973,7 +1035,7 @@ def main() -> int:
             f.write("%s %s\n" % (k, v))
         f.write("format gguf\n")
         f.write("model_dir %s\n" % model)
-    with (out / "tensors.txt").open("w") as f:
+    with (out / "tensors.txt").open("w", encoding="utf-8") as f:
         for i, name in enumerate(files):
             f.write("file %d %s\n" % (i, name))
         for name, dt, fi, off, nb, shape in tensors:

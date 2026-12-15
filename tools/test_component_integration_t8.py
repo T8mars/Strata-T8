@@ -92,7 +92,9 @@ for move, glob in [(True,False), (False,True)]:
 
     def test_every_offered_model_imports_and_rejects_incomplete_files(self):
         rows=models.definitions()
-        self.assertEqual(len(rows),28)
+        self.assertEqual(len(rows),46)
+        self.assertEqual(len({r['entry'].casefold() for r in rows}),len(rows))
+        self.assertEqual(sum(r.get('gguf_layout')=='single-file-ple' for r in rows),4)
         self.assertEqual({r['family'] for r in rows},{'qwen4-35b-a3b','hy4-flash','inkling-2-mini','ling-3.2-air','ornith','qwen36'})
         for real in rows:
             with self.subTest(family=real['family'], variant=real['model']), tempfile.TemporaryDirectory() as temp:

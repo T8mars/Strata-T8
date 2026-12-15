@@ -1,0 +1,830 @@
+{
+  "OpenUncensored": {
+    "repository": "OpenUncensored/DeepSeek-V4.1-Flash-1214-Uncensored",
+    "revision": "9b1a13fd6656c47aab4b6e0031e504b1db046ad6",
+    "files": {
+      "chat_template.jinja": [
+        17077,
+        "fdcec095c496ddd4f7bf5272d906814a2f59c781a9a5075feefa6eae337b9910"
+      ],
+      "config.json": [
+        3311,
+        "8be45ce0476004a3f529fd896115a4a2e800a129ad2d3ec05b16050f52e21879"
+      ],
+      "model-00001-of-00048.safetensors": [
+        148030088,
+        "17a6baca72a616b1de7f0764b0a28795d8478f4e87542b98a3255916963afab5"
+      ],
+      "model-00002-of-00048.safetensors": [
+        1323858272,
+        "c388fc7b24d9ebb91ce7867ddb3209aa3f198313b0db24f9f393ede6f1b9ada6"
+      ],
+      "model-00003-of-00048.safetensors": [
+        7415462408,
+        "0067feb28621d50d3b0e73a4097b33c0ce90dff1530501b6ab8741587d5b818b"
+      ],
+      "model-00004-of-00048.safetensors": [
+        7415462408,
+        "278532e9531ba4b4426bcea3fcc9ab03166c9ad30107701e86b4f90d889c8c45"
+      ],
+      "model-00005-of-00048.safetensors": [
+        7431657144,
+        "ad20b4c0f00b1271cafbfe93f415da4d28737660d4101ca1e8604ca6397e128f"
+      ],
+      "model-00006-of-00048.safetensors": [
+        7415462408,
+        "d8dc9b3ed60a1bd53ff146c508e156ed81d5bd37f50e950bb1b65348dbdc95f1"
+      ],
+      "model-00007-of-00048.safetensors": [
+        7415462408,
+        "b362a0d46b1d988fca89a587f9f930a8fcdd3ef6492e19d873305c297777ba6f"
+      ],
+      "model-00008-of-00048.safetensors": [
+        7415462408,
+        "96f62215a6e751ab12da6eb3b199d031c7ac852b00d25c70e5ec2f5088f5c7d8"
+      ],
+      "model-00009-of-00048.safetensors": [
+        7415462408,
+        "6a583320c55f2117cb7df613715fa3fa5372ef592db55ea39525f4633bcbc1e6"
+      ],
+      "model-00010-of-00048.safetensors": [
+        7415462408,
+        "8902916151c6a23fa255e3f9c51e7004733ed31f8a56b4681c3e48b3bc613e34"
+      ],
+      "model-00011-of-00048.safetensors": [
+        7431657144,
+        "a475366339c3b72b0d9d34111b8938ff4d0e7bba8baa7040ba31e6dd04387ea1"
+      ],
+      "model-00012-of-00048.safetensors": [
+        7415462408,
+        "ac4c11ca7e5da096b666f36857c46efb0f4cce04a073999c4d74788a4262fe4a"
+      ],
+      "model-00013-of-00048.safetensors": [
+        7415464752,
+        "e444fcbe1011bf0ff5612ec7d72b22a2caa3b8e3648a81771d967803afc26463"
+      ],
+      "model-00014-of-00048.safetensors": [
+        7415464752,
+        "0066f7bfd628432434fca6eaeb779381b895f0cab53a531511b79228075bb85f"
+      ],
+      "model-00015-of-00048.safetensors": [
+        7415464752,
+        "6af57d5a94c92ed22bf88aa945dccaaa80aecc25dcc9a9f6dd5e3d4ea695d18f"
+      ],
+      "model-00016-of-00048.safetensors": [
+        7415464752,
+        "6895350d4dff6172e50cb27e296a646db7745934ca6446d7dce51e9b6f364b0f"
+      ],
+      "model-00017-of-00048.safetensors": [
+        7431659496,
+        "1137829a514b238775ac9381f9bbb47bb1678537d9bb61c4b3598cd982b99c46"
+      ],
+      "model-00018-of-00048.safetensors": [
+        7415464752,
+        "e87c72cca8000acc3b23693b25883c6e1a4cb0f3cac75dbbc481774887bb4089"
+      ],
+      "model-00019-of-00048.safetensors": [
+        7415464752,
+        "8e011186b292e071610c92c1796ea5e9dfc13371231aed89236832405b536256"
+      ],
+      "model-00020-of-00048.safetensors": [
+        7415464752,
+        "09c9e3adab47f2390d2b64cdec642a402f4ab5b9096eb7ac16c4daa21bba9b6d"
+      ],
+      "model-00021-of-00048.safetensors": [
+        7415464752,
+        "c8a0306525ae747b5218a48720c9a49c3bd80fe09f02a591f187032e5eceb306"
+      ],
+      "model-00022-of-00048.safetensors": [
+        7415464752,
+        "a83083a841126fccc49d1d25945fb05db5bdccdbfe0b72e1ba0785d0a2b12e41"
+      ],
+      "model-00023-of-00048.safetensors": [
+        7426416464,
+        "1c938b963dd6adecd94d2adea1feada51c437d9db1208da388ff40f1951cb872"
+      ],
+      "model-00024-of-00048.safetensors": [
+        7415464752,
+        "ec8d80b529904d84ee90516d548c9c34f6d0b6261538d4b09d8d710de90f0ef7"
+      ],
+      "model-00025-of-00048.safetensors": [
+        7415464752,
+        "f145b069511f3776e04c764c4ebee468c8eb192fcaa859cebea4e4e373086025"
+      ],
+      "model-00026-of-00048.safetensors": [
+        7415464752,
+        "47ea9a98bf96707c76938d3558cfd84d7c0b8955b4b35d782beb11a64a4ef7db"
+      ],
+      "model-00027-of-00048.safetensors": [
+        7421040776,
+        "cb930d05073cb1382801431847067edeadbfef6f7bc2046a3e0fc29f6fd36ccb"
+      ],
+      "model-00028-of-00048.safetensors": [
+        7415464752,
+        "6a16586ee71ce82b0d69f1cd10817d509b4389117c59803be207c7841a2add5d"
+      ],
+      "model-00029-of-00048.safetensors": [
+        7415464752,
+        "7906f4c28998bda3cc65037e2f1e6a9c54c8744f9f6558ab587395a728835aed"
+      ],
+      "model-00030-of-00048.safetensors": [
+        7415464752,
+        "eab1a64e486fb0807a1b6eaff450e41a8b101b449e37f2a198618b141a5a9d50"
+      ],
+      "model-00031-of-00048.safetensors": [
+        7421040776,
+        "9f2877dda34f65cdb295b8c88cc9320e213834936abd1d73577a3c88fcad7d21"
+      ],
+      "model-00032-of-00048.safetensors": [
+        7415464752,
+        "75fd6121cbfaac702172e801ac02d269fc28ae2724156c90437c0ec578b7da8f"
+      ],
+      "model-00033-of-00048.safetensors": [
+        7415464752,
+        "e6de718f14e9e75e335c1aecfecbaa44f33d31f7374c65665c212aa66e1409bd"
+      ],
+      "model-00034-of-00048.safetensors": [
+        7415464752,
+        "70dc2b7cd53e0e79b0ae645d9144aad20d48d790e4bd501dffc2c4f43cee3f94"
+      ],
+      "model-00035-of-00048.safetensors": [
+        7395337384,
+        "6c6aa8e7f5abf5fb41446fb52db750d1da34cfcd3044856f3d7a226ef5e3471a"
+      ],
+      "model-00036-of-00048.safetensors": [
+        7389761368,
+        "29083ab21e577305b9501d0eac7def5969d2791548d0958aa411ea6890703e84"
+      ],
+      "model-00037-of-00048.safetensors": [
+        7389761368,
+        "550abacd514b512a84ad989677bb304837640c553fb1c38fc96ca2f27e91a794"
+      ],
+      "model-00038-of-00048.safetensors": [
+        7389761368,
+        "557e5817bfae2b8ef605219de1b52d0d46cbf2f81503da12370cb922fc753e39"
+      ],
+      "model-00039-of-00048.safetensors": [
+        7395337384,
+        "2bdf6076636c974e3f1ad1c93f7c082310fd6cc3d43e6312c9a255c7a75baec7"
+      ],
+      "model-00040-of-00048.safetensors": [
+        7389761368,
+        "8a1e37bca68462943cca183680559b87da2b0d894aa3622c4f9bac5d0a7c3c26"
+      ],
+      "model-00041-of-00048.safetensors": [
+        7389761368,
+        "5258370dee5eaa23d1d27d4355513aa05c93fd693315dea44d6a43305d6c6072"
+      ],
+      "model-00042-of-00048.safetensors": [
+        7389761368,
+        "67d8dc8a6d2955f009dfb4473099049d1c434db8362ef6a8c258b8b5b16f0b19"
+      ],
+      "model-00043-of-00048.safetensors": [
+        1323837624,
+        "e9de22078362651dfacdf0ecebff2699c33653983446eef678b522227479dedc"
+      ],
+      "model-00044-of-00048.safetensors": [
+        2652728736,
+        "bcd15715bae3ddf00fd24d85e3291785a61de8bedaf987edc0ee44c7ca70baf1"
+      ],
+      "model-00045-of-00048.safetensors": [
+        2573998176,
+        "03776448a589f3c54040c13992d6861c9a97863c06f9e3e1e6594bc789b51d6e"
+      ],
+      "model-00046-of-00048.safetensors": [
+        2706402896,
+        "2e165d944b2cbec1792e8187f938c2e14fdb4e8e38c6361b989050702e1914d1"
+      ],
+      "model-00047-of-00048.safetensors": [
+        101535150936,
+        "d2f2b00b1913d0c508acee1c04051c648ce9dcf4e0328702fc5f0ed4d14dc7bf"
+      ],
+      "model-00048-of-00048.safetensors": [
+        101537926640,
+        "56f2a0e34e77d02ced3a9a25569283b1836dd0480faeb5c26811d9fdb70e9ead"
+      ],
+      "model.safetensors.index.json": [
+        7470294,
+        "defec104573adef334cdd62afa003f4b939dbfdd5b027c1b429b040a6972e05e"
+      ],
+      "tokenizer.json": [
+        6367257,
+        "c90dfa01249db1be4245780a052ede752e1361c612ac6d08e2bdada7d599476b"
+      ],
+      "tokenizer_config.json": [
+        801,
+        "6ac8c8dc065ed118161d02dd532749ae3f52c243deac27872134fae2f50d8547"
+      ]
+    }
+  },
+  "deepseek-ai": {
+    "repository": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+    "revision": "1589ebaad349c28fa53ee02584ff0b48c1728522",
+    "files": {
+      "chat_template.jinja": [
+        17077,
+        "fdcec095c496ddd4f7bf5272d906814a2f59c781a9a5075feefa6eae337b9910"
+      ],
+      "config.json": [
+        3311,
+        "8be45ce0476004a3f529fd896115a4a2e800a129ad2d3ec05b16050f52e21879"
+      ],
+      "model-00001-of-00048.safetensors": [
+        148030088,
+        "17a6baca72a616b1de7f0764b0a28795d8478f4e87542b98a3255916963afab5"
+      ],
+      "model-00002-of-00048.safetensors": [
+        1323858272,
+        "c388fc7b24d9ebb91ce7867ddb3209aa3f198313b0db24f9f393ede6f1b9ada6"
+      ],
+      "model-00003-of-00048.safetensors": [
+        7415462408,
+        "d21bd1bb0ff01b653ff96d485b87cde9ad04d1d79dd9b601deb4a8c6ab3e9eab"
+      ],
+      "model-00004-of-00048.safetensors": [
+        7415462408,
+        "df9647aaa1024f208a66fd2cbdab56988667a95570400642f5d89a79d5adc941"
+      ],
+      "model-00005-of-00048.safetensors": [
+        7431657144,
+        "a9e7c1cb22dbd26e8445bbd0eca09fcfc3aa7b18da6ec61a12f7ff27fa7dd1d9"
+      ],
+      "model-00006-of-00048.safetensors": [
+        7415462408,
+        "49d6fa14c06071d4cddd2968172b786c748f803ea0077e60123c257552153111"
+      ],
+      "model-00007-of-00048.safetensors": [
+        7415462408,
+        "35b724ce3b1b892b623b4f12905d82a0334d823db60c631ff8473d574fe32d7b"
+      ],
+      "model-00008-of-00048.safetensors": [
+        7415462408,
+        "d48a9f1e7bcbf5e3ea84cdfa5aea50f294dce0b940d4c886045db6edebee2854"
+      ],
+      "model-00009-of-00048.safetensors": [
+        7415462408,
+        "3abbfa827334ceff204f34b96068d67f0495a08e0b9f3262229d90d9b9dc2ab7"
+      ],
+      "model-00010-of-00048.safetensors": [
+        7415462408,
+        "dc7810691df8e6e93b3a64da50ca5d97ad4319b3bb846871a6dae1d487e3e7fa"
+      ],
+      "model-00011-of-00048.safetensors": [
+        7431657144,
+        "38b50133df308b1d4d2a77f85d3ee26daf5fff2f1249eaa3dbe3ba364d2cfb5f"
+      ],
+      "model-00012-of-00048.safetensors": [
+        7415462408,
+        "1b27622a7f1740771435df52274a57f3d7226b47c0b85966254457001064057c"
+      ],
+      "model-00013-of-00048.safetensors": [
+        7415464752,
+        "035360a9e75f801a36cdc8d058a8fc50c4ac6fee870d00abb15c5d6b71bbf95b"
+      ],
+      "model-00014-of-00048.safetensors": [
+        7415464752,
+        "902a296d88fcfd3ff2045ccaf4f6b4079383288ccd5f73d472771cde330fe79d"
+      ],
+      "model-00015-of-00048.safetensors": [
+        7415464752,
+        "cb6b96588fc0d1d69c70522dd264fe7b82bf9815446c241a7cfd58355f5918c8"
+      ],
+      "model-00016-of-00048.safetensors": [
+        7415464752,
+        "a3a0be365f5b8e2789fff0915aebbb3d091c26a25cfce172b9065650dd0ac7d4"
+      ],
+      "model-00017-of-00048.safetensors": [
+        7431659496,
+        "c425b56d0f3fc631689c87df2d3bc2698f570cfa8da4b61106bdbb5d32fc4e05"
+      ],
+      "model-00018-of-00048.safetensors": [
+        7415464752,
+        "ebc86dbca50f58b4913008f7c3c3b3069c98464c539e60c0d3bcb185852ef426"
+      ],
+      "model-00019-of-00048.safetensors": [
+        7415464752,
+        "d4d69bff568a4a2c1d3381fabd6f6b473c5d942d53500fe6639e05ec2e5b4f20"
+      ],
+      "model-00020-of-00048.safetensors": [
+        7415464752,
+        "f1d8459d40f458730329d52b1a2453c999129439e2f4716a267096f805f61503"
+      ],
+      "model-00021-of-00048.safetensors": [
+        7415464752,
+        "ebb3febc8a9b83c6fd2a84d7374fc8657b48ef246e27c1aa009bbd6e408eba71"
+      ],
+      "model-00022-of-00048.safetensors": [
+        7415464752,
+        "9cc069f5cbacfa90873483c0094f99e0f66a69b9d87c6065e9ff9c0e7135f528"
+      ],
+      "model-00023-of-00048.safetensors": [
+        7426416464,
+        "e41cbabe3a0e796035d06a56a25800e7d1695f99ac23a46f651493b61fb0638f"
+      ],
+      "model-00024-of-00048.safetensors": [
+        7415464752,
+        "93bee8dc4c173c30dd9088c07ec045e000d3db6b67b2085b6096917d26d2f174"
+      ],
+      "model-00025-of-00048.safetensors": [
+        7415464752,
+        "ae6b2c82e2767ab5358c6f1d89bb18e1759a378c6ecf069131841d3a67949ba2"
+      ],
+      "model-00026-of-00048.safetensors": [
+        7415464752,
+        "3d976961df8dea1e120b0b16954560e65e29075bd7ad2b9dcf604b4191292d44"
+      ],
+      "model-00027-of-00048.safetensors": [
+        7421040776,
+        "37f8a31b4028620c4d13ba8456b06b7991e0b50f139a5d7373bfd68193d7a21c"
+      ],
+      "model-00028-of-00048.safetensors": [
+        7415464752,
+        "d69164c929011de01fd056e00085aa2ebf0084306e150ced1bbcfd41c8bb1de8"
+      ],
+      "model-00029-of-00048.safetensors": [
+        7415464752,
+        "71511f688a5cfa15a658c81b0f0df0edf53d3ae8ac3c54e83e4f3d874a913472"
+      ],
+      "model-00030-of-00048.safetensors": [
+        7415464752,
+        "73831510b67f22b373741becaa685ee8080db9fadfac703704349601cbae7fc6"
+      ],
+      "model-00031-of-00048.safetensors": [
+        7421040776,
+        "8f9680c45c0e87def7de7468b28d343b77af7a0ada07e10d1ade1dcfc88f1606"
+      ],
+      "model-00032-of-00048.safetensors": [
+        7415464752,
+        "a13ade4ee9a7b4c6baa8d4a7bc204ed5b914fedbf6a7e45703f3fee4d319477d"
+      ],
+      "model-00033-of-00048.safetensors": [
+        7415464752,
+        "a5211d61171414008446586a32192e49a1bd0f36e79e91ea549401c3e96ea241"
+      ],
+      "model-00034-of-00048.safetensors": [
+        7415464752,
+        "979583c805734a65876758e27746b424d7f9c70c7809d50d20c853968d3aa72b"
+      ],
+      "model-00035-of-00048.safetensors": [
+        7395337384,
+        "7049e2aa8f5794c49594f8bb701ed3411c11756927414afc4f666d4afd1b0089"
+      ],
+      "model-00036-of-00048.safetensors": [
+        7389761368,
+        "cb01af9751c156588ccd9f0898ff361595e185cd9663b071a10037c5c752f133"
+      ],
+      "model-00037-of-00048.safetensors": [
+        7389761368,
+        "e95b4431c7ea5829119b98d8d68426046106cad4b2ad5a493402f3c386624ee0"
+      ],
+      "model-00038-of-00048.safetensors": [
+        7389761368,
+        "1edf55fee4499cff6fef73c341526c4bc6b76cf2ee20942f35bfa76734913bf6"
+      ],
+      "model-00039-of-00048.safetensors": [
+        7395337384,
+        "53bd0e3ede2b51a2699ec143dd871fe3c6bd565c063585ab363cb2b2308036ab"
+      ],
+      "model-00040-of-00048.safetensors": [
+        7389761368,
+        "376d9b32f3cd9de363dd0e66fb62b9cb4c6c1e3c0a7241cd7b5eeecbff66fb3e"
+      ],
+      "model-00041-of-00048.safetensors": [
+        7389761368,
+        "71d18457aaf48c60dd75b32baf6f550530edc30f0d7505e2311d44cc8480708a"
+      ],
+      "model-00042-of-00048.safetensors": [
+        7389761368,
+        "85330b69167dabf8e01c94210f2eec692a97c78709f5435610bc99b552c8e880"
+      ],
+      "model-00043-of-00048.safetensors": [
+        1323837624,
+        "e9de22078362651dfacdf0ecebff2699c33653983446eef678b522227479dedc"
+      ],
+      "model-00044-of-00048.safetensors": [
+        2652728736,
+        "bcd15715bae3ddf00fd24d85e3291785a61de8bedaf987edc0ee44c7ca70baf1"
+      ],
+      "model-00045-of-00048.safetensors": [
+        2573998176,
+        "03776448a589f3c54040c13992d6861c9a97863c06f9e3e1e6594bc789b51d6e"
+      ],
+      "model-00046-of-00048.safetensors": [
+        2706402896,
+        "2e165d944b2cbec1792e8187f938c2e14fdb4e8e38c6361b989050702e1914d1"
+      ],
+      "model-00047-of-00048.safetensors": [
+        101535150936,
+        "d2f2b00b1913d0c508acee1c04051c648ce9dcf4e0328702fc5f0ed4d14dc7bf"
+      ],
+      "model-00048-of-00048.safetensors": [
+        101537926640,
+        "56f2a0e34e77d02ced3a9a25569283b1836dd0480faeb5c26811d9fdb70e9ead"
+      ],
+      "model.safetensors.index.json": [
+        7470294,
+        "defec104573adef334cdd62afa003f4b939dbfdd5b027c1b429b040a6972e05e"
+      ],
+      "tokenizer.json": [
+        6367257,
+        "c90dfa01249db1be4245780a052ede752e1361c612ac6d08e2bdada7d599476b"
+      ],
+      "tokenizer_config.json": [
+        801,
+        "6ac8c8dc065ed118161d02dd532749ae3f52c243deac27872134fae2f50d8547"
+      ]
+    }
+  },
+  "unsloth": {
+    "repository": "unsloth/DeepSeek-V4.1-Flash-1214-GGUF",
+    "revision": "d84dcdef7b153330554f89c54070152486b12b8f",
+    "files": {
+      "BF16/DeepSeek-V4.1-Flash-1214-BF16-00001-of-00009.gguf": [
+        5782086,
+        "e2fde950acb6b31e84794cb4430c167704cd87d0205842b1820b52ac3e6026db"
+      ],
+      "BF16/DeepSeek-V4.1-Flash-1214-BF16-00002-of-00009.gguf": [
+        50536121984,
+        "db76c0559ffb64e00f85c29dac0000fca0e62283665d94b6b4eeff35b8b63c46"
+      ],
+      "BF16/DeepSeek-V4.1-Flash-1214-BF16-00003-of-00009.gguf": [
+        50536121984,
+        "6a301995df871af7fe5bac94fe2f1aa6047c6c5f50fa6f5c223d52754bc71117"
+      ],
+      "BF16/DeepSeek-V4.1-Flash-1214-BF16-00004-of-00009.gguf": [
+        50536122016,
+        "5e07fbb216cc15bebc37b79e059e7a2bac42160004a37da14aca3aff6db65b70"
+      ],
+      "BF16/DeepSeek-V4.1-Flash-1214-BF16-00005-of-00009.gguf": [
+        50536122016,
+        "9017154a203919d46126dbd0b645eff906fd0dedb4d304871fce27bfe50a8ec2"
+      ],
+      "BF16/DeepSeek-V4.1-Flash-1214-BF16-00006-of-00009.gguf": [
+        50536122016,
+        "70ae99f7b08c78f4623546198225db72f7e61e4ae1d60b03f87c029c1887a7a6"
+      ],
+      "BF16/DeepSeek-V4.1-Flash-1214-BF16-00007-of-00009.gguf": [
+        36097230048,
+        "86e6a11e6e2c291e80328b0a44df098c1c50288a969a92073d5e30bf06c31d78"
+      ],
+      "BF16/DeepSeek-V4.1-Flash-1214-BF16-00008-of-00009.gguf": [
+        393227699392,
+        "1002806d7ce5d033729b857a625fe982650cfac8b7111e76a34ef15a90a6d0ff"
+      ],
+      "BF16/DeepSeek-V4.1-Flash-1214-BF16-00009-of-00009.gguf": [
+        16835109952,
+        "7c7febad3bab6b3dd16f4e6d50c9811c76ef2524b04040aa827d47af666faa02"
+      ],
+      "Q8_0/DeepSeek-V4.1-Flash-1214-Q8_0-00001-of-00009.gguf": [
+        5782086,
+        "e2fde950acb6b31e84794cb4430c167704cd87d0205842b1820b52ac3e6026db"
+      ],
+      "Q8_0/DeepSeek-V4.1-Flash-1214-Q8_0-00002-of-00009.gguf": [
+        50536121984,
+        "db76c0559ffb64e00f85c29dac0000fca0e62283665d94b6b4eeff35b8b63c46"
+      ],
+      "Q8_0/DeepSeek-V4.1-Flash-1214-Q8_0-00003-of-00009.gguf": [
+        50536121984,
+        "6a301995df871af7fe5bac94fe2f1aa6047c6c5f50fa6f5c223d52754bc71117"
+      ],
+      "Q8_0/DeepSeek-V4.1-Flash-1214-Q8_0-00004-of-00009.gguf": [
+        50536122016,
+        "5e07fbb216cc15bebc37b79e059e7a2bac42160004a37da14aca3aff6db65b70"
+      ],
+      "Q8_0/DeepSeek-V4.1-Flash-1214-Q8_0-00005-of-00009.gguf": [
+        50536122016,
+        "9017154a203919d46126dbd0b645eff906fd0dedb4d304871fce27bfe50a8ec2"
+      ],
+      "Q8_0/DeepSeek-V4.1-Flash-1214-Q8_0-00006-of-00009.gguf": [
+        50536122016,
+        "70ae99f7b08c78f4623546198225db72f7e61e4ae1d60b03f87c029c1887a7a6"
+      ],
+      "Q8_0/DeepSeek-V4.1-Flash-1214-Q8_0-00007-of-00009.gguf": [
+        36097230048,
+        "86e6a11e6e2c291e80328b0a44df098c1c50288a969a92073d5e30bf06c31d78"
+      ],
+      "Q8_0/DeepSeek-V4.1-Flash-1214-Q8_0-00008-of-00009.gguf": [
+        208902215392,
+        "0028dae06aef88321440d5177aee668f07075ab3b271984696aada010c3e0f02"
+      ],
+      "Q8_0/DeepSeek-V4.1-Flash-1214-Q8_0-00009-of-00009.gguf": [
+        16835109952,
+        "7c7febad3bab6b3dd16f4e6d50c9811c76ef2524b04040aa827d47af666faa02"
+      ],
+      "UD-IQ1_M/DeepSeek-V4.1-Flash-1214-UD-IQ1_M-00001-of-00005.gguf": [
+        5782365,
+        "0043c09c0d63783321477d5fafd0193f005630fb1c57e949b491e33548cbb183"
+      ],
+      "UD-IQ1_M/DeepSeek-V4.1-Flash-1214-UD-IQ1_M-00002-of-00005.gguf": [
+        49707334240,
+        "36bc7270971093bad1e2300ef99302121973e85c5b124c96bbc5608fa4f406eb"
+      ],
+      "UD-IQ1_M/DeepSeek-V4.1-Flash-1214-UD-IQ1_M-00003-of-00005.gguf": [
+        49292779104,
+        "630f1151db692d98b0f40d3c24c780233f741e5de2be0379454b51c57e3e3dc4"
+      ],
+      "UD-IQ1_M/DeepSeek-V4.1-Flash-1214-UD-IQ1_M-00004-of-00005.gguf": [
+        40803169120,
+        "0d67a5048cb6c18923149553d6690c5baf0b7fa4870aaf356b88d43ffd06e751"
+      ],
+      "UD-IQ1_M/DeepSeek-V4.1-Flash-1214-UD-IQ1_M-00005-of-00005.gguf": [
+        110595290592,
+        "64315411878314acf0910127e2c8693ad854d37517953218bf9570ac8bff5371"
+      ],
+      "UD-IQ1_S/DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00001-of-00005.gguf": [
+        5782365,
+        "db57d7c49eae10aeb69c8b15ebfe103716b22e8bebe247de19456f3396f8c6e8"
+      ],
+      "UD-IQ1_S/DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00002-of-00005.gguf": [
+        49120285760,
+        "ca57e3c3ff9bb4181b349c55e8da6ccba8ee25fa8ae5366801a3c35d227a95c5"
+      ],
+      "UD-IQ1_S/DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00003-of-00005.gguf": [
+        48899707968,
+        "dc2afbeda2a6ffc1fa8a214efd8517c7f0a709885e1ae9cd8357dc29183231ce"
+      ],
+      "UD-IQ1_S/DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00004-of-00005.gguf": [
+        24358546240,
+        "389ee98fcaa99d103585c9bd869b8fbf9469b968697466a9b74333a79948481c"
+      ],
+      "UD-IQ1_S/DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00005-of-00005.gguf": [
+        110595290592,
+        "64315411878314acf0910127e2c8693ad854d37517953218bf9570ac8bff5371"
+      ],
+      "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf": [
+        5782365,
+        "a8c9b1b8f47f2fbc3075988a8018fc18a65bb927c86aad9315143db7c36544d0"
+      ],
+      "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00002-of-00006.gguf": [
+        49955898528,
+        "65de4f0f898ee8068f0817e8114f999dea63f4e06d51438632f0251a0f5627b0"
+      ],
+      "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00003-of-00006.gguf": [
+        49950677152,
+        "bc677326ac1815424a424648bba16b00c9af13b1282c3ba9f45067f1265dd993"
+      ],
+      "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00004-of-00006.gguf": [
+        48971472032,
+        "0ecbbb359fd4a513054055601ecd1b10b45d4fd8919960495f9aadeb7aafedb0"
+      ],
+      "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00005-of-00006.gguf": [
+        16419623840,
+        "0ad37bcc349a6b025b689431a88cf6c90e60b2e7aa1649ba186225444c588773"
+      ],
+      "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00006-of-00006.gguf": [
+        135172021792,
+        "f3bc6fdadc2a644899973fe3360753b521cf709faf2cf3b3d6ab8aea2efdc78e"
+      ],
+      "UD-IQ3_S/DeepSeek-V4.1-Flash-1214-UD-IQ3_S-00001-of-00008.gguf": [
+        5782365,
+        "2592bc1df9513b5ad819e3e547e417d92217955001ac380cc2835c4517eb7be4"
+      ],
+      "UD-IQ3_S/DeepSeek-V4.1-Flash-1214-UD-IQ3_S-00002-of-00008.gguf": [
+        49598749024,
+        "6c47d3ddc6ddefe448cb295146263194483736b08c166539970e7f985cf04a61"
+      ],
+      "UD-IQ3_S/DeepSeek-V4.1-Flash-1214-UD-IQ3_S-00003-of-00008.gguf": [
+        47674987872,
+        "b54cca832abbe701a69286ef72036db16bce999ab45cc4319c457faf1e446ef2"
+      ],
+      "UD-IQ3_S/DeepSeek-V4.1-Flash-1214-UD-IQ3_S-00004-of-00008.gguf": [
+        49079797088,
+        "39fa5d4f324a07ffc1bc1f27ff4c00cde9d03d0513d76772a2e9dda8a636f588"
+      ],
+      "UD-IQ3_S/DeepSeek-V4.1-Flash-1214-UD-IQ3_S-00005-of-00008.gguf": [
+        49992825696,
+        "7fca9acfdbcc7fb22558c5918206bc0ec95e32a6baf1fab5dea6ab4f81247697"
+      ],
+      "UD-IQ3_S/DeepSeek-V4.1-Flash-1214-UD-IQ3_S-00006-of-00008.gguf": [
+        47598879072,
+        "5f8645c6a5e07be6a10f401cc9c9127e7b769baad63abd9af19f3c014b7f3dfc"
+      ],
+      "UD-IQ3_S/DeepSeek-V4.1-Flash-1214-UD-IQ3_S-00007-of-00008.gguf": [
+        18395215456,
+        "73dd6cb0e6e0380fe9c4e58ff0eeb78a6a058d70cebb1a9ea8ff459b9fde8e35"
+      ],
+      "UD-IQ3_S/DeepSeek-V4.1-Flash-1214-UD-IQ3_S-00008-of-00008.gguf": [
+        161284798692,
+        "609280b69266adcf2bb8170c73c199590ac50156df96971b847b9234007d14d6"
+      ],
+      "UD-IQ3_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ3_XXS-00001-of-00007.gguf": [
+        5782365,
+        "0e0633854de0e88cb0f48ee72d33ae0c09f504c166f7dddef5f939b9e9c44441"
+      ],
+      "UD-IQ3_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ3_XXS-00002-of-00007.gguf": [
+        48879762784,
+        "d07e3f2fba34c984166fcda12a608beb288ed916074472dca0a97c281bcc41fc"
+      ],
+      "UD-IQ3_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ3_XXS-00003-of-00007.gguf": [
+        48980484448,
+        "640787145b3e72dc72a62a892c361c59d2e30a26c917515c026f193869288634"
+      ],
+      "UD-IQ3_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ3_XXS-00004-of-00007.gguf": [
+        48920697696,
+        "e2efae90d0bb34865e55dbd07037159c03b330d25ec14cf693a06599a1b27658"
+      ],
+      "UD-IQ3_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ3_XXS-00005-of-00007.gguf": [
+        49790587232,
+        "49e275de97a810c0be971e3bb6feaa2673e5d0cefe4a109c1bd959f234938078"
+      ],
+      "UD-IQ3_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ3_XXS-00006-of-00007.gguf": [
+        36874497632,
+        "047624042041842af8c8fcb2cf3a4767fefbfc09e24b24f0868341002c152019"
+      ],
+      "UD-IQ3_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ3_XXS-00007-of-00007.gguf": [
+        161284798692,
+        "29919a8dc586c5b77b19fbab931847087581124de2a846922104721fbd1ab3bb"
+      ],
+      "UD-Q2_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00001-of-00007.gguf": [
+        5782365,
+        "e26321148a0e05090dd88e49c97b002ab4eb4f1549430bdbc8f5198eb8dd4af2"
+      ],
+      "UD-Q2_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00002-of-00007.gguf": [
+        48556572320,
+        "318e9ebce04fa2311b245caf8b9ed8ff5109bb2d391728210e3925e455d1dad5"
+      ],
+      "UD-Q2_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00003-of-00007.gguf": [
+        49676109472,
+        "d1dc03f318e59c99fe8e914aca71167ed054ff2fcdba9640e108aa55297225d5"
+      ],
+      "UD-Q2_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00004-of-00007.gguf": [
+        49739174048,
+        "7b39913467f8da6fa0e40c40d06bae14af3473ef0445be823fc0590becc77408"
+      ],
+      "UD-Q2_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00005-of-00007.gguf": [
+        49896202912,
+        "56f1a7b5dba8d7eb872da03682d05229ee0e3a820c83c713857b21f90f11151a"
+      ],
+      "UD-Q2_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00006-of-00007.gguf": [
+        1747692448,
+        "fa9f09c83bb866e6a3eb503503cbed295bdc7fd338880090bdb8deac2b6a8b89"
+      ],
+      "UD-Q2_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00007-of-00007.gguf": [
+        135172021792,
+        "375dbff362ece43a40ff6254868857764fc7d6e496b8eab825a55649e674f1ef"
+      ],
+      "UD-Q3_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q3_K_XL-00001-of-00008.gguf": [
+        5782365,
+        "2592bc1df9513b5ad819e3e547e417d92217955001ac380cc2835c4517eb7be4"
+      ],
+      "UD-Q3_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q3_K_XL-00002-of-00008.gguf": [
+        48856798016,
+        "11b85bdcd8a186e6d0e51c44fea30e36a74840b897aa7c7c4a9c9ca3c1e1c140"
+      ],
+      "UD-Q3_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q3_K_XL-00003-of-00008.gguf": [
+        48089733952,
+        "6796b8f563d71ec1f7f1caf4d1fe75301fd147d4686796210eec52b87105a1f6"
+      ],
+      "UD-Q3_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q3_K_XL-00004-of-00008.gguf": [
+        49795071296,
+        "c7ba1d06fadec516e89ffe81a7345b7adb62b8f2c199f4d8b3412033c5f28a1f"
+      ],
+      "UD-Q3_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q3_K_XL-00005-of-00008.gguf": [
+        49964721728,
+        "e8443f796cde5bf626ed236d8aaff99324583dc1c074c30cef2479450b32ddaa"
+      ],
+      "UD-Q3_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q3_K_XL-00006-of-00008.gguf": [
+        49332670272,
+        "4bf4b07ec6e4b95baa3c5aa2e6dd90bddd0ea41057aa73bfd4e6f038d4a39b74"
+      ],
+      "UD-Q3_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q3_K_XL-00007-of-00008.gguf": [
+        36265845312,
+        "ad89b5e31196af97bf07ce89562c4b688dafd878bf11de9ac8ca60c6ac2dc51a"
+      ],
+      "UD-Q3_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q3_K_XL-00008-of-00008.gguf": [
+        208902215392,
+        "49f4e08b1ec663f37c2f24bd96e6eba19c6d5da2c4c6821c5a7e87121df301cc"
+      ],
+      "UD-Q4_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q4_K_XL-00001-of-00009.gguf": [
+        5782086,
+        "e2fde950acb6b31e84794cb4430c167704cd87d0205842b1820b52ac3e6026db"
+      ],
+      "UD-Q4_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q4_K_XL-00002-of-00009.gguf": [
+        48129640000,
+        "f95d71216fe4f7be7cd1136da2ed6b191f630a85c8a304996a57fee0a7798a3b"
+      ],
+      "UD-Q4_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q4_K_XL-00003-of-00009.gguf": [
+        48129640000,
+        "cfde8f1257371746882aa6c5607e7c43fa5533092ea997717c78942c9718c4f4"
+      ],
+      "UD-Q4_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q4_K_XL-00004-of-00009.gguf": [
+        48129640000,
+        "b38e21a8410c3469bd4d6aa3945b053e9ff7b90def7585623974041b20609dfd"
+      ],
+      "UD-Q4_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q4_K_XL-00005-of-00009.gguf": [
+        48129640000,
+        "f11db50070237bd026832b1fd09198599c48db827477623c2ddf7ce8b595eae3"
+      ],
+      "UD-Q4_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q4_K_XL-00006-of-00009.gguf": [
+        48129640000,
+        "4bf43867d04eafd64811334ff93700c14735c817b872211c4e28d9507fb72163"
+      ],
+      "UD-Q4_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q4_K_XL-00007-of-00009.gguf": [
+        48129640000,
+        "7ddf3f304582eded15d3e0a29fca9f0178f9ce05480278defd638c7ac86f2e19"
+      ],
+      "UD-Q4_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q4_K_XL-00008-of-00009.gguf": [
+        208902215392,
+        "0028dae06aef88321440d5177aee668f07075ab3b271984696aada010c3e0f02"
+      ],
+      "UD-Q4_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q4_K_XL-00009-of-00009.gguf": [
+        9165923392,
+        "236422663bfd974e31a8819ff16aa132ab80a94ad3dba19aa9989380501222ce"
+      ],
+      "UD-Q8_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q8_K_XL-00001-of-00009.gguf": [
+        5782086,
+        "e2fde950acb6b31e84794cb4430c167704cd87d0205842b1820b52ac3e6026db"
+      ],
+      "UD-Q8_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q8_K_XL-00002-of-00009.gguf": [
+        50536121984,
+        "db76c0559ffb64e00f85c29dac0000fca0e62283665d94b6b4eeff35b8b63c46"
+      ],
+      "UD-Q8_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q8_K_XL-00003-of-00009.gguf": [
+        50536121984,
+        "6a301995df871af7fe5bac94fe2f1aa6047c6c5f50fa6f5c223d52754bc71117"
+      ],
+      "UD-Q8_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q8_K_XL-00004-of-00009.gguf": [
+        50536122016,
+        "5e07fbb216cc15bebc37b79e059e7a2bac42160004a37da14aca3aff6db65b70"
+      ],
+      "UD-Q8_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q8_K_XL-00005-of-00009.gguf": [
+        50536122016,
+        "9017154a203919d46126dbd0b645eff906fd0dedb4d304871fce27bfe50a8ec2"
+      ],
+      "UD-Q8_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q8_K_XL-00006-of-00009.gguf": [
+        50536122016,
+        "70ae99f7b08c78f4623546198225db72f7e61e4ae1d60b03f87c029c1887a7a6"
+      ],
+      "UD-Q8_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q8_K_XL-00007-of-00009.gguf": [
+        36097230048,
+        "86e6a11e6e2c291e80328b0a44df098c1c50288a969a92073d5e30bf06c31d78"
+      ],
+      "UD-Q8_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q8_K_XL-00008-of-00009.gguf": [
+        202758032592,
+        "bf9480107e99f7ed867aa116468d6339433b62d9f39d222b05f18d73d6321d97"
+      ],
+      "UD-Q8_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q8_K_XL-00009-of-00009.gguf": [
+        16835109952,
+        "7c7febad3bab6b3dd16f4e6d50c9811c76ef2524b04040aa827d47af666faa02"
+      ],
+      "dspark-DeepSeek-V4.1-Flash-1214-Q8_0.gguf": [
+        7976914912,
+        "adb95a4eaf057dfbf5b7431e6479e56eaa83ca83af2587675de6d2f0d974c887"
+      ],
+      "dspark/dspark-DeepSeek-V4.1-Flash-1214-BF16.gguf": [
+        8506281952,
+        "3087e3ebd6f397495317ce5e948cf0c3da11171d1ad93bbb42d782d8b2dbc85f"
+      ],
+      "mmproj-BF16.gguf": [
+        972208288,
+        "22fac260c90f56b49f7395c53a039670e18c8add620fbc295419919d8aacf346"
+      ],
+      "mmproj-F16.gguf": [
+        971004064,
+        "d3db8c80ef06a912622e9560d4a72e68f226a4c08e0c4779d475fbb001d7b24e"
+      ]
+    }
+  },
+  "peasantsmith": {
+    "repository": "peasantsmith/DeepSeek-V4.1-Flash-1214-Maya-GGUF",
+    "revision": "64e41a14661866722fed0836845e1f25a7e20e16",
+    "files": {
+      "Maya-XS/DeepSeek-V4.1-Flash-1214-Maya-XS-IQ1_S-00001-of-00005.gguf": [
+        47592530496,
+        "f563b570cbb5d140608b58e0fdcda1c3925c160e898da80ee5ee400e8f1eea76"
+      ],
+      "Maya-XS/DeepSeek-V4.1-Flash-1214-Maya-XS-IQ1_S-00002-of-00005.gguf": [
+        47886741408,
+        "572adff86855eae959c7047c7aa24dbc3db54a03569464b708dbe90c730c7fe7"
+      ],
+      "Maya-XS/DeepSeek-V4.1-Flash-1214-Maya-XS-IQ1_S-00003-of-00005.gguf": [
+        21359426432,
+        "3b06f4d595663b54998d3a819d88d90bf29a39617a21cf616cb2c2f25652f5df"
+      ],
+      "Maya-XS/DeepSeek-V4.1-Flash-1214-Maya-XS-IQ1_S-00004-of-00005.gguf": [
+        80641295472,
+        "eb5522d10145c7fe7a292fd80d192d04695405ad875e17c33d224395d366d20a"
+      ],
+      "Maya-XS/DeepSeek-V4.1-Flash-1214-Maya-XS-IQ1_S-00005-of-00005.gguf": [
+        80643503412,
+        "f8312f9dbc60ce6442840e0dc6c3bb34c8d57b7d171d5fffc0e68a0a8d81f72c"
+      ],
+      "dspark/dspark-xs2.bin": [
+        4251725568,
+        "eaed5796673b77b0b59fec15c05fa29e85dbecebbe6c8251cad0cf51043e8b9b"
+      ],
+      "dspark/dspark-xs2.json": [
+        99146,
+        "56d47ad12d6548a8d3d50a79be96451411f18d5b77064de7b8544bb2da22988f"
+      ],
+      "vision/vision.bin": [
+        970536960,
+        "7933b9cc8c44b3965e3cdf627e7060ab7354c19b053333547241ba92d011b359"
+      ],
+      "vision/vision.json": [
+        19786,
+        "fa968b76e39e749f7d4a7095eaaceb2b9f38ac1a1844fa77521a6d76c7bdaedb"
+      ]
+    }
+  }
+}

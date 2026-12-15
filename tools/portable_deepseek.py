@@ -13,6 +13,99 @@ def small_text(path, limit=32*1024**2):
     return path.read_text(encoding='utf-8-sig')
 
 
+TEMPLATE_1214 = "fdcec095c496ddd4f7bf5272d906814a2f59c781a9a5075feefa6eae337b9910"
+REVISIONS = {
+    "OpenUncensored/DeepSeek-V4.1-Flash-1214-Uncensored": "9b1a13fd6656c47aab4b6e0031e504b1db046ad6",
+    "deepseek-ai/DeepSeek-V4.1-Flash-1214": "1589ebaad349c28fa53ee02584ff0b48c1728522",
+    "unsloth/DeepSeek-V4.1-Flash-1214-GGUF": "d84dcdef7b153330554f89c54070152486b12b8f",
+    "peasantsmith/DeepSeek-V4.1-Flash-1214-Maya-GGUF": "64e41a14661866722fed0836845e1f25a7e20e16",
+}
+
+
+def raw_progress(directory):
+    """Report bytes, not authenticity. Both 1214 sources have identical file sizes."""
+    directory = Path(directory).resolve()
+    config = directory/'config.json'
+    index = directory/'model.safetensors.index.json'
+    if not config.is_file() or not index.is_file() or config.stat().st_size > 65536:
+        return None
+    catalog = Path(__file__).resolve().parents[1]/'data/deepseek1214.json'
+    files = json.loads(catalog.read_bytes())['deepseek-ai']['files']
+    if (config.resolve()!=config or index.resolve()!=index
+            or index.stat().st_size != files[index.name][0]
+            or hashlib.sha256(config.read_bytes()).hexdigest()!=files[config.name][1]):
+        return None
+    received = total = shards = complete = 0
+    for name, (size, _) in files.items():
+        total += size
+        final = directory/name
+        partial = directory/(name+'.partial')
+        for path in (final, partial):
+            try:
+                if not path.is_file():
+                    continue
+                if path.resolve()!=path:
+                    return None
+                length = path.stat().st_size
+            except FileNotFoundError:  # download may have just promoted the file
+                continue
+            if length > size:
+                return None
+            received += length
+            if path == final and length == size:
+                complete += 1
+                shards += name.endswith('.safetensors')
+            break
+    ready = complete == len(files)
+    if ready:
+        message = ('DeepSeek 1214 原始文件大小已齐，尚不能直接启动。请用 tools/prepare_deepseek1214.py '
+                   '校验并转换，然后选择输出目录（不是原始权重目录）。')
+    else:
+        percent = min(99.99, received*100/total)
+        message = (f'DeepSeek 1214 原始文件未就绪：{received/1e9:.2f} / {total/1e9:.2f} GB'
+                   f'（{percent:.2f}%），大小完整的分片 {shards}/48。请等待下载和校验完成，再选择转换后的目录。')
+    return dict(path=str(directory), received=received, total=total, shards=shards,
+                sizes_complete=ready, message=message)
+
+
+def pack_digest(directory):
+    h = hashlib.sha256()
+    for name in ('ds4.txt','tensors.txt','engram.bin','tokenizer/vocab.json',
+                 'tokenizer/merges.txt','tokenizer/token_type.json','tokenizer/tokenizer.json',
+                 'tokenizer/chat_template.jinja'):
+        path = directory/name
+        if path.stat().st_size>64*1024**2:
+            raise RuntimeError('Oversized pack metadata: '+name)
+        h.update(hashlib.sha256(path.read_bytes()).digest())
+    return h.hexdigest()
+
+
+def pack_identity(directory, files, tensors, geometry):
+    names = [p.name.lower() for p,_ in files.values()]
+    path = directory/'deepseek-source.json'
+    template = small_text(directory/'tokenizer/chat_template.jinja',1024*1024)
+    modern = hashlib.sha256(template.encode()).hexdigest()==TEMPLATE_1214
+    hints = names+[geometry.get('model_name',''),geometry.get('general.name','')]
+    if not modern and not path.exists() and not any(re.search(r'(?<!\d)1214(?!\d)',n) for n in hints):
+        return '1017','deepseek-v4.1-flash-1017'
+    if not modern or any(re.search(r'(?<!\d)1017(?!\d)',n) for n in hints):
+        raise RuntimeError('DeepSeek 1214 requires its own chat template and matching weights; do not reuse a 1017 pack')
+    if not path.is_file():
+        raise RuntimeError('1214: use tools/prepare_deepseek1214.py to verify source and prepare this pack')
+    record=json.loads(small_text(path,65536))
+    source=record.get('repository') if isinstance(record,dict) else None
+    if (not isinstance(source,str) or source not in REVISIONS or record.get('revision')!=REVISIONS[source]
+            or record.get('schema')!=1 or record.get('index')!=pack_digest(directory)
+            or record.get('files')!=[[p.name,s,p.stat().st_mtime_ns] for p,s in files.values()]):
+        raise RuntimeError('DeepSeek 1214 pack changed or unknown source; re-import the original weights')
+    required={'head.weight','norm.weight','layers.1.engram.embed.weight','layers.14.engram.embed.weight'}
+    required.update(f'layers.{i}.attn_norm.weight' for i in range(40))
+    if not required.issubset(tensors):
+        raise RuntimeError('Incomplete DeepSeek 1214 layers, head or Engram')
+    suffix='-openuncensored' if source.startswith('OpenUncensored/') else ''
+    return '1214','deepseek-v4.1-flash-1214'+suffix
+
+
 def inspect_pack(directory):
     """Check every indexed tensor's byte range without reading multi-GB weights."""
     directory = Path(directory).resolve()
@@ -25,7 +118,7 @@ def inspect_pack(directory):
             geometry[key] = value
     expected = {'hidden_size':'5120', 'num_hidden_layers':'40', 'vocab_size':'129280'}
     if any(geometry.get(k) != v for k, v in expected.items()):
-        raise RuntimeError('This pack is not DeepSeek-V4.1-Flash-1017')
+        raise RuntimeError('This pack does not match DeepSeek V4.1 Flash (1017/1214)')
     base = Path(geometry.get('model_dir', str(directory))).expanduser()
     base = (base if base.is_absolute() else directory/base).resolve()
     files, tensors = {}, set()
@@ -66,7 +159,12 @@ def inspect_pack(directory):
                     and any(t.startswith('aligner.') for t in tensors))
     except ValueError:
         pictures = False
-    return {'family':'deepseek41', 'model':'LOCAL', 'model_name':'deepseek-v4.1-flash-1017',
+    release,name=pack_identity(directory,files,tensors,geometry)
+    draft=(all('mtp.'+str(i)+'.attn.wq_a.weight' in tensors for i in range(3))
+           and geometry.get('dspark_block_size','0') not in ('','0')
+           and len(geometry.get('compress_ratios','').split(','))==43)
+    return {'family':'deepseek41','model':'LOCAL','model_name':name,'ds_release':release,
+            'dspark_available':draft and 'mtp.0.main_proj.weight' in tensors,
             'pack_dir':str(directory), 'text_only':not pictures, 'vision_available':pictures,
             'files':[{'file':str(p), 'size':n} for p,n in files.values()]}
 
@@ -89,6 +187,21 @@ def check_hardware(portable, cfg):
         raise RuntimeError('This DeepSeek engine requires a compatible CUDA 13 GPU and NVIDIA driver 580 or later')
     if card.get('vram_gb', 0) < 11.5 or portable.upstream.ram_gb() < 46:
         raise RuntimeError('DeepSeek requires at least 12 GB VRAM and 46 GB system RAM; this native pack also needs fast SSD storage')
+
+
+def matches_config(model, cfg):
+    """A folder can be re-imported in place. Do not run a stale tokenizer or model ID."""
+    if (model.get('family') != 'deepseek41' or cfg.get('arch') != 'deepseek41'
+            or cfg.get('model_name') != model['model_name']
+            or cfg.get('deepseek_release', '1017') != model['ds_release']):
+        return False
+    args = cfg.get('args', [])
+    packs = [args[i+1] if arg == '--pack' and i+1 < len(args) else arg.partition('=')[2]
+             for i, arg in enumerate(args) if arg == '--pack' or arg.startswith('--pack=')]
+    folder = Path(model['pack_dir'])
+    tokenizer = cfg.get('tokenizer')
+    return (len(packs) == 1 and Path(packs[0]) == folder
+            and isinstance(tokenizer, str) and Path(tokenizer) == folder/'tokenizer')
 
 
 def set_option(args, flag, value):
@@ -114,13 +227,19 @@ def build_config(portable, directory, context=None, backend=None, vision=None, p
         raise RuntimeError('DeepSeek currently requires the NVIDIA CUDA engine in this portable edition')
     if vision not in (None, 'no', 'auto', 'gpu', 'cpu'):
         raise RuntimeError('Invalid DeepSeek vision setting')
-    if native_video or (vision not in (None, 'no', 'auto') and not model['vision_available']):
+    if native_video:
+        raise RuntimeError('DeepSeek supports timestamped frames with GPU vision, not Qwen native temporal encoding')
+    if vision not in (None, 'no', 'auto') and not model['vision_available']:
         raise RuntimeError('This DeepSeek pack is text-only; select Qwen for images and video')
     if vision == 'cpu':
         raise RuntimeError('DeepSeek pictures use its own CUDA vision tower; CPU vision is available for Qwen')
-    if speed not in (None, 'full', 'faster'):
-        raise RuntimeError('DeepSeek speed must be full or faster')
-    identity = hashlib.sha256(os.path.normcase(str(Path(directory).resolve())).encode('utf-8')).hexdigest()[:12]
+    if speed=='dspark' and not model.get('dspark_available'):
+        raise RuntimeError('DSpark requires a matching prepared drafter for this model')
+    if speed not in (None, 'full', 'faster', 'dspark'):
+        raise RuntimeError('DeepSeek speed must be full, faster or dspark')
+    key=os.path.normcase(str(Path(directory).resolve()))
+    if model.get('ds_release')=='1214':key+=':'+model['model_name']
+    identity=hashlib.sha256(key.encode('utf-8')).hexdigest()[:12]
     cfg_path = portable.ROOT/f'strata-deepseek41-{identity}.json'
     if cfg_path.is_symlink():
         raise RuntimeError('Linked DeepSeek configuration is not supported')
@@ -156,13 +275,23 @@ def build_config(portable, directory, context=None, backend=None, vision=None, p
     for flag,value in (('--eos',1),('--experts',6),('--dspark','none')):
         option(flag,value,only_missing=True)
     # Older packs remain text-only. A tower is enabled only by an explicit choice.
+    if vision is None and model['vision_available']:
+        if any(v=='--vision=on' or (v=='--vision' and args[i+1:i+2]==['on']) for i,v in enumerate(args)):
+            vision='gpu'
     option('--vision','on' if vision == 'gpu' and model['vision_available'] else 'off')
     if vision == 'gpu' and model['vision_available']:
         option('--reserve-mib',900,only_missing=True)
     if speed is not None:
         option('--experts', 5 if speed == 'faster' else 6)
+        option('--dspark','on' if speed=='dspark' else 'none')
+    if not model.get('dspark_available'):
+        option('--dspark','none')
     cfg.update(exe=str(engine),args=args,cwd=str(portable.ROOT),tokenizer=str(Path(model['pack_dir'])/'tokenizer'),
                arch='deepseek41',backend='cuda',model_name=model['model_name'],lib_dirs=[str(engine.parent)])
+    if model.get('ds_release') == '1214':
+        cfg['deepseek_release'] = '1214'
+    else:
+        cfg.pop('deepseek_release', None)
     cfg.setdefault('engine_ready_s',3600)
     cfg.setdefault('fit_max_tokens',False)
     cfg['port'] = port if port is not None else cfg.get('port',8080)

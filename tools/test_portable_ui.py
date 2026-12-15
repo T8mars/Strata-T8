@@ -448,6 +448,26 @@ HTTPServer(('127.0.0.1',int(sys.argv[1])),H).serve_forever()
             candidates = self.request('/api/models')[2]['models']
             self.assertIn(str(data.resolve()),[m['path'] for m in candidates])
 
+    def test_1214_partial_is_visible_but_not_selectable(self):
+        folder = self.root/'Strata-models'/'DS1214'
+        folder.mkdir(parents=True)
+        catalog = json.loads((ui.ROOT/'data/deepseek1214.json').read_bytes())['OpenUncensored']['files']
+        (folder/'config.json').write_bytes((ui.ROOT/'data/deepseek1214-config.json').read_text(encoding='utf8').encode())
+        index = folder/'model.safetensors.index.json'
+        with index.open('wb') as stream:
+            stream.truncate(catalog[index.name][0])
+        (folder/'model-00001-of-00048.safetensors.partial').write_bytes(b'incomplete')
+        with mock.patch('urllib.request.urlopen',side_effect=AssertionError('No downloads')):
+            status,_,result = self.request('/api/models')
+            self.assertEqual(status,200)
+            self.assertNotIn(str(folder),[x['path'] for x in result['models']])
+            raw = next(e for e in result['pending'] if e['path']==str(folder.resolve()))
+            self.assertFalse(raw['sizes_complete'])
+            self.assertEqual(raw['total'],sum(v[0] for v in catalog.values()))
+            status,_,result = self.request('/api/check',{'path':str(folder)})
+            self.assertEqual(status,400)
+            self.assertIn('0/48',result['error'])
+
     def test_missing_or_truncated_main_and_mtp_files_are_clear_errors(self):
         for relative in ('models/IQ3_S/a.gguf','mtp/rt/dense.bin'):
             data = self.model()

@@ -54,6 +54,21 @@ def build():
         if row['shape']=='q4_lite' and row['format']=='strata':
             row['windows_images']=bool(q.vision_ready(row['model'],'cuda') or q.vision_ready(row['model'],'hip'))
             row['ple_alternative']=record(q.PLE_FILES['Q8'],*q.FILES[q.PLE_FILES['Q8']])
+    compat=json.loads((ROOT/'data/portable-shape-compat.json').read_text(encoding='utf-8'))
+    for row in allrows:
+        prior=compat['previous'].get(row['model_name'])
+        if not prior:continue
+        current=row['files'][0]
+        if current['file']!=prior['file']:raise ValueError('Review changed upstream file name')
+        if row['format']=='strata':
+            row['primary_versions']={'v3':current}
+            row['files'][0]=prior
+        elif prior!=current:
+            row['previous_primary']=prior
+    allrows.extend(compat['single'])
+    for field in ('entry','model_name'):
+        if len({r[field].casefold() for r in allrows})!=len(allrows):
+            raise ValueError('Conflicting portable '+field)
     return allrows
 
 if __name__=='__main__':

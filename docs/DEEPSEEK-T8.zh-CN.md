@@ -1,17 +1,39 @@
 # DeepSeek 本地模型
 
-T8 0.2.10 使用独立的 `engine-dsv41` 0.1.56 引擎运行 DeepSeek-V4.1-Flash-1017。模型仍需单独提供；导入只检查本地文件，不下载权重。来源：[DeepSeek 官方模型](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017)、[上游格式与模型说明](https://github.com/Niko1221/Strata/blob/v0.2.10/docs/MODELS.md#deepseek-v41-flash)。
+T8 保留独立的 CUDA 引擎 `engine-dsv41` 0.1.59。请选择**准备好的输出目录**，不是原始权重或临时下载目录。
+
+| 来源 | 准备后的 API 模型 ID |
+| --- | --- |
+| [OpenUncensored 1214](https://huggingface.co/OpenUncensored/DeepSeek-V4.1-Flash-1214-Uncensored) | `deepseek-v4.1-flash-1214-openuncensored` |
+| [DeepSeek 官方 1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) | `deepseek-v4.1-flash-1214` |
+| [DeepSeek 官方 1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017) | `deepseek-v4.1-flash-1017` |
+
+## 1214：导入与磁盘空间
+
+- **发现本机模型** 显示 1214 原始目录和按字节计算的进度。重新点击可刷新，不会切换服务。两个来源的文件大小相同，不根据大小判断变体。
+- OpenUncensored 原始下载约 510.31 GB，包括 48 个权重分片和 5 个配套文件。不要再应用 `edit.safetensors`，不要混入 1017 的模板、词表或视觉权重。
+- 普通用户直接选择已准备好的输出目录。转换原始权重需要受信任的本地 ds1017 工具链及其 Python 环境。使用 `--share-engram` 在同卷共享两张表时，下载之外需再留约 329.03 GB。共享的文件不可原地改写。
+- 已有官方 1214 对应的 [Unsloth](https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1214-GGUF) 或 [Maya](https://huggingface.co/peasantsmith/DeepSeek-V4.1-Flash-1214-Maya-GGUF) GGUF 可离线生成索引。这些不是 OpenUncensored 权重。
+
+在整合包目录打开 PowerShell，按实际位置修改路径。`--check` 只检查名称和大小；去掉它才会校验 SHA-256 并生成索引。输出目录必须尚不存在。索引仍依赖原 GGUF，不能移走分片。
+
+```powershell
+.\runtime\python\python.exe -X utf8 tools\prepare_deepseek1214.py --provider unsloth --quant UD-IQ2_XXS --source "D:\Models\UD-IQ2_XXS" --out "D:\Models\DS1214-ready" --check
+```
+
+可选参数：`--vision` 指定匹配的视觉目录或 mmproj 文件，`--dspark` 指定匹配的草稿模型。仅在完整原始权重转换时可用 `--draft-from-source` 提取草稿模型。不要手工编辑生成的 `deepseek-source.json`、索引或模板。
 
 ## 选择模型
 
 在模型设置页选择已准备好的 DeepSeek pack 文件夹。该目录应包含 `ds4.txt`、`tensors.txt`、`engram.bin` 和 `tokenizer/`。索引引用的所有权重分片必须存在；可以保存在其他磁盘，不需要复制到运行包。
 
-保存后会使用独立配置，API 模型 ID 为 `deepseek-v4.1-flash-1017`，可直接在设置页复制。点击 Qwen、SC117 或 DeepSeek 卡片会停止当前服务并切换。
+保存后会使用独立配置，API 模型 ID 以正在运行的服务为准，可直接在设置页复制。点击 Qwen、SC117 或 DeepSeek 卡片会停止当前服务并切换。
 
 - **完整质量 / Full**：默认使用 6 个专家。
 - **更快 / Faster**：使用 5 个专家，可能改变回答质量；实际速度须在自己的硬件上比较。
+- **DSpark**：仅对包含配套草稿模型的目录开放，默认关闭。不能保证在所有硬件上提速。
 - 本版本上下文最高 8192。需要兼容此 CUDA 13 引擎的 NVIDIA GPU、580 或更新驱动、至少 12GB 显存和 46GB 内存。权重体积、剩余内存和 SSD 速度会影响加载与推理。
-- 已有 native 文本包保持可用，不会自动补下载视觉或 DSpark。视频和音画对白分析使用 Qwen。
+- 已有 native 文本包保持可用，不会自动补下载视觉或 DSpark。启用 GPU 视觉后，视频走带时间戳的抽帧分析；另行开启语音转录可附带对应对白。不是 Qwen4 原生时序编码。
 
 ## 可选图片识别
 
@@ -19,7 +41,7 @@ T8 0.2.10 使用独立的 `engine-dsv41` 0.1.56 引擎运行 DeepSeek-V4.1-Flash
 
 配置字段为 `ds4.txt` 中的 `vision.num_hidden_layers` 和 `image_token_id`，实际张量由 `tensors.txt` 索引；只修改这些字段不能补齐缺失的权重。GPU 视觉在没有显式显存保留参数时预留 900 MiB，该值是启动配置，不是本机视觉显存测量。当前完成格式、配置和网页控制回归，尚未使用完整 DeepSeek 视觉权重实测。
 
-## 已有 native GGUF 的索引准备
+## 1017 旧版 native GGUF 的索引准备
 
 仅适用于配方标记为 `native-mxfp4-q8-dense-raw-engram-v1` 的完整两片 native GGUF。`IQ3_XXS.gguf.partial` 等未完成量化文件不能代替完整模型。
 
@@ -35,4 +57,4 @@ runtime\python\python.exe -X utf8 tools\dsv41\pack_gguf.py --model "D:\ds1017\ar
 
 ## 验证范围
 
-本次接入复用了本机已完成的 native 产物；暂停的 IQ3 实验未恢复，模型权重未重复下载。短回答验证不等于长文、推理或量化质量评测，也不代表官方完整 checkpoint 的所有能力。正式验证结果与硬件限制记录在本版验收文档中。
+1214 已检查源文件索引、分词器、官方参考样例、图片顺序和缩小后的导入流程。完整权重的文字、图片、视频和草稿推理仍需实机验证，不能从 1017 的速度推算 1214 性能。

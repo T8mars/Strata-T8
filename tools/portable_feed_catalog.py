@@ -70,6 +70,7 @@ def frozen(root=ROOT):
 # A previous signed engine can still start a saved model after an app update.
 # These feeds are validation-only; they are never used for new installs.
 COMPATIBILITY_FEEDS = {
+    'v0.2.30': ('7f8df825587ae65998cfa433cae0bdcaecb000b2e0d87020d2781e29f1d14bcf', 155),
     'v0.2.26': ('686f8679c94749551dede3e1e80a02c9160ecaa1bb099d2b4efdfbde3ac02fba', 142),
 }
 

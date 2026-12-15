@@ -66,5 +66,13 @@
     "frames"
   ],
   "modern_temporal_native": false,
-  "user_models_in_optional_engines": false
+  "user_models_in_optional_engines": false,
+  "deepseek41_releases": [
+    "1017",
+    "1214"
+  ],
+  "deepseek1214_import": "offline-verified",
+  "deepseek1214_draft": "opt-in",
+  "deepseek1214_video": "timestamped-frames",
+  "qwen4_gguf_catalog": 25
 }

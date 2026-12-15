@@ -1,0 +1,159 @@
+{
+  "single": [
+    {
+      "family": "qwen4-35b-a3b",
+      "shape": "q4_lite",
+      "arch": "qwen4exp_q4_lite",
+      "model": "Mix-31G",
+      "model_name": "qwen4-35b-a3b-orcarouter-abliterated-mix-31g",
+      "title": "OrcaRouter Qwen4-35B-A3B Abliterated",
+      "format": "gguf",
+      "gguf_layout": "single-file-ple",
+      "entry": "Qwen4-35B-A3B-abliterated-Mix-31G.gguf",
+      "files": [
+        {
+          "file": "Qwen4-35B-A3B-abliterated-Mix-31G.gguf",
+          "size": 30881001728,
+          "sha256": "9720692b584f5f0945c3e1b98298f7a7a21f81fff3632d1b8465aa86cc9f963e"
+        }
+      ],
+      "vision": null,
+      "source": "https://huggingface.co/orcarouter/Qwen4-35B-A3B-abliterated-GGUF/tree/b2a21ecd9c38ee6ce71a56015c21cadd74d0a40a",
+      "allowed_components": [
+        [
+          "cuda",
+          "cuda13"
+        ],
+        [
+          "cuda",
+          "cuda12"
+        ]
+      ]
+    },
+    {
+      "family": "qwen4-35b-a3b",
+      "shape": "q4_lite",
+      "arch": "qwen4exp_q4_lite",
+      "model": "Mix-33G",
+      "model_name": "qwen4-35b-a3b-orcarouter-abliterated-mix-33g",
+      "title": "OrcaRouter Qwen4-35B-A3B Abliterated",
+      "format": "gguf",
+      "gguf_layout": "single-file-ple",
+      "entry": "Qwen4-35B-A3B-abliterated-Mix-33G.gguf",
+      "files": [
+        {
+          "file": "Qwen4-35B-A3B-abliterated-Mix-33G.gguf",
+          "size": 33102024960,
+          "sha256": "3f21677a16d5177a5901701cd7f86680972b84541fdc41d906e1d90dd3538811"
+        }
+      ],
+      "vision": null,
+      "source": "https://huggingface.co/orcarouter/Qwen4-35B-A3B-abliterated-GGUF/tree/b2a21ecd9c38ee6ce71a56015c21cadd74d0a40a",
+      "allowed_components": [
+        [
+          "cuda",
+          "cuda13"
+        ],
+        [
+          "cuda",
+          "cuda12"
+        ]
+      ]
+    },
+    {
+      "family": "qwen4-35b-a3b",
+      "shape": "q4_lite",
+      "arch": "qwen4exp_q4_lite",
+      "model": "Q4_K_M",
+      "model_name": "qwen4-35b-a3b-openuncensored-q4_k_m",
+      "title": "OpenUncensored Qwen4-35B-A3B",
+      "format": "gguf",
+      "gguf_layout": "single-file-ple",
+      "entry": "Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf",
+      "files": [
+        {
+          "file": "Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf",
+          "size": 36007915296,
+          "sha256": "15de1f950864ffa55ab2dcfe1da06addb69cff87e83538afed2165024d329e05"
+        }
+      ],
+      "vision": {
+        "file": "mmproj-Qwen4-35B-A3B-Uncensored-BF16.gguf",
+        "size": 902822528,
+        "sha256": "b655d0bee61dd8c7832840d775fc184bf264d606412f1bf19967b5fd2416fead"
+      },
+      "source": "https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF/tree/81a0b3d826fcfb27cdc3a04ee91df94218a451d7",
+      "allowed_components": [
+        [
+          "cuda",
+          "cuda13"
+        ],
+        [
+          "cuda",
+          "cuda12"
+        ]
+      ]
+    },
+    {
+      "family": "qwen4-35b-a3b",
+      "shape": "q4_lite",
+      "arch": "qwen4exp_q4_lite",
+      "model": "AD-Q4_K_M",
+      "model_name": "qwen4-35b-a3b-atomicchat-ad-q4_k_m",
+      "title": "AtomicChat Qwen4-35B-A3B AD",
+      "format": "gguf",
+      "gguf_layout": "single-file-ple",
+      "entry": "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M.gguf",
+      "files": [
+        {
+          "file": "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M.gguf",
+          "size": 38576714016,
+          "sha256": "3081f7e216cc65e1d07073a7df90917a175cc1d36a00b6f2aac5676d2d3ec683"
+        }
+      ],
+      "vision": {
+        "file": "mmproj-Qwen4-35B-A3B-BF16.gguf",
+        "size": 902822048,
+        "sha256": "50f12922161be273b5c369663863f9e6f9d64023eaabc367905154fa5a8a7ae1"
+      },
+      "source": "https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF/tree/cad1f6be6a0dfaf5fa1fbdd47b2f7a18dd547681",
+      "allowed_components": [
+        [
+          "cuda",
+          "cuda13"
+        ],
+        [
+          "cuda",
+          "cuda12"
+        ]
+      ]
+    }
+  ],
+  "previous": {
+    "qwen4-35b-a3b-ud-q4_k_xl": {
+      "file": "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+      "size": 24719106144,
+      "sha256": "c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8"
+    },
+    "qwen4-35b-a3b-ud-iq4_xs": {
+      "file": "Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
+      "size": 20516282464,
+      "sha256": "513d029c8c267ee07c9d6742dd9958629bb73d4046604524ce3a6734b813120c"
+    },
+    "qwen4-35b-a3b-ud-iq3_xxs": {
+      "file": "Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf",
+      "size": 17214963808,
+      "sha256": "5dd9d1b30830d9573649aa1d2d2e5a6533e2f6c8eba27bd6e042c6a2adb50ecb"
+    },
+    "qwen4-35b-a3b-compact": {
+      "file": "Qwen4-35B-A3B-Compact.strata",
+      "size": 11489329152,
+      "sha256": "57bd0ebba1813cbbc0677803fe63ea35a09bb6131273da765a8a2dde979a4829"
+    },
+    "qwen4-35b-a3b-balanced": {
+      "file": "Qwen4-35B-A3B-Balanced.strata",
+      "size": 22636199936,
+      "sha256": "8f2ee55fe78b42653909e2d21caa8a120e7e9cf055b4af30506b2beca1340be7"
+    }
+  }
+}

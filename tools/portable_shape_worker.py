@@ -26,13 +26,13 @@ def hash_file(p):
 def stamp(p):
     s=p.stat();return [str(p.resolve()),s.st_size,s.st_mtime_ns,s.st_ctime_ns,s.st_ino]
 
-def check_files(folder,model,cache,vision):
+def check_files(folder,model,cache,vision,verified=None):
     receipt=cache/'inputs.json'
     known=json.loads(receipt.read_text(encoding='utf-8')) if receipt.is_file() else {}
     current={}
     for spec in model['files']+([model['vision']] if vision else []):
         p=member(folder,spec); key=spec['sha256']; stat=stamp(p)
-        if known.get(key)!=stat:
+        if known.get(key)!=stat and verified!=(key,stat):
             if hash_file(p)!=key or stat!=stamp(p):raise ValueError('SHA256 mismatch or modified while reading: '+p.name)
         current[key]=stat
     atomic_json(receipt,current)
@@ -133,7 +133,8 @@ def local_qwen4_sidecars(a,d,model):
             raise ValueError('These Qwen4 MTP/Loop options cannot run together on this engine.')
         if model['format']=='strata':mtp=verified(q.MTP_FILE)
         else:
-            mtp=d/q.GGUF_MTP_RT
+            mtp=d/q.gguf_mtp_rt_name(model['model'])
+            if not mtp.is_dir():mtp=d/q.GGUF_MTP_RT
             for name in ('dense.bin','dense.txt','experts.bin','experts.txt'):
                 p=mtp/name
                 if not p.is_file() or not p.resolve().is_relative_to(d.resolve()) or not p.stat().st_size:
@@ -147,6 +148,22 @@ def configure(a):
     if not model:raise ValueError('No supported model variant here')
     shape=model['shape']; cache_root=a.cache or (Path(os.environ['STRATA_T8_MODEL_CACHE']) if os.environ.get('STRATA_T8_MODEL_CACHE') else d.parent/'.strata-t8-cache')
     if not cache_root.is_absolute():raise ValueError('STRATA_T8_MODEL_CACHE must be an absolute path')
+    verified=None
+    # Same-size revisions must be distinguished by hash, not the name or size.
+    if model.get('previous_primary'):
+        primary=model['files'][0]; previous=model['previous_primary']
+        path=member(d,primary); current=stamp(path)
+        for spec in (primary,previous):
+            receipt=cache_root/('qwen4-'+spec['sha256'][:16])/'inputs.json'
+            if receipt.is_file() and json.loads(receipt.read_bytes()).get(spec['sha256'])==current:
+                model['files']=[spec,*model['files'][1:]]
+                break
+        else:
+            digest=hash_file(path)
+            if stamp(path)!=current or digest not in (primary['sha256'],previous['sha256']):
+                raise ValueError('Unexpected Qwen4 weights: '+path.name)
+            model['files']=[primary if digest==primary['sha256'] else previous,*model['files'][1:]]
+            verified=(digest,current)
     cache=cache_root/(('qwen4' if shape=='q4_lite' else shape)+'-'+model['files'][0]['sha256'][:16])
     if cache_root.is_symlink() or cache.is_symlink() or getattr(cache,'is_junction',lambda:False)():raise ValueError('Linked model cache')
     cache.mkdir(parents=True,exist_ok=True)
@@ -161,7 +178,7 @@ def configure(a):
         from portable_qwen4_temporal_runtime import NATIVE_MODELS,files
         if model['model_name'] not in NATIVE_MODELS or not vision:raise ValueError('Qwen4 temporal mode requires a pinned Qwen4 model and its exact projector')
         native_exe,native_reader=files(ROOT,arch=a.gpu_arch,backend=a.backend,variant=a.variant)
-    check_files(d,model,cache,vision)
+    check_files(d,model,cache,vision,verified)
     if a.adopt_cache:
         if shape!='q4_lite' or model['format']!='gguf':raise ValueError('Not a prepared Qwen4 GGUF')
         qwen4_pack(cache,d,model,True);return
@@ -184,7 +201,7 @@ def configure(a):
         # The splitter strips PLE from the prepared trunk in both layouts.
         # For the monolith, the table stays in the original complete file.
         ple=d/(model['entry'] if single else model['files'][1]['file'])
-        argv=q.gguf_engine_args(trunk,ple,pack=pack,profile=profile,vision=vpath,loop=loop,ctx=a.context,
+        argv=q.gguf_engine_args(trunk,ple,pack=pack,profile=profile,mtp_rt=mtp,vision=vpath,loop=loop,ctx=a.context,
                 kv=q.kv_default(q.GGUF_BUILD if single else model['model']),vram_gb=a.vram_gib,ram_gb=a.ram_gib,backend=a.backend)
         cfg=dict(exe=str(exe),cwd=str(TERMINAL),args=argv,tokenizer=str(pack/'tokenizer'),
                  drafting='off',effort='off',thinking='off')
@@ -208,9 +225,9 @@ def official_local_setup(a,d,cache,model,eng,item,vision):
     # All network acquisition is disabled here. Explicit downloads belong to a separate user action.
     os.environ.update(STRATA_CONTROL_INSTALL='1',STRATA_INSTALL_DIR=str(cache),STRATA_NO_ACQUIRE='1')
     if model['shape']=='q4_lite':
-        # The adapter has selected the standalone signed component. Keep the
-        # upstream planner on the same route instead of substituting main.
-        os.environ['STRATA_QWEN4_ON_MAIN']='0'
+        from strata_control import qwen4_family as q
+        standalone=q.has_q4lite(a.backend) and model['format']=='strata'
+        os.environ['STRATA_QWEN4_ON_MAIN']='0' if standalone else '1'
     import setup as modern
     modern.CONTROL=True;modern.home=lambda:cache
     modern.settings_path=lambda:cache/'setup-settings.json'
@@ -245,7 +262,13 @@ def official_local_setup(a,d,cache,model,eng,item,vision):
     def prepare_local(cmd,*args,**kwargs):
         if Path(str(cmd[0])).resolve()==Path(sys.executable).resolve():
             scripts=[Path(str(v)).resolve() for v in cmd[1:] if str(v).lower().endswith('.py')]
-            allowed={TERMINAL/'tools'/n for n in ('iq_pack.py','strata_tokenizer.py','qwen4_split_gguf.py')}
+            names={'iq_pack.py','strata_tokenizer.py','qwen4_split_gguf.py'}
+            if model['shape']=='q4_lite':
+                names.update({'qwen4_strata_to_gguf.py','qwen4_strata_pack_fix.py',
+                              'qwen4_vision_strata_to_gguf.py','qwen4_neutral_profile.py',
+                              'qwen4_mtp_strata_rt.py','qwen4_mtp_strata_to_gguf.py','qwen4_mtp_rt.py',
+                              'mtp_qwen4_rt.py'})
+            allowed={TERMINAL/'tools'/n for n in names}
             if len(scripts)!=1 or scripts[0] not in allowed:offline()
         return local_run(cmd,*args,**kwargs)
     modern.run=prepare_local
@@ -253,7 +276,7 @@ def official_local_setup(a,d,cache,model,eng,item,vision):
     modern.pip_install=lambda *args,**kwargs:None
     modern.engine_step=lambda args,gpu,hip,amd,cuda_tk,vision:(None,eng,{'version':item['version']},[str(eng)],gpu,vision)
     from strata_control import shape_engine
-    modern.engine_exe=lambda directory:str(eng/(('strata-q4-lite.exe' if model['format']=='strata' else 'strata.exe') if model['shape']=='q4_lite' else shape_engine.exe_name(model['shape'])))
+    modern.engine_exe=lambda directory:str(eng/(('strata-q4-lite.exe' if standalone else 'strata.exe') if model['shape']=='q4_lite' else shape_engine.exe_name(model['shape'])))
     argv=['setup.py','--setup','--yes','--no-start','--family',model['family'],'--model',model['model'],'--gguf-dir',str(d),
           '--data-dir',str(cache/'data'),'--context',str(a.context),'--backend',a.backend,'--port',str(a.port),'--vision','cpu' if vision else 'no']
     if model['shape']=='q4_lite':argv+=['--mtp',a.qwen4_mtp,'--loop',a.qwen4_loop]

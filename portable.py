@@ -209,10 +209,17 @@ def model_api_id(model):
 
 def model_delivery(data):
     if (data/'ds4.txt').is_file():
-        from portable_deepseek import inspect_pack
+        from tools.portable_deepseek import inspect_pack
         return inspect_pack(data)
     path = data/'portable-model.json'
     if not path.is_file():
+        if (data/'model.safetensors.index.json').is_file() and (data/'config.json').is_file():
+            from tools.portable_deepseek import raw_progress
+            progress = raw_progress(data)
+            if progress:
+                raise RuntimeError(progress['message'])
+        if next(data.glob('DeepSeek-V4.1-Flash-1214*.gguf'),None):
+            raise RuntimeError('1214 GGUF 请先用 tools/prepare_deepseek1214.py 生成索引，然后选择输出目录。无需复制 GGUF。')
         from tools.portable_shape_models import inspect as inspect_shape
         shape = inspect_shape(data)
         if shape is not None:
@@ -408,7 +415,7 @@ def configure(data, context=None, backend=None, vision=None, vision_tokens=None,
         from tools.portable_shape_launch import configure_shape
         return configure_shape(sys.modules[__name__], data, model, context, backend, vision, port, native_video, speed, vision_tokens, q4_sidecars=q4_sidecars)
     if model['family'] == 'deepseek41':
-        from portable_deepseek import configure as configure_deepseek
+        from tools.portable_deepseek import configure as configure_deepseek
         return configure_deepseek(sys.modules[__name__],data,context,backend,vision,port,native_video,speed)
     if speed is not None:
         raise RuntimeError('Full/Faster is a DeepSeek setting; it does not apply to Qwen')
@@ -520,7 +527,7 @@ def main():
     ap.add_argument('--qwen4-mtp',choices=['on','off'],help='Use a separately prepared local Qwen4 drafter; no download')
     ap.add_argument('--qwen4-loop',choices=['on','off'],help='Use a separately supplied matching local Qwen4 Loop file; no download')
     ap.add_argument('--runtime-lane',choices=['standard','compat'],help='Existing Qwen packs only: current signed engine or paired T8 compatibility engine')
-    ap.add_argument('--speed', choices=['full', 'faster'], help='DeepSeek only: six experts (full) or five (faster)')
+    ap.add_argument('--speed', choices=['full', 'faster', 'dspark'], help='DeepSeek only: full, faster or matching DSpark drafter')
     ap.add_argument('--backend', choices=['cuda', 'hip'])
     ap.add_argument('--port', type=int)
     ap.add_argument('--vision', choices=['no', 'auto', 'gpu', 'cpu'], help='use the bundled vision encoder (offline)')
@@ -560,14 +567,26 @@ def main():
         if not args.data_dir:
             raise RuntimeError('No model folder was selected')
     data = data_path(args.data_dir)
-    model_delivery(data)
+    delivery = model_delivery(data)
+    deepseek = isinstance(delivery, dict) and delivery.get('family') == 'deepseek41'
     state = read_state()
     cfg = config_path(state)
     current = fingerprint(data)
     previous = state.get('portable_fingerprint')
-    if args.action in ('configure', 'import') or not cfg.is_file() or not same_machine(previous, current) or args.context or args.backend or args.speed or args.runtime_lane or args.qwen4_mtp or args.qwen4_loop or (read_json(cfg).get('t8_runtime')=='strata-0.2.26' and (args.vision is not None or args.vision_tokens is not None or args.native_video is not None)):
+    reconfigure = (args.action in ('configure', 'import') or not cfg.is_file()
+                   or not same_machine(previous, current) or args.context or args.backend
+                   or args.speed or args.runtime_lane or args.qwen4_mtp or args.qwen4_loop)
+    if not reconfigure:
+        saved = read_json(cfg)
+        vision_change = args.vision is not None or args.vision_tokens is not None or args.native_video is not None
+        if deepseek or saved.get('arch') == 'deepseek41':
+            from tools.portable_deepseek import matches_config
+            reconfigure = vision_change or not matches_config(delivery, saved)
+        elif saved.get('t8_runtime') == 'strata-0.2.26':
+            reconfigure = vision_change
+    if reconfigure:
         vision = args.vision
-        if vision is None and (ROOT/'vision/catalog.json').is_file() and (ROOT/'vision/weights'/read_json(ROOT/'vision/catalog.json')['file']).is_file():
+        if not deepseek and vision is None and (ROOT/'vision/catalog.json').is_file() and (ROOT/'vision/weights'/read_json(ROOT/'vision/catalog.json')['file']).is_file():
             vision = 'auto'
         if args.qwen4_mtp or args.qwen4_loop:
             sidecars={k:v for k,v in [('mtp',args.qwen4_mtp),('loop',args.qwen4_loop)] if v}
@@ -592,20 +611,18 @@ def main():
         else:
             refresh_updated_config(cfg, state, current)
     config = read_config(cfg)
-    if (args.vision is not None or args.vision_tokens is not None) and config.get('t8_runtime') != 'strata-0.2.26':
+    # DeepSeek owns its picture tower and valued --vision flag; do not attach the Qwen reader.
+    legacy_qwen = not deepseek and config.get('t8_runtime') != 'strata-0.2.26'
+    if legacy_qwen and (args.vision is not None or args.vision_tokens is not None):
         if args.vision == 'no':
             config.pop('vision', None)
-            if config.get('arch') == 'deepseek41':
-                from portable_deepseek import set_option
-                config['args'] = set_option(config['args'], '--vision', 'off')
-            else:
-                config['args'] = [arg for arg in config['args'] if arg not in ('--vision', '--native-video')]
+            config['args'] = [arg for arg in config['args'] if arg not in ('--vision', '--native-video')]
         else:
             mode = args.vision or ('gpu' if (config.get('vision') or {}).get('gpu') else 'cpu')
             config = attach_vision(config, model_delivery(data), mode, args.vision_tokens)
-    if args.native_video is not None and config.get('t8_runtime') != 'strata-0.2.26':
+    if legacy_qwen and args.native_video is not None:
         config = set_native_video(config, args.native_video)
-    if args.vision is not None or args.vision_tokens is not None or args.native_video is not None:
+    if legacy_qwen and (args.vision is not None or args.vision_tokens is not None or args.native_video is not None):
         save_json(cfg, config)
     from serve import api_access
     if 'portable_api' in read_state():

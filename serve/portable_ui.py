@@ -156,6 +156,8 @@ def model_summary(data, portable):
     return {'path': str(path), 'family': model['family'], 'quantization': model['model'],
             'label': label, 'api_model_id': portable.model_api_id(model), 'shape_engine': bool(model.get('t8_shape_engine')),
             'bytes': sum(e['size'] for e in model.get('files', [])), 'complete': True,
+            **({'dspark_available':bool(model.get('dspark_available')),'ds_release':model.get('ds_release','1017')}
+               if model['family']=='deepseek41' else {}),
             'text_only': model.get('text_only', False), 'vision_available': model.get('vision_available', False),
             **({'vision_issue': model['vision_issue']} if model.get('vision_issue') else {}),
             'qwen4_temporal': model.get('model_name') in NATIVE_MODELS and bool(model.get('vision_available')),
@@ -164,7 +166,7 @@ def model_summary(data, portable):
             'qwen4_sidecars': model.get('qwen4_sidecars', False)}
 
 
-def discover_models(root, portable):
+def discover_models(root, portable, *, pending=None):
     candidates, seen, results = [], set(), []
     saved = None
     try:
@@ -200,6 +202,13 @@ def discover_models(root, portable):
         seen.add(key)
         if path.is_dir():
             try:
+                if (pending is not None and (path/'model.safetensors.index.json').is_file()
+                        and not (path/'ds4.txt').is_file() and not (path/'portable-model.json').is_file()):
+                    from tools.portable_deepseek import raw_progress
+                    progress = raw_progress(path)
+                    if progress:
+                        pending.append(progress)
+                        continue
                 results.append(model_summary(path, portable))
             except (OSError, ValueError, RuntimeError):
                 continue
@@ -306,9 +315,11 @@ class ModelSetup:
         if summary['family'] == 'deepseek41' and backend == 'hip':
             raise SetupError('此整合包的 DeepSeek 需要 NVIDIA CUDA 后端。')
         if native and ((summary['family'] != 'qwen' and not summary.get('qwen4_temporal')) or backend == 'hip'):
-            raise SetupError('原生视频需要 Qwen NVIDIA 配置；DeepSeek 请使用文本模式。')
-        if 'speed' in data and (summary['family'] != 'deepseek41' or data['speed'] not in ('full', 'faster')):
-            raise SetupError('完整质量 / 更快模式只适用于 DeepSeek。')
+            raise SetupError('原生视频需要 Qwen NVIDIA 配置；DeepSeek 仅可在启用视觉后使用抽帧模式。')
+        if data.get('speed')=='dspark' and not summary.get('dspark_available'):
+            raise SetupError('当前模型缺少匹配的 DSpark 草稿组件。')
+        if 'speed' in data and (summary['family'] != 'deepseek41' or data['speed'] not in ('full', 'faster','dspark')):
+            raise SetupError('完整质量 / 更快 / DSpark 只适用于 DeepSeek。')
         if native and vision == 'no':
             raise SetupError('原生视频需要先启用视觉。')
         if native and summary.get('qwen4_temporal'):
@@ -390,7 +401,9 @@ class ModelSetup:
                 speed = 'faster' if args[index + 1] == '5' else 'full'
             elif arg.startswith('--experts='):
                 speed = 'faster' if arg.partition('=')[2] == '5' else 'full'
-        if getattr(self.options, 'speed', None) in ('full', 'faster'):
+        if any(v=='--dspark=on' or (v=='--dspark' and args[i+1:i+2]==['on']) for i,v in enumerate(args)):
+            speed='dspark'
+        if getattr(self.options, 'speed', None) in ('full', 'faster','dspark'):
             speed = self.options.speed
         return {'path': self.requested or (self.model or {}).get('path', ''), 'port': port,
                 'context': context, 'vision': vision, 'native_video': native,
@@ -781,6 +794,10 @@ class ModelSetup:
     def _start_backend(self, *, ready_notice=None):
         config = self.portable.read_config(self.current_config)
         data = self.portable.data_path(self.requested)
+        if config.get('arch') == 'deepseek41' or (data/'ds4.txt').is_file():
+            from tools.portable_deepseek import matches_config
+            if not matches_config(self.portable.model_delivery(data), config):
+                raise SetupError('模型目录与保存的 DeepSeek 版本或 API ID 不一致，请重新选择模型并保存。')
         current = self.portable.fingerprint(data)
         state = self.portable.read_state()
         if not self.portable.same_machine(state.get('portable_fingerprint'), current):
@@ -1095,7 +1112,12 @@ def handler(app):
                 if not self._guard(token=True):
                     return
                 try:
-                    body = app.snapshot() if path == '/api/status' else {'models': discover_models(app.root, app.portable)}
+                    if path == '/api/status':
+                        body = app.snapshot()
+                    else:
+                        pending = []
+                        body = {'models': discover_models(app.root, app.portable, pending=pending),
+                                'pending': pending}
                     self._send(200, body)
                 except (OSError, ValueError, RuntimeError) as error:
                     self._send(400, {'error': str(error)})

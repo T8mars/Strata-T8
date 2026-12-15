@@ -6211,6 +6211,9 @@ class Service:
         A control token's text (<|im_start|>, <|im_end|>, <|endoftext|>, ...) inside a message is text as well: only
         the control tokens the template writes are control tokens.  `store=False` (a token count) reuses the kept
         prompts without adding or replacing one."""
+        if getattr(self,'deepseek_release',None)=='1214':
+            from serve.deepseek1214 import encode
+            return encode(self.tok,messages,tools,kwargs)[0]
         marked, marked_tools, changed = mark_think_literals(messages, tools, self.literals)
         prompt = self.render_prompt(marked, marked_tools, kwargs)
         plain = ()
@@ -6440,12 +6443,18 @@ class Service:
                         for item in m['content'] if item.get('type') in ('image', 'video')]
         native = any(item.get('type') == 'video' for item in native_media)
         fetched = self._note_unreadable_tool_images(messages, cancel=cancel)
-        ids = encoded_ids = self.encode_prompt(messages, tools, kwargs)
+        ordered_images=None
+        if getattr(self,'deepseek_release',None)=='1214':
+            from serve.deepseek1214 import encode
+            ids,ordered_images=encode(self.tok,messages,tools,kwargs)
+            encoded_ids=ids
+        else:
+            ids = encoded_ids = self.encode_prompt(messages, tools, kwargs)
         if force and kwargs.get("enable_thinking", True) is False:
             ids = ids + self.tok.encode(force, parse_special=True)
         self.embeddings.path = None
         self.embeddings.keys = None
-        images = images_of(messages)
+        images = images_of(messages) if ordered_images is None else ordered_images
         ds_pics = False
         if native:
             try:
@@ -6649,6 +6658,9 @@ class Service:
 
         def head_ids(msgs):
             """The ids the rendered `msgs` start with (a message's trailing marker cut at PREFIX_END when it is there)."""
+            if getattr(self, 'deepseek_release', None) == '1214':
+                from serve.deepseek1214 import encode
+                return encode(self.tok, msgs, tools, kwargs, stop_before=self.PREFIX_END)[0]
             marked, marked_tools, changed = mark_think_literals(msgs, tools, self.literals)
             effort = kwargs.get("reasoning_effort")
             off = kwargs.get("enable_thinking") is False        # render_prompt's rule for #458's effort_end
@@ -10825,7 +10837,14 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     tpl = tpath / "chat_template.jinja"
     if (cfg.get("arch") or "") == "deepseek41":
         from serve import dsml
-        tpl, swapped = dsml.pick_template(tpl)
+        if cfg.get('deepseek_release')=='1214':
+            from tools.portable_deepseek import TEMPLATE_1214
+            import hashlib as _hashlib
+            if _hashlib.sha256(tpl.read_text(encoding='utf-8').encode()).hexdigest()!=TEMPLATE_1214:
+                raise ValueError('DeepSeek 1214 template mismatch')
+            swapped=False
+        else:
+            tpl, swapped = dsml.pick_template(tpl)
         if swapped:
             print("[strata] this pack's chat template spells the tool-call block differently from the V4.1 model's; "
                   "using the V4.1 template so tool calls come back as real calls", flush=True)
@@ -10834,6 +10853,8 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
                   sampling_defaults=sampling_defaults,
                   fit_max_tokens=a.fit_max_tokens or (not a.no_fit_max_tokens and cfg.get("fit_max_tokens") is not False))
     svc.launch_attestation = launch_attestation
+    if cfg.get('arch')=='deepseek41':
+        svc.deepseek_release=cfg.get('deepseek_release','1017')
     if (cfg.get("arch") or "") == "deepseek41" and vision is None and a.engine == "strata":
         # DeepSeek-V4.1 reads pictures with the engine's own tower (--vision on, the default): no separate reader process.
         # `--vision off` in the config's args, or a pack without a tower, leaves svc.vision None: pictures are refused with the 400 as before.
