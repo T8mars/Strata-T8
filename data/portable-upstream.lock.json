@@ -2,11 +2,11 @@
   "schema": 1,
   "repository": "Niko1221/Strata",
   "source_path": "vendor/strata",
-  "source_commit": "68d642db54d4e41054f74ff09d9d173dbcaa446d",
-  "source_tree": "7c7db661fbd9f8b47aac3c57c60bd94f250fdb35",
-  "stable_tag": "v0.2.30",
-  "stable_commit": "68d642db54d4e41054f74ff09d9d173dbcaa446d",
-  "feed_sha256": "7f8df825587ae65998cfa433cae0bdcaecb000b2e0d87020d2781e29f1d14bcf",
-  "sequence": 155,
-  "overlay_tree": "039fed2f3d696fbfeef05a0bcd09b28a6e15c45d"
+  "source_commit": "5b5df5c206da229f3b68069034b8f85d7eff482b",
+  "source_tree": "af2a7d55eaa8cd43a9e50c6561ea5eb0a14cd20b",
+  "stable_tag": "v0.2.31",
+  "stable_commit": "53f58154dc32c889d34be7ccd2a0985fc4fa97c7",
+  "feed_sha256": "16a9ec40780a95ba131a664d08d490df1fc9cdae60bf602056cc9479bb3aaa25",
+  "sequence": 156,
+  "overlay_tree": "a4c87ae64c05b10b8541457a54de6dee1996db38"
 }
