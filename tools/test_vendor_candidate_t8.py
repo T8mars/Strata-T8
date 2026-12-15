@@ -8,11 +8,37 @@ import sys
 import tempfile
 import unittest
 sys.path[:0]=[str(Path(__file__).resolve().parent),str(Path(__file__).resolve().parents[1])]
-from portable_vendor_sync import append_candidate, LOCK
+from portable_vendor_sync import append_candidate, LOCK, rebase_video
 ROOT=Path(__file__).resolve().parents[1]
 
 
 class VendorTest(unittest.TestCase):
+    def test_video_changes_survive_sync_and_conflicts_fail_closed(self):
+        with tempfile.TemporaryDirectory() as work:
+            p=Path(work)
+            def git(*args):
+                return subprocess.check_output(['git',*args],cwd=p).decode().strip()
+            git('init','-q')
+            git('config','core.autocrlf','false')
+            git('config','user.email','fixture@invalid')
+            git('config','user.name','fixture')
+            name='terminal/serve/server.py'
+            (p/name).parent.mkdir(parents=True)
+            def tree(value):
+                (p/name).write_bytes(value)
+                git('add','.')
+                return git('write-tree')
+            a=tree(b'upstream A\n1\n2\n3\n4\nbase\n')
+            b=tree(b'upstream A\n1\n2\n3\n4\nSQV1\n')
+            c=tree(b'upstream B\n1\n2\n3\n4\nbase\n')
+            self.assertEqual(rebase_video(p,a,b,c)[name],b'upstream B\n1\n2\n3\n4\nSQV1\n')
+            conflict=tree(b'upstream B\n1\n2\n3\n4\nchanged\n')
+            with self.assertRaisesRegex(ValueError,'conflict'):
+                rebase_video(p,a,b,conflict)
+            (p/'unreviewed').write_bytes(b'x')
+            with self.assertRaisesRegex(ValueError,'Unexpected file'):
+                rebase_video(p,a,tree((p/name).read_bytes()),c)
+
     def test_docs_ahead_noop_fail_closed_and_legacy_preservation(self):
         raw=(ROOT/'data/upstream-v0.2.26/strata-feed.json').read_bytes()
         sig=(ROOT/'data/upstream-v0.2.26/strata-feed.json.sig').read_bytes()

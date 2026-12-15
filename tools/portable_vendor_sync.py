@@ -19,6 +19,34 @@ def cmd(root,*args,env=None,input=None):
 
 def g(root,*args,**kw):return cmd(root,*args,**kw).decode().strip()
 
+# The upstream tree is always the unmodified object. Only the reviewed T8
+# video integration is allowed to differ, pinned by its own Git tree ID.
+VIDEO_OVERLAY = frozenset(('engine/src/program/generate.cpp',
+                           'terminal/serve/qwen4_kind.py', 'terminal/serve/server.py'))
+
+
+def rebase_video(root, previous, overlay, incoming):
+    """Apply the released SQV1 delta by three-way merge, never by replacing upstream files."""
+    if previous == overlay:
+        return {}
+    paths = g(root, 'diff', '--no-renames', '--name-only', previous, overlay).splitlines()
+    if not paths or not set(paths) <= VIDEO_OVERLAY:
+        raise ValueError('Unexpected file in the T8 video overlay')
+    result = {}
+    with tempfile.TemporaryDirectory(prefix='strata-video-merge-') as work:
+        inputs = [Path(work)/n for n in ('upstream', 'base', 't8')]
+        for name in paths:
+            for dest, tree in zip(inputs, (incoming, previous, overlay)):
+                if not g(root, 'ls-tree', tree, '--', name).startswith('100644 blob '):
+                    raise ValueError('Missing or non-regular video overlay input: '+name)
+                dest.write_bytes(cmd(root, 'cat-file', 'blob', tree+':'+name))
+            merge = subprocess.run(['git','merge-file','-p',*inputs],cwd=root,capture_output=True)
+            if merge.returncode:
+                raise ValueError('T8 video overlay conflict, manual review needed: '+name)
+            result[name] = merge.stdout
+    return result
+
+
 def append_candidate(root,base,old,src,stable,tag,raw,sig,*,mode):
     try:from .portable_feed_catalog import load_verified
     except ImportError:from portable_feed_catalog import load_verified
@@ -26,7 +54,11 @@ def append_candidate(root,base,old,src,stable,tag,raw,sig,*,mode):
     root=Path(root)
     if old.get('schema')!=1 or old.get('source_path')!='vendor/strata' or old['repository']!='Niko1221/Strata':
         raise ValueError('Unexpected vendor namespace')
-    if g(root,'rev-parse',base+':vendor/strata')!=old['source_tree']:raise ValueError('Local vendor tree is not the locked tree')
+    installed = g(root,'rev-parse',base+':vendor/strata')
+    if installed != old.get('overlay_tree',old['source_tree']):
+        raise ValueError('Local vendor tree is not the locked tree')
+    if old['source_tree'] != g(root, 'rev-parse', old['source_commit']+'^{tree}'):
+        raise ValueError('Upstream tree does not match the locked source')
     if private_paths(root,src):raise ValueError('Upstream includes a private planning path')
     def require_desc(oldid,newid):
         if subprocess.run(['git','merge-base','--is-ancestor',oldid,newid],cwd=root).returncode:
@@ -41,6 +73,7 @@ def append_candidate(root,base,old,src,stable,tag,raw,sig,*,mode):
     if old['stable_tag']==tag and old['stable_commit']!=stable:raise ValueError('Stable tag moved')
     tree=g(root,'rev-parse',src+'^{tree}')
     lock={**old,'source_commit':src,'source_tree':tree,'stable_tag':tag,'stable_commit':stable,'feed_sha256':sha,'sequence':feed['sequence']}
+    merged = rebase_video(root, old['source_tree'], installed, tree)
     if lock==old:return {'changed':False,'upstream_commit':src}
     branch=g(root,'branch','--show-current')
     if not branch.startswith('codex/') or g(root,'status','--porcelain'):
@@ -55,6 +88,11 @@ def append_candidate(root,base,old,src,stable,tag,raw,sig,*,mode):
         def stage(path,data):
             blob=ix('hash-object','-w','--stdin',input=data).decode().strip()
             ix('update-index','--add','--cacheinfo','100644,'+blob+','+path)
+        for name, content in merged.items():
+            stage('vendor/strata/'+name, content)
+        if merged:
+            snapshot=ix('write-tree').decode().strip()
+            lock['overlay_tree']=g(root,'rev-parse',snapshot+':vendor/strata')
         stage(LOCK,(json.dumps(lock,indent=2)+'\n').encode())
         stage('README-UPSTREAM.md',cmd(root,'show',src+':README.md'))
         for name,body in [('strata-feed.json',raw),('strata-feed.json.sig',sig)]:

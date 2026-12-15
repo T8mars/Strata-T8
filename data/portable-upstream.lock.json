@@ -7,5 +7,6 @@
   "stable_tag": "v0.2.30",
   "stable_commit": "68d642db54d4e41054f74ff09d9d173dbcaa446d",
   "feed_sha256": "7f8df825587ae65998cfa433cae0bdcaecb000b2e0d87020d2781e29f1d14bcf",
-  "sequence": 155
+  "sequence": 155,
+  "overlay_tree": "039fed2f3d696fbfeef05a0bcd09b28a6e15c45d"
 }
