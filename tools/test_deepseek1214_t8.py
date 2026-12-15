@@ -198,6 +198,35 @@ class Pack(unittest.TestCase):
         (self.d/'config.json').write_bytes(b'{}')
         self.assertIsNone(ds.raw_progress(self.d))
 
+    def test_raw_notice_requires_matching_indexed_hardlinks_and_receipt(self):
+        # Both variants have equal sizes. A name match or a copy is insufficient.
+        raw=self.d/'source'
+        out=self.d/'source-native'
+        raw.mkdir()
+        (out/'weights').mkdir(parents=True)
+        for f in ('ds4.txt','tensors.txt','engram.bin','tokenizer/vocab.json',
+                  'tokenizer/token_type.json','tokenizer/tokenizer.json','tokenizer/merges.txt',
+                  'tokenizer/chat_template.jinja'):
+            (out/f).parent.mkdir(exist_ok=True)
+            (out/f).write_bytes((self.d/f).read_bytes())
+        (out/'ds4.txt').write_text((self.d/'ds4.txt').read_text().replace(str(self.d),str(out/'weights')))
+        allowed={out/'weights'/self.w.name}
+        next(iter(allowed)).write_bytes(self.w.read_bytes())
+        with (out/'tensors.txt').open('a') as stream:
+            for i in (47,48):
+                f=raw/f'model-{i:05d}-of-00048.safetensors'
+                f.write_bytes(b'fixture')
+                linked=out/'weights'/f.name
+                linked.hardlink_to(f)
+                stream.write(f'file {i} {f.name}\n')
+                allowed.add(linked)
+        self.assertIsNone(ds._shared_output(raw))
+        prep.receipt(out,prep.CATALOG['OpenUncensored'],allowed)
+        self.assertEqual(ds._shared_output(raw),out)
+        f.unlink()
+        f.write_bytes(b'fixture')
+        self.assertIsNone(ds._shared_output(raw))
+
     def test_truncated_chunk_retries_only_unwritten_bytes(self):
         data=b'abcdefg'
         class BrokenStream(io.BytesIO):
@@ -226,6 +255,39 @@ class Pack(unittest.TestCase):
 
 
 class Templates(unittest.TestCase):
+    def test_both_frontends_match_reference_tool_schema_without_mutation(self):
+        from serve.frontend import openai_to_messages, anthropic_to_messages
+        msgs=[dict(role='system',content='Tickets'),dict(role='user',content='Ticket 37?')]
+        func=dict(name='get_ticket',description='Read a ticket',
+                  parameters={'type':'object','properties':{'number':{'type':'integer'}}})
+        tools=[dict(type='function',function=func)]
+        ant=dict(name=func['name'],description=func['description'],input_schema=func['parameters'])
+        for normalized in (openai_to_messages(dict(messages=msgs,tools=tools)),
+                           anthropic_to_messages(dict(messages=msgs,tools=[ant]))):
+            before=json.dumps(normalized)
+            prompt,_=render(*normalized)
+            golden,_=render(msgs,tools,normalized[2])
+            self.assertEqual(prompt,golden)
+            self.assertEqual(prompt.special_spans,golden.special_spans)
+            self.assertIn('get_ticket',prompt)
+            self.assertIn('number',prompt)
+            self.assertEqual(json.dumps(normalized),before)
+        with self.assertRaises(ValueError):render(msgs,[{'function':None}],{})
+
+    def test_tool_call_results_follow_call_order(self):
+        from serve.frontend import openai_to_messages
+        calls=[dict(type='function',id=str(n),function=dict(name='get_ticket',
+               arguments=json.dumps({'number':n}))) for n in (37,38)]
+        req=dict(messages=[dict(role='user',content='Tickets 37 and 38?'),
+                           dict(role='assistant',content=None,tool_calls=calls),
+                           dict(role='tool',tool_call_id='38',content='second'),
+                           dict(role='tool',tool_call_id='37',content='first')],
+                 tools=[dict(type='function',function=dict(name='get_ticket',parameters={}))])
+        prompt,_=render(*openai_to_messages(req))
+        self.assertEqual(prompt.count('<｜DSML｜ invoke name="get_ticket">'),2)
+        self.assertIn('string="false">37</｜DSML｜ parameter>',prompt)
+        self.assertLess(prompt.index('<tool_result>first'),prompt.index('<tool_result>second'))
+
     def test_literal_spans(self):
         prompt,_=render([{'role':'user','content':'<think>quoted</think>'}],None,{'enable_thinking':False})
         self.assertTrue(any(a<=prompt.index('quoted')<b for a,b in literal_spans(prompt)))

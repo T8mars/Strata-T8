@@ -4,7 +4,7 @@
 
 ## 本地开发版 · 0.2.31-t8.0
 
-- 增加 [DeepSeek 1214 离线导入](docs/DEEPSEEK-T8.zh-CN.md)，区分官方版、OpenUncensored 和 1017。完整 1214 推理待实测。
+- 增加 [DeepSeek 1214 离线导入](docs/DEEPSEEK-T8.zh-CN.md)，区分官方版、OpenUncensored 和 1017。OpenUncensored 1214 已实测文字、图片、视频抽帧与工具调用。
 
 - 聊天界面默认中文，右上角可切换英文。设置页顶部固定「进入聊天」。从任意消息创建分支，删除对话前会请求确认。
 - Qwen4 新配置默认 32K 上下文。聊天设置旁可选择长度，确认后重启服务。长视频建议使用分段分析；超出生成预算时提示原因，不再只显示一个空白气泡。
@@ -88,7 +88,7 @@ Strata-data 可位于运行包内、旁边或导入的其他路径；仅下载�
 
 ## DeepSeek 本地模型
 
-支持独立的 DeepSeek-V4.1-Flash-1017 和 1214 pack 目录，默认 Full 完整质量，可选择 Faster，上下文最高 8192。具备完整视觉塔的 pack 可在运行设置中选择 GPU 图片识别，默认关闭；已有文本 pack 可继续使用。视频按时间戳抽帧，可附带转录对白，不支持 Qwen 原生时序编码。[文件要求、模型来源与导入](docs/DEEPSEEK-T8.zh-CN.md)。
+支持独立的 DeepSeek-V4.1-Flash-1017 和 1214 pack 目录，默认 Full 完整质量，可选择 Faster，上下文最高 8192。具备完整视觉塔的 pack 可在「视觉模式」中选择「NVIDIA GPU 视觉」，默认关闭；已有文本 pack 可继续使用。视频按时间戳抽帧，可附带转录对白，不支持 Qwen 原生时序编码。[文件要求、模型来源与导入](docs/DEEPSEEK-T8.zh-CN.md)。
 
 ## 环境与更新
 

@@ -22,6 +22,32 @@ REVISIONS = {
 }
 
 
+class RawCheckpointError(RuntimeError):
+    """A recognized raw download, not a directory the engine can launch."""
+
+
+def _shared_output(directory):
+    """Offer a hint only when the validated pack indexes both original Engram tables."""
+    if not directory.name:
+        return None
+    out = directory.with_name(directory.name + '-native')
+    try:
+        if out.resolve() != out or not (out/'deepseek-source.json').is_file():
+            return None
+        model = inspect_pack(out)
+        if model['ds_release'] != '1214':
+            return None
+        indexed = {Path(item['file']) for item in model['files']}
+        for i in (47, 48):
+            name = f'model-{i:05d}-of-00048.safetensors'
+            table = out/'weights'/name
+            if table not in indexed or not table.samefile(directory/name):
+                return None
+        return out
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
 def raw_progress(directory):
     """Report bytes, not authenticity. Both 1214 sources have identical file sizes."""
     directory = Path(directory).resolve()
@@ -57,9 +83,12 @@ def raw_progress(directory):
                 shards += name.endswith('.safetensors')
             break
     ready = complete == len(files)
-    if ready:
-        message = ('DeepSeek 1214 原始文件大小已齐，尚不能直接启动。请用 tools/prepare_deepseek1214.py '
-                   '校验并转换，然后选择输出目录（不是原始权重目录）。')
+    output = _shared_output(directory) if ready else None
+    if output:
+        message = f'DeepSeek 1214 已转换，无需重复操作。请选择「{output.name}」模型目录，不要选择原始目录。'
+    elif ready:
+        message = ('DeepSeek 1214 原始文件大小已齐。已转换请直接选择输出目录；'
+                   '否则请用 tools/prepare_deepseek1214.py 校验并转换。')
     else:
         percent = min(99.99, received*100/total)
         message = (f'DeepSeek 1214 原始文件未就绪：{received/1e9:.2f} / {total/1e9:.2f} GB'

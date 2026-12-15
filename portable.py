@@ -214,10 +214,10 @@ def model_delivery(data):
     path = data/'portable-model.json'
     if not path.is_file():
         if (data/'model.safetensors.index.json').is_file() and (data/'config.json').is_file():
-            from tools.portable_deepseek import raw_progress
+            from tools.portable_deepseek import RawCheckpointError, raw_progress
             progress = raw_progress(data)
             if progress:
-                raise RuntimeError(progress['message'])
+                raise RawCheckpointError(progress['message'])
         if next(data.glob('DeepSeek-V4.1-Flash-1214*.gguf'),None):
             raise RuntimeError('1214 GGUF 请先用 tools/prepare_deepseek1214.py 生成索引，然后选择输出目录。无需复制 GGUF。')
         from tools.portable_shape_models import inspect as inspect_shape

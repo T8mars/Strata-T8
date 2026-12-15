@@ -142,6 +142,9 @@ def model_summary(data, portable):
     try:
         model = portable.model_delivery(path)
     except (OSError, ValueError, RuntimeError, RecursionError) as error:
+        from tools.portable_deepseek import RawCheckpointError
+        if isinstance(error, RawCheckpointError):
+            raise SetupError(str(error)) from error
         if not (path/'portable-model.json').is_file() and not (path/'ds4.txt').is_file() and 'Model delivery missing' in str(error):
             raise SetupError('未找到完整模型。请选择 Strata-data 根目录，或直接选择含完整新版 GGUF/.strata 模型文件的文件夹。') from error
         raise SetupError(f'模型文件不完整或不兼容：{error}') from error

@@ -7,7 +7,14 @@ def render(messages, tools, kwargs):
     if tools:
         if not turns or turns[0].get('role')!='system':
             turns.insert(0,{'role':'system','content':''})
-        turns[0]={**turns[0],'tools':tools}
+        # Both API frontends flatten definitions for the shared parser. The
+        # 1214 encoder expects OpenAI envelopes; keep native callers intact.
+        definitions = []
+        for tool in tools:
+            if not isinstance(tool, dict) or not isinstance(tool.get('function', tool), dict):
+                raise ValueError('Invalid DeepSeek 1214 tool definition')
+            definitions.append(tool if 'function' in tool else {'type':'function', 'function':tool})
+        turns[0]={**turns[0],'tools':definitions}
     effort=kwargs.get('reasoning_effort')
     # 1214 names only low / high / max. Preserve OpenAI medium on its numeric scale.
     if effort=='medium':effort=62
