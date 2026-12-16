@@ -58,3 +58,5 @@ tools/vision/strata_vision.cpp text eol=lf
 # Release manifests are signed over their exact wire bytes, not Git's native line endings.
 data/upstream-*/strata-feed.json binary
 data/upstream-*/strata-feed.json.sig binary
+# Preserve the CRLF blob in the frozen vendor tree; the global CSS rule would rewrite it.
+vendor/strata/app/host/src/styles/engine-tab.css -text

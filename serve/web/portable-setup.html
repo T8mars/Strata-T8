@@ -28,10 +28,11 @@
           <p id="running-notice" class="running-notice" hidden>点击下方其他模型卡片即可自动停止当前服务并切换。正在生成的回答会中断。</p>
           <label for="model-path">模型目录</label>
           <div class="path-row"><input id="model-path" name="path" type="text" placeholder="例如 E:\Strata-data" autocomplete="off" spellcheck="false" required><button type="button" id="browse" class="button secondary">选择文件夹</button></div>
-          <p class="field-help">选择完整的 <strong>Strata-data</strong> 文件夹，或点击下方模型卡片，程序会检查模型和辅助文件。</p>
-          <div class="directory-actions"><button type="button" id="check" class="text-button">检查目录</button><button type="button" id="scan" class="text-button">发现本机模型</button></div>
+          <p class="field-help">选择模型根目录或点击下方模型卡片。DeepSeek 1214 也可选 <strong>weights</strong> 文件夹或直接选择包内的主 GGUF，支持任意盘符。</p>
+          <div class="directory-actions"><button type="button" id="check" class="text-button">检查目录</button><button type="button" id="scan" class="text-button">发现本机模型</button><button type="button" id="browse-deepseek" class="text-button" hidden>选择 DeepSeek 1214 GGUF</button></div>
           <div id="candidates" class="candidates" hidden aria-label="本机发现的模型"></div>
           <section id="deepseek-options" class="media-options" hidden>
+            <p id="ds-components" class="field-help" role="status" hidden></p>
             <label for="deepseek-speed">DeepSeek 推理速度</label>
             <select id="deepseek-speed" aria-describedby="deepseek-hint">
               <option value="full">完整质量 · Full · 6 个专家（默认）</option>

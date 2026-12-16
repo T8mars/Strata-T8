@@ -183,7 +183,8 @@ def configured_engine(config, system=None):
 
 def data_path(requested=None):
     if requested:
-        return Path(requested).expanduser().resolve()
+        from tools.portable_deepseek import selected_root
+        return selected_root(requested)
     if STATE.exists():
         saved = read_state().get('portable_data_dir')
         if saved:

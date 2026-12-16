@@ -40,6 +40,76 @@ class Pack(unittest.TestCase):
     def issue(self,provider='OpenUncensored'):
         prep.receipt(self.d,prep.CATALOG[provider],{self.w})
 
+    def test_move_native_pack_and_optional_sidecars(self):
+        import portable, shutil
+        from serve import portable_ui
+        d=self.d
+        weights=d/'weights'
+        weights.mkdir()
+        main=self.w.rename(weights/'OpenUncensored-1214.gguf')
+        tables=[weights/f'model-000{i}-of-00048.safetensors' for i in (47,48)]
+        draft=d/'draft/dspark.bin'
+        vision=d/'vision/vision.bin'
+        for f in [*tables, draft, vision]:
+            f.parent.mkdir(exist_ok=True)
+            f.write_bytes(b'fixture'*100)
+        geo=(d/'ds4.txt').read_text().replace('model_dir '+str(d),'model_dir '+str(weights))
+        geo+='vision.num_hidden_layers 32\nimage_token_id 1\ndspark_block_size 5\ncompress_ratios '+','.join(['0']*43)+'\n'
+        (d/'ds4.txt').write_text(geo,encoding='utf8')
+        raw=(d/'tensors.txt').read_text().splitlines()[1:]
+        lines=['file 0 '+main.name,'file 1 '+tables[0].name,'file 2 '+tables[1].name,
+               'file 3 ../draft/dspark.bin','file 4 ../vision/vision.bin']
+        lines += [t.replace('F32 0 ', 'F32 1 ') if 'layers.1.engram' in t else
+                  t.replace('F32 0 ', 'F32 2 ') if 'layers.14.engram' in t else t for t in raw]
+        lines += [f't mtp.{i}.attn.wq_a.weight F32 3 0 4 1' for i in range(3)]
+        lines += ['t mtp.0.main_proj.weight F32 3 0 4 1','t vision.t F32 4 0 4 1',
+                  't aligner.t F32 4 0 4 1','t layers.1.ffn.gate.bias_vl F32 4 0 4 1']
+        (d/'tensors.txt').write_text('\n'.join(lines)+'\n')
+        prep.receipt(d,prep.CATALOG['OpenUncensored'],{main,*tables,draft,vision})
+        with tempfile.TemporaryDirectory() as temp:
+            moved=Path(temp).resolve()/'其他盘 1214'
+            shutil.copytree(d,moved)
+            app=Path(temp).resolve()/'app'
+            (app/'engine-dsv41').mkdir(parents=True)
+            (app/'engine-dsv41/strata-dsv41.exe').touch()
+            original=ds.pack_digest(moved)
+            gguf=moved/'weights'/main.name
+            with patch.object(portable,'ROOT',app), patch.object(ds,'check_hardware',return_value={'arch':89}):
+                for selected in (moved,gguf.parent,gguf):
+                    self.assertEqual(ds.selected_root(selected),moved)
+                    self.assertEqual(portable_ui.model_summary(str(selected),portable)['path'],str(moved))
+                extra=gguf.with_name('unrelated.gguf')
+                extra.touch()
+                self.assertNotEqual(ds.selected_root(extra),moved)
+                self.assertFalse(ds._cache(app).exists())
+                prev=None
+                for missing in ((),('draft',),('vision',),('vision','draft')):
+                    for part in missing:(moved/part).rename(moved/(part+'.saved'))
+                    model=ds.inspect_pack(moved)
+                    self.assertEqual(model['vision_available'],'vision' not in missing)
+                    self.assertEqual(model['dspark_available'],'draft' not in missing)
+                    self.assertTrue(all(Path(f['file']).is_relative_to(moved) for f in model['files']))
+                    _,cfg=ds.build_config(portable,gguf,vision='gpu' if model['vision_available'] else 'no',speed='full')
+                    self.assertTrue(ds.matches_config(model,cfg))
+                    if prev:self.assertFalse(ds.matches_config(model,prev))
+                    prev=cfg
+                    view=Path(ds._option(cfg['args'],'--pack'))
+                    self.assertIn(str(moved/'weights'),(view/'ds4.txt').read_text('utf8'))
+                    header=(view/'tensors.txt').read_text('utf8')
+                    self.assertEqual(sum(line.startswith('file ') for line in header.splitlines()),5-len(missing))
+                    if missing==('draft',):
+                        self.assertIn('file 3 ../vision/vision.bin',header)
+                        self.assertIn('t vision.t F32 3 ',header)
+                    self.assertEqual(ds.pack_digest(moved),original)
+                    for part in missing:(moved/(part+'.saved')).rename(moved/part)
+                for f in [main,*tables]:
+                    copy=moved/'weights'/f.name
+                    copy.unlink()
+                    with self.assertRaisesRegex(RuntimeError,f.name):ds.inspect_pack(moved)
+                    shutil.copy2(f,copy)
+                (moved/'vision/vision.bin').write_bytes(b'wrong')
+                with self.assertRaisesRegex(RuntimeError,'pack changed'):ds.inspect_pack(moved)
+
     def test_exact_source_and_distinct_names(self):
         with self.assertRaisesRegex(RuntimeError,'verify source'):ds.inspect_pack(self.d)
         self.issue()

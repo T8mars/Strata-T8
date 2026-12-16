@@ -366,6 +366,28 @@ function setupPage(legacy=false, invalid=false, family='qwen') {
   vm.runInContext(script,context); vm.runInContext('render('+JSON.stringify(current)+')',context);
   return {nodes,calls,navigations,context,run:code=>vm.runInContext(code,context)};
 }
+test('1214 file selection resolves its pack and waits for the choice of GPU pictures before importing',async()=>{
+  const ui=setupPage(), prior=ui.context.fetch, root='F:/移动模型';
+  const model={path:root,label:'DeepSeek 1214',family:'deepseek41',local_weights:true,vision_available:true,dspark_available:false};
+  ui.context.fetch=async(url,options)=>{
+    if(url==='/api/browse-deepseek')return {ok:true,json:async()=>({path:root+'/weights/OpenUncensored-1214.gguf'})};
+    if(url==='/api/check')return {ok:true,json:async()=>({model})};
+    return prior(url,options);
+  };
+  await ui.nodes['browse-deepseek'].onclick();
+  assert.equal(ui.nodes['model-path'].value,root);
+  assert.equal(ui.calls.filter(c=>c.url==='/api/import').length,0);
+  assert.equal(ui.nodes['dspark-mode'].disabled,true);
+  assert.equal(ui.nodes['mode-native'].hidden,true);
+  assert.equal(ui.nodes['mode-frames'].disabled,false);
+  ui.nodes['mode-frames'].onclick();
+  assert.equal(ui.nodes.vision.value,'gpu');
+  await ui.run('importSelectedModel()');
+  const saved=ui.calls.find(c=>c.url==='/api/import').body;
+  assert.equal(saved.path,root);assert.equal(saved.vision,'gpu');assert.equal(saved.native_video,false);
+  ui.run("applyModelCapabilities({family:'deepseek41',vision_available:false})");
+  assert.equal(ui.nodes.vision.value,'no');assert.equal(ui.nodes['mode-frames'].disabled,true);
+});
 test('setup form follows the actual switched API port and the next model uses it', async () => {
   const ui=setupPage();
   ui.run("render({...state, defaults:{...state.defaults,port:8081},chat_url:'http://127.0.0.1:8081/'})");

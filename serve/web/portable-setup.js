@@ -43,6 +43,7 @@ function clearError() { $("error-box").hidden = true; }
 function resetModelCheck() {
   modelCheckSerial++;
   $('check-result').hidden = true;
+  if ($('ds-components')) $('ds-components').hidden = true;
   renderCheckedModelId();
   clearError();
 }
@@ -167,6 +168,7 @@ function render(current) {
     $('deepseek-speed').value = d.speed || 'full';
     if (current.model) applyModelCapabilities(current.model);
     $("browse").hidden = !current.folder_picker;
+    if ($('browse-deepseek')) $('browse-deepseek').hidden = !current.folder_picker;
     $("download-path").value = d.path || "";
     $('api-scope').value = confirmedScope = current.network?.scope === 'lan' ? 'lan' : 'local';
     if (current.configuration_error && !current.job.error) {
@@ -200,7 +202,7 @@ function render(current) {
   $('clear-network-key').disabled = blocked || $('api-scope').value === 'lan';
   $('network-key-status').textContent = current.network?.api_key_configured ? '已有密钥；页面不回显。留空保留，填写新值则替换。' : '尚未设置密钥。局域网模式必须先设置。';
   for (const id of ["model-path", "browse", "check", "scan", "port", "context", "backend", "vision", "native-video", "deepseek-speed", "save"]) $(id).disabled = blocked;
-  for (const id of ['runtime-lane', 'q4-mtp', 'q4-loop', 'shape-archive']) if ($(id)) $(id).disabled = blocked;
+  for (const id of ['runtime-lane', 'q4-mtp', 'q4-loop', 'shape-archive', 'browse-deepseek']) if ($(id)) $(id).disabled = blocked;
   syncVisionControls();
   for (const id of ["download-path", "download-consent", "prepare"]) $(id).disabled = blocked || current.running;
   for (const cls of ['.candidate-select', '.candidate-turbo'])
@@ -330,7 +332,12 @@ async function scan() {
     const result = await api("/api/models");
     if (serial !== scanSerial) return;
     const container = $("candidates"); container.replaceChildren(); container.hidden = false;
-    if (!result.models.length && !result.pending?.length) { container.textContent = "未在程序附近发现完整模型，请选择模型所在文件夹。"; return; }
+    container.dataset.empty = String(!result.models.length && !result.pending?.length);
+    if (container.dataset.empty === 'true') {
+      container.hidden = !!checkedModelPath;
+      container.textContent = '未在程序附近发现完整模型，请选择模型所在文件夹。';
+      return;
+    }
     let index = 0;
     for (const model of result.models) {
       const card = document.createElement('div'); card.className = 'candidate'; card.dataset.path = model.path;
@@ -419,8 +426,11 @@ async function check() {
     const {model} = await api("/api/check", {path: requested});
     if (!fresh()) return false;
     $("model-path").value = model.path;
+    if ($('candidates').dataset.empty === 'true') $('candidates').hidden = true;
     applyModelCapabilities(model); markSelectedModel(); renderCheckedModelId(model);
-    $("check-result").textContent = "检查通过 · " + model.label + (model.text_only ? " · 当前目录仅支持文本；使用视觉需添加与此模型匹配的投影器" : " · 模型与辅助文件完整") + (model.vision_issue ? " · " + model.vision_issue : "");
+    $("check-result").textContent = model.local_weights
+      ? "已定位模型包 · " + model.path + "。选好推理速度和图片与视频模式后，点击下方保存。"
+      : "检查通过 · " + model.label + (model.text_only ? " · 当前目录仅支持文本；使用视觉需添加与此模型匹配的投影器" : " · 模型与辅助文件完整") + (model.vision_issue ? " · " + model.vision_issue : "");
     $("check-result").hidden = false;
     return true;
   } catch (e) {
@@ -430,13 +440,13 @@ async function check() {
 }
 // Keep one source of truth for both the quick choices and the import payload.
 function selectMediaMode(mode) {
-  $('vision').value = mode === 'text' ? 'no' : 'cpu';
+  $('vision').value = mode === 'text' ? 'no' : selectedFamily === 'deepseek41' ? 'gpu' : 'cpu';
   $('native-video').checked = mode === 'native';
 }
 for (const mode of ['text', 'frames', 'native']) {
   const button = $('mode-' + mode);
   if (button) button.onclick = () => {
-    if (button.disabled || !q4Temporal) return;
+    if (button.disabled || (!q4Temporal && (selectedFamily !== 'deepseek41' || mode === 'native'))) return;
     selectMediaMode(mode);
     syncVisionControls();
   };
@@ -447,15 +457,22 @@ function renderMediaOptions(available, canUseNative) {
   const text = !available || $('vision').value === 'no';
   const mode = text ? 'text' : $('native-video').checked ? 'native' : 'frames';
   const locked = choosing || networkPosting || setupJobBusy(state);
-  $('q4-modes').hidden = !q4Temporal;
-  $('vision-manual').hidden = q4Temporal || (shapeSelected && !available);
+  const deepseek = selectedFamily === 'deepseek41';
+  $('q4-modes').hidden = !q4Temporal && !deepseek;
+  $('mode-native').hidden = deepseek;
+  $('vision-manual').hidden = deepseek || q4Temporal || (shapeSelected && !available);
   for (const id of ['text', 'frames', 'native']) {
     const button = $('mode-' + id);
     button.setAttribute('aria-pressed', String(mode === id));
-    button.disabled = locked || !q4Temporal || (id === 'native' && !canUseNative);
+    button.disabled = locked || (!q4Temporal && !deepseek) ||
+      (id === 'frames' && !available) || (id === 'native' && !canUseNative);
   }
   note.dataset.warning = String(text);
   if (!selectedFamily) note.textContent = '请先选择模型，或点击「检查目录」查看它支持的模式。';
+  else if (deepseek) note.textContent = !available
+    ? '当前为仅文本。使用配套视觉塔或还原包内 vision/vision.bin 后点「检查目录」。'
+    : text ? '当前仅文本。点击「图片和视频」启用 NVIDIA GPU 视觉，再保存。'
+      : '已选择 GPU 视觉：支持图片与带时间戳的视频抽帧，不是 Qwen 原生时序编码。保存后生效。';
   else if (!available) note.textContent = shapeSelected
     ? '此目录目前只能进行文字对话。请使用支持视觉的模型，并把匹配的 mmproj 视觉文件放在模型目录后重新检查。'
     : '当前模型或显卡配置未启用视觉，不能分析图片或视频。';
@@ -465,10 +482,7 @@ function renderMediaOptions(available, canUseNative) {
       : '支持图片和抽帧视频，使用 CPU 视觉。需要分析连续动作时可选「原生视频」。';
     note.textContent = hint + (canUseNative ? '' : '原生视频需选择 NVIDIA 显卡。') + ' 修改后点击下方「' +
       (state?.running ? '保存并切换模型' : '保存并进入') + '」生效。';
-  } else if (selectedFamily === 'deepseek41') note.textContent = modelHasVision
-      ? '选择 NVIDIA GPU 视觉后可分析图片、按时间戳抽帧的视频。DeepSeek 不支持 Qwen 原生视频编码。'
-      : '此 DeepSeek 包只有文本。请用匹配的 1214 或 1017 视觉塔重新导入，二者不能混用。';
-  else note.textContent = text ? '仅文本不能分析图片或视频。请选择可用的视觉模式，保存后生效。'
+  } else note.textContent = text ? '仅文本不能分析图片或视频。请选择可用的视觉模式，保存后生效。'
     : '选择视觉模式后请保存。是否支持视频取决于当前模型和引擎。';
 }
 function syncVisionControls() {
@@ -523,6 +537,13 @@ $('deepseek-speed').onchange = () => {
 function applyModelCapabilities(model) {
   modelHasVision = !!model.vision_available;
   $('deepseek-options').hidden = model.family !== 'deepseek41';
+  const parts = $('ds-components');
+  if (parts) {
+    parts.hidden = !model.local_weights;
+    parts.textContent = model.local_weights ? '当前目录 · 主模型与 Engram 已就绪 ｜ 视觉：' +
+      (model.vision_available ? '可用' : '未安装（可选）') + ' ｜ DSpark：' +
+      (model.dspark_available ? '可用' : '未安装（可选，放入 draft/dspark.bin 后重新检查）') : '';
+  }
   if (model.family === 'deepseek41') {
     if ($('dspark-mode')) $('dspark-mode').disabled = !model.dspark_available;
     const turbo = !!(model.dspark_available && model.turbo_available);
@@ -540,7 +561,7 @@ function applyModelCapabilities(model) {
     }
     $('context').value = String(Math.min(Number($('context').value) || 8192, 8192));
     // Preserve an existing DeepSeek GPU tower, but never inherit Qwen's reader on a switch.
-    if (!modelHasVision || (initialized && selectedFamily !== 'deepseek41') || $('vision').value === 'cpu') $('vision').value = 'no';
+    if (!modelHasVision || (initialized && selectedFamily !== 'deepseek41') || $('vision').value !== 'gpu') $('vision').value = 'no';
     $('native-video').checked = false; $('backend').value = 'cuda';
   } else if (selectedFamily === 'deepseek41') {
     const saved = qwenSettings || {context:'32768', vision:state?.vision_available ? 'auto' : 'no', native:false, backend:'auto'};
@@ -586,13 +607,18 @@ function applyModelCapabilities(model) {
 }
 $("model-path").oninput = () => { resetModelCheck(); markSelectedModel(); };
 $("scan").onclick = scan; $("check").onclick = check;
-$("browse").onclick = async () => {
+async function browseModel(gguf) {
+  if (choosing || networkPosting || setupJobBusy(state)) return;
   clearError(); choosing = true; if (state) render(state); let selected = false;
-  try { const result = await api('/api/browse', {}); if (result.path) { resetModelCheck(); $("model-path").value = result.path; markSelectedModel(); selected = await check(); } }
+  try { const result = await api(gguf ? '/api/browse-deepseek' : '/api/browse', {}); if (result.path) { resetModelCheck(); $("model-path").value = result.path; markSelectedModel(); selected = await check(); } }
   catch (e) { fail(e); }
   finally { choosing = false; if (state) render(state); }
-  if (selected) await importSelectedModel();
-};
+  // Do not stop a running model until users have chosen the 1214 components and saved.
+  if (selected && selectedFamily !== 'deepseek41') await importSelectedModel();
+  else if (selected) $('deepseek-speed').focus();
+}
+$('browse').onclick = () => browseModel(false);
+if ($('browse-deepseek')) $('browse-deepseek').onclick = () => browseModel(true);
 $("backend").onchange = () => {
   if ($("backend").value === "hip") { $("vision").value = "no"; $("native-video").checked = false; }
   syncVisionControls();

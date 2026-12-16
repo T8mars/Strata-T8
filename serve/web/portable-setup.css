@@ -34,6 +34,9 @@ html { scroll-padding-top: 90px; }
 .media-options { margin-top: 18px; padding: 16px; border: 1px solid #d5e4df; border-radius: 10px; }
 .media-options:target { outline: 2px solid #0b756f; }
 .media-options h3 { font-size: 15px; margin: 0 0 10px; }
+.directory-actions { flex-wrap: wrap; row-gap: 8px; }
+.directory-actions button { white-space: nowrap; }
+#q4-modes:has(#mode-native[hidden]) { grid-template-columns: 1fr 1fr; }
 #q4-modes { display: grid; grid-template-columns: 1fr 1.25fr 1fr; gap: 6px; }
 #q4-modes button { min-height: 42px; padding: 6px; font: inherit; font-size: 13px; border: 1px solid #c7d9d4; border-radius: 7px; background: white; color: #23433d; cursor: pointer; }
 #q4-modes button[aria-pressed="true"] { background: #0b756f; color: #fff; border-color: #0b756f; font-weight: 600; }

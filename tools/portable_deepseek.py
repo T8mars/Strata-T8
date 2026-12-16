@@ -109,7 +109,7 @@ def pack_digest(directory):
     return h.hexdigest()
 
 
-def pack_identity(directory, files, tensors, geometry):
+def pack_identity(directory, files, tensors, geometry, omitted=()):
     names = [p.name.lower() for p,_ in files.values()]
     path = directory/'deepseek-source.json'
     template = small_text(directory/'tokenizer/chat_template.jinja',1024*1024)
@@ -125,7 +125,9 @@ def pack_identity(directory, files, tensors, geometry):
     source=record.get('repository') if isinstance(record,dict) else None
     if (not isinstance(source,str) or source not in REVISIONS or record.get('revision')!=REVISIONS[source]
             or record.get('schema')!=1 or record.get('index')!=pack_digest(directory)
-            or record.get('files')!=[[p.name,s,p.stat().st_mtime_ns] for p,s in files.values()]):
+            or not isinstance(record.get('files'),list)
+            or [row for i,row in enumerate(record['files']) if i not in omitted]
+               !=[[p.name,s,p.stat().st_mtime_ns] for p,s in files.values()]):
         raise RuntimeError('DeepSeek 1214 pack changed or unknown source; re-import the original weights')
     required={'head.weight','norm.weight','layers.1.engram.embed.weight','layers.14.engram.embed.weight'}
     required.update(f'layers.{i}.attn_norm.weight' for i in range(40))
@@ -135,9 +137,152 @@ def pack_identity(directory, files, tensors, geometry):
     return '1214','deepseek-v4.1-flash-1214'+suffix
 
 
-def inspect_pack(directory):
+def selected_root(selection):
+    """Map a selected weight back to its own prepared pack, never a sibling model."""
+    path = Path(selection).expanduser().resolve()
+    folder = path.parent if path.suffix.lower() == '.gguf' and path.is_file() else path
+    if folder.name.lower() != 'weights':
+        return path
+    root = folder.parent
+    if not (root/'ds4.txt').is_file() or not (root/'deepseek-source.json').is_file():
+        return path
+    try:
+        headers = small_text(root/'tensors.txt').splitlines()
+    except (OSError, UnicodeError, RuntimeError):
+        return path
+    if path != folder and not any(line.startswith('file ') and line.split(None, 2)[-1] == path.name
+                                  for line in headers):
+        return path
+    return root
+
+
+_OPTIONAL = {'../vision/vision.bin': 'vision', '../draft/dspark.bin': 'draft'}
+_AUX = ('engram.bin', 'tokenizer/vocab.json', 'tokenizer/merges.txt',
+        'tokenizer/token_type.json', 'tokenizer/tokenizer.json', 'tokenizer/chat_template.jinja')
+
+
+def _local_index(directory, geometry, lines):
+    """The converter owns weights/ in native packs. Never fall back to the author's drive."""
+    names = [line.split(None, 2)[-1] for line in lines if line.startswith('file ')]
+    if (not (directory/'deepseek-source.json').is_file() or
+            geometry.get('model_dir','').replace('\\','/').rstrip('/').split('/')[-1].lower() != 'weights'
+            or not names or not re.fullmatch(r'(?:OpenUncensored|deepseek-ai)-1214(?:-\d+-of-\d+)?\.gguf',names[0])):
+        return None
+    receipt = json.loads(small_text(directory/'deepseek-source.json',65536))
+    rows = receipt.get('files') if isinstance(receipt,dict) else None
+    if (not isinstance(rows,list) or len(rows)!=len(names) or receipt.get('index')!=pack_digest(directory)
+            or len(set(names))!=len(names)):
+        raise RuntimeError('DeepSeek 1214 pack changed: 请恢复原始索引文件。')
+    base = directory/'weights'
+    missing, omitted = [], set()
+    for i, (name,row) in enumerate(zip(names,rows)):
+        rel = name.replace('\\','/')
+        role = _OPTIONAL.get(rel)
+        if not role and not re.fullmatch(r'[A-Za-z0-9_.-]+\.(?:gguf|safetensors)', rel):
+            # Existing imports may explicitly reference an external projector or drafter.
+            # Only the original verified installation may use that legacy layout.
+            if Path(geometry['model_dir']) == base:
+                return None
+            raise RuntimeError('原包引用外部配套文件，不能自动迁移。请使用配套文件重新导入。')
+        file = directory/rel[3:] if role else base/rel
+        if file.resolve()!=file or not isinstance(row,list) or len(row)!=3 or row[0]!=file.name:
+            raise RuntimeError('DeepSeek 1214 pack changed: '+name)
+        if not file.exists():
+            if role:
+                omitted.add(i)
+            else:
+                missing.append(('Engram' if name.endswith('.safetensors') else '主模型')+'：'+file.name)
+        elif not file.is_file() or file.stat().st_size!=row[1] or file.stat().st_mtime_ns!=row[2]:
+            raise RuntimeError('DeepSeek 1214 pack changed: 文件大小或修改时间不匹配：'+file.name+'。请保留原始文件时间重新解压。')
+    if missing:
+        raise RuntimeError('所选模型包的 weights 目录缺少必需文件：'+'；'.join(missing))
+    roles = {_OPTIONAL[names[i].replace('\\','/')] for i in omitted}
+    # Renumber both the file table and tensor references (e.g. vision after removing draft).
+    mapping = {i:j for j,i in enumerate(i for i in range(len(names)) if i not in omitted)}
+    result = []
+    for line in lines:
+        fields = line.split()
+        if not fields:
+            continue
+        pos = 1 if fields[0]=='file' else 3
+        if len(fields)<=pos or not fields[pos].isdecimal():
+            raise RuntimeError('Invalid DeepSeek 1214 index')
+        idx = int(fields[pos])
+        if idx in omitted:
+            if fields[0]=='t':
+                role = _OPTIONAL[names[idx].replace('\\','/')]
+                if not (fields[1].startswith('mtp.') if role=='draft' else
+                        fields[1].startswith(('vision.', 'aligner.', 'image_')) or fields[1].endswith('.bias_vl')):
+                    raise RuntimeError('Cannot omit a required DeepSeek tensor')
+            continue
+        if idx not in mapping:
+            raise RuntimeError('Invalid DeepSeek 1214 file number')
+        fields[pos] = str(mapping[idx])
+        result.append(' '.join(fields))
+    if 'draft' in roles:
+        for key in list(geometry):
+            if key.startswith('dspark_'):
+                del geometry[key]
+        geometry['compress_ratios'] = ','.join(geometry.get('compress_ratios','').split(',')[:40])
+    if 'vision' in roles:
+        for key in list(geometry):
+            if key.startswith('vision.') or key == 'image_token_id':
+                del geometry[key]
+    remap = bool(roles) or Path(geometry['model_dir']) != base
+    geometry['model_dir'] = str(base)
+    return result, omitted, remap
+
+
+def _projected_pack(directory, geometry, lines, cache=None):
+    """Build a tiny, immutable launch index. Do not change the source receipt or link any weights."""
+    blob = {'ds4.txt': ''.join(f'{k} {v}\n' for k,v in geometry.items()).encode(),
+            'tensors.txt': ('\n'.join(lines)+'\n').encode()}
+    digest = hashlib.sha256()
+    for name in ('ds4.txt','tensors.txt',*_AUX):
+        content = blob[name] if name in blob else (directory/name).read_bytes()
+        digest.update(hashlib.sha256(content).digest())
+    key = digest.hexdigest()
+    if cache is None:
+        return key
+    import tempfile
+    target = cache/key
+    if target.resolve()!=target:
+        raise RuntimeError('不支持链接的模型索引缓存目录。')
+    cache.mkdir(parents=True,exist_ok=True)
+    if not target.exists():
+        with tempfile.TemporaryDirectory(dir=cache) as td:
+            tmp = Path(td)/'index'
+            (tmp/'tokenizer').mkdir(parents=True)
+            for name in (*blob,*_AUX):
+                (tmp/name).write_bytes(blob[name] if name in blob else (directory/name).read_bytes())
+            if pack_digest(tmp)!=key:
+                raise RuntimeError('模型文件已变化，请重新检查目录。')
+            try:
+                tmp.rename(target)
+            except FileExistsError:
+                pass  # another launcher prepared the identical view
+    if not _valid_view(target,key):
+        raise RuntimeError('模型索引缓存异常，请移除该缓存后重试：'+str(target))
+    return key
+
+
+def _valid_view(folder, key):
+    try:
+        return (folder.resolve()==folder and all((folder/n).resolve()==folder/n for n in ('ds4.txt','tensors.txt',*_AUX))
+                and pack_digest(folder)==key)
+    except (OSError, RuntimeError):
+        return False
+
+
+def _cache(root):
+    return Path(root)/'.strata-t8-cache'/'deepseek1214'
+
+
+
+
+def inspect_pack(directory, *, cache=None):
     """Check every indexed tensor's byte range without reading multi-GB weights."""
-    directory = Path(directory).resolve()
+    directory = selected_root(directory)
     geometry = {}
     for line in small_text(directory/'ds4.txt', 65536).splitlines():
         if line.strip():
@@ -148,10 +293,13 @@ def inspect_pack(directory):
     expected = {'hidden_size':'5120', 'num_hidden_layers':'40', 'vocab_size':'129280'}
     if any(geometry.get(k) != v for k, v in expected.items()):
         raise RuntimeError('This pack does not match DeepSeek V4.1 Flash (1017/1214)')
+    lines = small_text(directory/'tensors.txt').splitlines()
+    local = _local_index(directory, geometry, lines)
+    lines, omitted, remap = local or (lines, (), False)
     base = Path(geometry.get('model_dir', str(directory))).expanduser()
     base = (base if base.is_absolute() else directory/base).resolve()
     files, tensors = {}, set()
-    for line in small_text(directory/'tensors.txt').splitlines():
+    for line in lines:
         if line.startswith('file '):
             _, index, name = line.split(None, 2)
             if not index.isdecimal() or int(index) in files or any(ord(c)<32 for c in name):
@@ -188,13 +336,16 @@ def inspect_pack(directory):
                     and any(t.startswith('aligner.') for t in tensors))
     except ValueError:
         pictures = False
-    release,name=pack_identity(directory,files,tensors,geometry)
+    release,name=pack_identity(directory,files,tensors,geometry,omitted)
+    projection = _projected_pack(directory,geometry,lines,cache) if remap else None
     draft=(all('mtp.'+str(i)+'.attn.wq_a.weight' in tensors for i in range(3))
            and geometry.get('dspark_block_size','0') not in ('','0')
            and len(geometry.get('compress_ratios','').split(','))==43)
     return {'family':'deepseek41','model':'LOCAL','model_name':name,'ds_release':release,
             'dspark_available':draft and 'mtp.0.main_proj.weight' in tensors,
             'pack_dir':str(directory), 'text_only':not pictures, 'vision_available':pictures,
+            **({'local_weights':True} if local else {}),
+            **({'index_key':projection} if projection else {}),
             'files':[{'file':str(p), 'size':n} for p,n in files.values()]}
 
 
@@ -240,7 +391,18 @@ def matches_config(model, cfg):
              for i, arg in enumerate(args) if arg == '--pack' or arg.startswith('--pack=')]
     folder = Path(model['pack_dir'])
     tokenizer = cfg.get('tokenizer')
-    return (len(packs) == 1 and Path(packs[0]) == folder
+    expected = folder
+    if _option(args, '--vision')=='on' and not model.get('vision_available'):
+        return False
+    if speed in ('dspark', *PROFILE_MODES) and not model.get('dspark_available'):
+        return False
+    if model.get('index_key'):
+        if not isinstance(cfg.get('cwd'),str) or not cfg['cwd']:
+            return False
+        expected = _cache(cfg['cwd'])/model['index_key']
+        if not _valid_view(expected,model['index_key']):
+            return False
+    return (len(packs) == 1 and Path(packs[0]) == expected
             and isinstance(tokenizer, str) and Path(tokenizer) == folder/'tokenizer')
 
 
@@ -442,6 +604,7 @@ def _speed_profile(args, speed, root):
 
 def build_config(portable, directory, context=None, backend=None, vision=None, port=None, native_video=None, speed=None):
     """Build a validated profile without changing the web installation's files."""
+    directory = selected_root(directory)
     model = inspect_pack(directory)
     if backend not in (None, 'auto', 'cuda'):
         raise RuntimeError('DeepSeek currently requires the NVIDIA CUDA engine in this portable edition')
@@ -494,7 +657,13 @@ def build_config(portable, directory, context=None, backend=None, vision=None, p
         if only_missing and any(a==flag or a.startswith(flag+'=') for a in args):
             return
         args = set_option(args, flag, value)
-    option('--pack', model['pack_dir']); option('--max-context', context)
+    pack = model['pack_dir']
+    if model.get('index_key'):
+        cache = _cache(portable.ROOT)
+        if inspect_pack(directory,cache=cache) != model:
+            raise RuntimeError('模型文件已变化，请重新选择。')
+        pack = str(cache/model['index_key'])
+    option('--pack', pack); option('--max-context', context)
     for flag,value in (('--eos',1),('--experts',6),('--dspark','none')):
         option(flag,value,only_missing=True)
     # Older packs remain text-only. A tower is enabled only by an explicit choice.
@@ -504,6 +673,8 @@ def build_config(portable, directory, context=None, backend=None, vision=None, p
     option('--vision','on' if vision == 'gpu' and model['vision_available'] else 'off')
     if vision == 'gpu' and model['vision_available']:
         option('--reserve-mib',900,only_missing=True)
+    if speed is None and saved_speed(args) == 'dspark' and not model.get('dspark_available'):
+        speed = 'full'
     if speed is None and saved_speed(args) in PROFILE_MODES:
         speed = saved_speed(args) if turbo_capable(model) else 'full'
     if speed is not None:
@@ -544,6 +715,7 @@ def build_config(portable, directory, context=None, backend=None, vision=None, p
 
 
 def configure(portable, directory, context=None, backend=None, vision=None, port=None, native_video=None, speed=None):
+    directory = selected_root(directory)
     cfg_path, cfg = build_config(portable, directory, context, backend, vision, port, native_video, speed)
     state = portable.read_state()
     previous = {p:p.read_bytes() if p.exists() else None for p in (cfg_path, portable.STATE)}

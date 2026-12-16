@@ -135,7 +135,9 @@ def _q4_preferences(portable, path, model):
 
 
 def model_summary(data, portable):
-    path = Path(data).expanduser().resolve()
+    path = deepseek.selected_root(data)
+    if path.suffix.lower()=='.gguf' and path.is_file():
+        raise SetupError('请选择 1214 模型包中 weights 下的主 GGUF。仅有 GGUF 不够，还需要根目录索引和配套权重。')
     if not path.is_dir():
         raise SetupError('这个模型目录不存在，请重新选择。')
     if (path/'portable-model.json').is_file() and (path/'portable-model.json').stat().st_size > 1024 * 1024:
@@ -160,7 +162,7 @@ def model_summary(data, portable):
     return {'path': str(path), 'family': model['family'], 'quantization': model['model'],
             'label': label, 'api_model_id': portable.model_api_id(model), 'shape_engine': bool(model.get('t8_shape_engine')),
             'bytes': sum(e['size'] for e in model.get('files', [])), 'complete': True,
-            **({'dspark_available':bool(model.get('dspark_available')),'ds_release':model.get('ds_release','1017'),
+            **({'local_weights':bool(model.get('local_weights')), 'dspark_available':bool(model.get('dspark_available')),'ds_release':model.get('ds_release','1017'),
                 'turbo_available':deepseek.turbo_capable(model),
                 'sprint_available':deepseek.turbo_capable(model) and (portable.ROOT/deepseek.SPRINT_ENGINE).is_file(),
                 'quality_available':(deepseek.turbo_capable(model) and (portable.ROOT/deepseek.SPRINT_ENGINE).is_file()
@@ -1019,16 +1021,26 @@ class ModelSetup:
         self.stop_backend()
 
 
-def choose_folder():
+def choose_folder(*, gguf=False):
     if os.name != 'nt':
         raise SetupError('请在输入框填写模型目录。')
     # Fixed code, no interpolation of a path or other request text into a shell.
     script = """[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 Add-Type -AssemblyName System.Windows.Forms
 $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
-$dialog.Description = '选择完整的 Strata-data 模型目录'
+$dialog.Description = '选择模型根目录，DeepSeek 1214 也可选择 weights 目录'
 $dialog.ShowNewFolderButton = $false
 try { if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Write($dialog.SelectedPath) } }
+finally { $dialog.Dispose() }
+"""
+    if gguf:
+        script = """[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+Add-Type -AssemblyName System.Windows.Forms
+$dialog = New-Object System.Windows.Forms.OpenFileDialog
+$dialog.Title = '选择 DeepSeek 1214 模型包的主 GGUF'
+$dialog.Filter = 'DeepSeek GGUF (*.gguf)|*.gguf'
+$dialog.CheckFileExists = $true
+try { if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Write($dialog.FileName) } }
 finally { $dialog.Dispose() }
 """
     from serve.winjob import contain
@@ -1219,11 +1231,11 @@ def handler(app):
                     if not isinstance(data['id'],str):raise SetupError('无效的回退版本。')
                     app.begin_update(restore_id=data['id'])
                     self._send(202,{'accepted':True})
-                elif path == '/api/browse' and not data:
+                elif path in ('/api/browse','/api/browse-deepseek') and not data:
                     if not app.folder_lock.acquire(blocking=False):
                         raise SetupError('目录选择窗口已打开，请先完成选择。')
                     try:
-                        self._send(200, {'path': choose_folder()})
+                        self._send(200, {'path': choose_folder(gguf=True) if path=='/api/browse-deepseek' else choose_folder()})
                     finally:
                         app.folder_lock.release()
                 else:

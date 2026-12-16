@@ -2,6 +2,7 @@
 
 基于 [Strata v0.2.31](https://github.com/Niko1221/Strata/releases/tag/v0.2.31)。原有 Qwen4、DeepSeek 1017 模型目录可继续使用。
 
+- **直接选择模型**：在「本地模型」点「选择 DeepSeek 1214 GGUF」，也可以选已准备好的根目录或 weights 文件夹。换盘后只读取选中的目录，不再回到旧路径。界面会检查主模型和 Engram，分别提示视觉、DSpark 是否可用。仅聊天时可不带这两个可选组件。请保留原目录结构、索引、分词器和文件修改时间。
 - **DeepSeek 1214**：离线导入时区分官方版、OpenUncensored 与 1017。使用已准备好的模型目录，视觉需配套视觉塔。视频分析采用带时间戳的抽帧，可叠加语音转录。[模型来源与导入方法](https://github.com/T8mars/Strata-T8/blob/v0.2.31-t8.1/docs/DEEPSEEK-T8.zh-CN.md)
 - **质量优先**：两个包均附带独立加速引擎。带 DSpark 的 OpenUncensored 1214 可在 CUDA 13、SM 8.9 显卡上启用，仅文本，保留 6 个专家。默认仍为完整质量（Full）。需要视觉请选 Full。极速和实验性冲刺会减少专家数，可能影响正确性。
 - **短回复**：质量优先档下，未指定思考强度和预算、输出上限为 1–47 token 时直接作答，避免思考占满回复。显式设置优先。

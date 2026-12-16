@@ -8,6 +8,15 @@ T8 保留独立的 CUDA 引擎 `engine-dsv41` 0.1.59。请选择**准备好的�
 | [DeepSeek 官方 1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) | `deepseek-v4.1-flash-1214` |
 | [DeepSeek 官方 1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017) | `deepseek-v4.1-flash-1017` |
 
+## 换盘或分发已转换的 1214 模型包
+
+在「本地模型」选择解压后的根目录、包内的 `weights` 文件夹，或点「选择 DeepSeek 1214 GGUF」选其中的主文件。程序只读取所选包，不回退到原电脑路径。选择「仅文本」或「图片和视频」和推理速度，最后保存。可直接从其他盘使用，不必复制到整合包中。
+
+- 主文件和两份 Engram（共享表格式的 47、48 分片）必须放在 `weights/`。单独一份 GGUF 不是完整包。
+- 保留根目录的 `ds4.txt`、`tensors.txt`、`engram.bin`、`deepseek-source.json` 和 `tokenizer/`。请保留文件时间和原有子目录结构。不要编辑索引。
+- 对已索引的本机转换包，可不分发 `vision/` 和/或 `draft/`。缺少视觉塔仍可聊天，缺少 DSpark 可用 Full 或 Faster。补回原版目录后重新检查并保存。不要混入其他版本的文件。
+- 程序根据新位置在整合包的 `.strata-t8-cache/deepseek1214/` 中生成小型运行索引，不改模型原件；不需要 `.writer.lock`。
+
 ## 1214：导入与磁盘空间
 
 - **发现本机模型** 显示 1214 原始目录和按字节计算的进度。重新点击可刷新，不会切换服务。两个来源的文件大小相同，不根据大小判断变体。
