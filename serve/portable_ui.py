@@ -161,7 +161,10 @@ def model_summary(data, portable):
             'label': label, 'api_model_id': portable.model_api_id(model), 'shape_engine': bool(model.get('t8_shape_engine')),
             'bytes': sum(e['size'] for e in model.get('files', [])), 'complete': True,
             **({'dspark_available':bool(model.get('dspark_available')),'ds_release':model.get('ds_release','1017'),
-                'turbo_available':deepseek.turbo_capable(model)}
+                'turbo_available':deepseek.turbo_capable(model),
+                'sprint_available':deepseek.turbo_capable(model) and (portable.ROOT/deepseek.SPRINT_ENGINE).is_file(),
+                'quality_available':(deepseek.turbo_capable(model) and (portable.ROOT/deepseek.SPRINT_ENGINE).is_file()
+                                     and (portable.ROOT/deepseek.QUALITY_PROFILE).is_file())}
                if model['family']=='deepseek41' else {}),
             'text_only': model.get('text_only', False), 'vision_available': model.get('vision_available', False),
             **({'vision_issue': model['vision_issue']} if model.get('vision_issue') else {}),
@@ -324,13 +327,19 @@ class ModelSetup:
         if 'speed' in data and (summary['family'] != 'deepseek41' or not isinstance(data['speed'],str)
                                 or data['speed'] not in deepseek.SPEEDS):
             raise SetupError('无效的 DeepSeek 速度模式。')
-        if data.get('speed') in ('dspark', 'turbo') and not summary.get('dspark_available'):
+        if data.get('speed') in ('dspark', *deepseek.PROFILE_MODES) and not summary.get('dspark_available'):
             raise SetupError('当前模型缺少匹配的 DSpark 草稿组件。')
-        if data.get('speed') == 'turbo':
+        if data.get('speed') in deepseek.PROFILE_MODES:
             if not summary.get('turbo_available'):
                 raise SetupError('极速档仅适用于带 DSpark 的 OpenUncensored 1214。')
             try:
-                deepseek.check_turbo_profile(self.root)
+                if data['speed'] == 'turbo':
+                    deepseek.check_turbo_profile(self.root)
+                if data['speed'] in deepseek.LOCAL_MODES:
+                    if vision == 'gpu' or not summary.get(data['speed'] + '_available'):
+                        raise SetupError('该档位需要本地加速引擎，仅支持文本；需要视觉时请选择完整质量。')
+                    # Validate the saved GPU and custom flags before stopping the running model.
+                    deepseek.build_config(self.portable, summary['path'], context, backend, vision, speed=data['speed'])
             except (OSError, RuntimeError) as exc:
                 raise SetupError(str(exc)) from exc
         if native and vision == 'no':
@@ -802,11 +811,10 @@ class ModelSetup:
         data = self.portable.data_path(self.requested)
         if config.get('arch') == 'deepseek41' or (data/'ds4.txt').is_file():
             from tools.portable_deepseek import matches_config
-            if deepseek.saved_speed(config.get('args', [])) == 'turbo':
-                try:
-                    deepseek.check_turbo_profile(self.root)
-                except (OSError, RuntimeError) as exc:
-                    raise SetupError(str(exc)) from exc
+            try:
+                deepseek.check_saved_speed(self.portable, config)
+            except (OSError, RuntimeError) as exc:
+                raise SetupError(str(exc)) from exc
             if not matches_config(self.portable.model_delivery(data), config):
                 raise SetupError('模型目录与保存的 DeepSeek 版本或 API ID 不一致，请重新选择模型并保存。')
         current = self.portable.fingerprint(data)

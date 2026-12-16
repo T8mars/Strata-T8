@@ -1,3 +1,21 @@
+## Strata-T8 0.2.31-t8.1
+
+基于 [Strata v0.2.31](https://github.com/Niko1221/Strata/releases/tag/v0.2.31)。原有 Qwen4、DeepSeek 1017 模型目录可继续使用。
+
+- **DeepSeek 1214**：离线导入时区分官方版、OpenUncensored 与 1017。使用已准备好的模型目录，视觉需配套视觉塔。视频分析采用带时间戳的抽帧，可叠加语音转录。[模型来源与导入方法](https://github.com/T8mars/Strata-T8/blob/v0.2.31-t8.1/docs/DEEPSEEK-T8.zh-CN.md)
+- **质量优先**：两个包均附带独立加速引擎。带 DSpark 的 OpenUncensored 1214 可在 CUDA 13、SM 8.9 显卡上启用，仅文本，保留 6 个专家。默认仍为完整质量（Full）。需要视觉请选 Full。极速和实验性冲刺会减少专家数，可能影响正确性。
+- **短回复**：质量优先档下，未指定思考强度和预算、输出上限为 1–47 token 时直接作答，避免思考占满回复。显式设置优先。
+- **Qwen4 视频**：保留 SQV1 时序编码组件、分段分析和可选语音转录。[配套模型与视觉文件](https://github.com/T8mars/Strata-T8/blob/v0.2.31-t8.1/docs/OPENUNCENSORED-QWEN4.zh-CN.md)
+
+### 下载与升级
+
+- **VisionReady-NoMainModel**：内置 Windows EXE、Python 3.12.10、运行依赖、基础引擎、CPU 语音运行环境、Qwen3.8 视觉投影和配置。**不含主模型、ASR 权重、MTP 或 drafter**。
+- **Portable-NoModels**：同样包含程序和运行环境，但不带视觉权重。
+- **全新安装**：下载同一版本同一类型的全部 ZIP 分卷、清单和合并脚本，运行 `-ASSEMBLE.bat` 后解压；如提供完整 ZIP，直接解压。打开 **Strata-T8.exe**，在设置页选模型目录。组件 ZIP 供自动更新，不要逐个解压。
+- **已有安装**：从设置页检查更新；失败时保留原目录，按提示重试或手工解压到新目录。模型无需重新下载。各模型下载源和路径见[安装说明](https://github.com/T8mars/Strata-T8/blob/v0.2.31-t8.1/README-PORTABLE.zh-CN.md)。
+
+By T8star · 感谢 Strata 上游和各依赖维护者。
+
 ## Strata-T8 0.2.30-t8.2
 
 - **聊天**：默认中文，支持中英文切换；新增删除确认、整段对话分支和从指定消息创建分支。设置页顶部可直接进入聊天。

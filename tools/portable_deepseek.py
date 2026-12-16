@@ -216,6 +216,7 @@ def check_hardware(portable, cfg):
         raise RuntimeError('This DeepSeek engine requires a compatible CUDA 13 GPU and NVIDIA driver 580 or later')
     if card.get('vram_gb', 0) < 11.5 or portable.upstream.ram_gb() < 46:
         raise RuntimeError('DeepSeek requires at least 12 GB VRAM and 46 GB system RAM; this native pack also needs fast SSD storage')
+    return card
 
 
 def matches_config(model, cfg):
@@ -225,7 +226,12 @@ def matches_config(model, cfg):
             or cfg.get('deepseek_release', '1017') != model['ds_release']):
         return False
     args = cfg.get('args', [])
-    if saved_speed(args) == 'turbo':
+    speed = saved_speed(args)
+    if speed in ('quality', 'sprint'):
+        if (not turbo_capable(model) or not valid_local_args(args, speed)
+                or not cfg.get('cwd') or Path(cfg.get('exe') or '') != Path(cfg['cwd']) / SPRINT_ENGINE):
+            return False
+    if speed == 'turbo':
         required = '3' if _option(args,'--vision') == 'on' else '2'
         if (not turbo_capable(model) or '--profile-readonly' not in args
                 or _option(args, '--experts') != required):
@@ -258,7 +264,123 @@ def set_option(args, flag, value):
 # Relative to the engine cwd; the package may be moved between machines.
 TURBO_PROFILE = 'data/deepseek1214-ou.profile'
 TURBO_SHA256 = 'ee4f22bf9ec3a418505776736618e2c75ec10572f4edd1a02ff11d6f4a823019'
-SPEEDS = {'full': (6, 'none'), 'faster': (5, 'none'), 'dspark': (6, 'on'), 'turbo': (2, 'on')}
+SPEEDS = {'full': (6, 'none'), 'faster': (5, 'none'), 'dspark': (6, 'on'), 'turbo': (2, 'on'), 'sprint': (2, 'on'), 'quality': (6, 'on')}
+QUALITY_PROFILE = 'data/deepseek1214-ou-quality.profile'
+QUALITY_SHA256 = '6da5b3af79c45749cfee9a4fd16bcdfb5fad923ecd8241792cbf458c0f8f0254'
+LOCAL_MODES = ('quality', 'sprint')
+PROFILE_MODES = ('turbo', *LOCAL_MODES)
+# Local build, not a replacement for the bundled multi-architecture engine.
+SPRINT_ENGINE = 'engine-dsv41-sprint/strata-dsv41.exe'
+SPRINT_SHA256 = '05d72b80deb7cd4ae6310bc1ca6df4c455e3023b9db1aa59cb9589b67869f6bd'
+
+
+def available_store_bytes():
+    """Free physical and commit space in this process, measured at engine load."""
+    import ctypes
+    class Memory(ctypes.Structure):
+        _fields_ = [('size', ctypes.c_uint32), ('load', ctypes.c_uint32),
+                    ('total', ctypes.c_uint64), ('available', ctypes.c_uint64),
+                    ('commit', ctypes.c_uint64), ('remaining', ctypes.c_uint64),
+                    ('virtual', ctypes.c_uint64 * 3)]
+    info = Memory()
+    info.size = ctypes.sizeof(info)
+    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(info)):
+        raise RuntimeError('无法读取可用内存，已暂停 DeepSeek 加载。请稍后重试。')
+    return min(info.available, info.remaining)
+
+
+def guard_store(args, env):
+    """Limit the 1214 MXFP4 expert cache per start. No model, routing or config changes."""
+    import math
+    # The native flag is decimal GB. Keep room for the OS, pinned buffers,
+    # runtime and prompt spikes. A zero store is not a small cache: it turns
+    # the store off, so do not silently round low memory down to zero.
+    free = available_store_bytes() / 1e9
+    if free < 27:
+        raise RuntimeError('DeepSeek 1214 可用内存或系统提交余量不足 27 GB，请释放其他模型再试。')
+    # At 108 GB available, bound the store to 68 GB before pinned buffers.
+    ceiling = int(free - min(40, max(23, free * 3 / 8)))
+    override = env.get('DS4_STORE_GB')
+    flag = _option(args, '--ssd-cache')
+    explicit = override if override is not None else flag
+    requested = -1.0
+    if explicit is not None:
+        try:
+            requested = float(explicit)
+        except ValueError:
+            requested = float('nan')
+        if not math.isfinite(requested):
+            raise RuntimeError('无效的 DeepSeek 专家缓存大小。')
+        if 0 <= requested <= ceiling:
+            return args, env
+    # Leave room for the native all-resident optimization on large hosts.
+    if free >= 430 and requested < 0:
+        return args, env
+    if override is not None:
+        env = dict(env)
+        del env['DS4_STORE_GB']
+    print(f'[strata] DeepSeek 1214: {free:.1f} GB available; expert cache limited to {ceiling} GB', flush=True)
+    return set_option(args, '--ssd-cache', ceiling), env
+
+
+def launch_1214(args, env):
+    """Apply transient text tuning, never save it into a later Full/vision profile."""
+    if '--t8-quality' in args:
+        # Keep headroom for the Windows compositor during verification. Keep
+        # the established LRU default. The reuse policy is opt-in.
+        defaults = [('--reserve-mib', 1250), ('--ssd-policy', 'lru')]
+        if (os.cpu_count() or 0) >= 24:
+            defaults.append(('--cpu-threads', 16))
+        for flag, value in defaults:
+            if _option(args, flag) is None:
+                args = [*args, flag, str(value)]
+    return guard_store(args, env)
+
+
+def valid_local_args(args, speed):
+    profile = QUALITY_PROFILE if speed == 'quality' else TURBO_PROFILE
+    required = {'--expert-profile':profile, '--vision':'off', '--experts':str(SPEEDS[speed][0]), '--dspark':'on'}
+    flags = [item.split('=', 1)[0] for item in args]
+    return (args.count('--t8-' + speed) == 1 and '--profile-readonly' in args
+            and flags.count('--t8-quality') + flags.count('--t8-sprint') == 1
+            and _option(args, '--parallel') in (None, '1') and ',' not in (_option(args, '--gpus') or '')
+            and all(flags.count(k) == 1 and _option(args, k) == v for k, v in required.items()))
+
+
+def check_quality_profile(root):
+    path = Path(root)/QUALITY_PROFILE
+    if (not path.is_file() or path.stat().st_size != 40 * 384 * 4
+            or hashlib.sha256(path.read_bytes()).hexdigest() != QUALITY_SHA256):
+        raise RuntimeError('六专家路由统计文件缺失或损坏，请校验整合包或选择完整质量。')
+    for key in ('DS4_LANE_SKIP','DS4_SKIP_CPU','DS4_YOCO_KEEP','STRATA_DS4_DISK_SKIP_W',
+                'STRATA_DS4_RAM_SKIP_W','STRATA_DS4_PROMPT_SKIP','DS4_YOCO'):
+        if key in os.environ:
+            raise RuntimeError('质量优先档禁止覆盖专家或提示词计算，请先移除环境变量 ' + key)
+
+
+def check_sprint_engine(root, card):
+    path = Path(root) / SPRINT_ENGINE
+    if int(card['arch']) != 89:
+        raise RuntimeError('本机加速引擎仅适用于 CUDA SM 8.9 显卡，请改选极速或完整质量。')
+    if (not path.is_file() or path.resolve() != path.absolute()
+            or not 0 < path.stat().st_size <= 128 * 1024**2
+            or hashlib.sha256(path.read_bytes()).hexdigest() != SPRINT_SHA256):
+        raise RuntimeError('本地加速引擎（质量优先/冲刺引擎）缺失或校验失败，请改选完整质量。')
+    return path
+
+
+def check_saved_speed(portable, cfg):
+    speed = saved_speed(cfg.get('args', []))
+    if speed in ('turbo', 'sprint'):
+        check_turbo_profile(portable.ROOT)
+    if speed == 'quality':
+        check_quality_profile(portable.ROOT)
+    if speed in LOCAL_MODES:
+        if not valid_local_args(cfg['args'], speed):
+            raise RuntimeError('加速参数与所选档位不一致，请重新保存。')
+        engine = check_sprint_engine(portable.ROOT, check_hardware(portable, cfg))
+        if Path(cfg.get('exe') or '') != engine:
+            raise RuntimeError('本地加速引擎与配置不一致，请重新保存。')
 
 
 def turbo_capable(model):
@@ -283,6 +405,10 @@ def _option(args, name):
 
 
 def saved_speed(args):
+    if '--t8-quality' in args:
+        return 'quality'
+    if '--t8-sprint' in args:
+        return 'sprint'
     if _option(args, '--dspark') == 'on':
         if _option(args, '--experts') in ('2','3') and _option(args, '--expert-profile') == TURBO_PROFILE:
             return 'turbo'
@@ -294,19 +420,22 @@ def _speed_profile(args, speed, root):
     # Only undo our own pair. Never replace a hand-picked expert profile, write
     # to the seed, or leave readonly enabled on the user's normal profile.
     for i in range(len(args)-1, -1, -1):
-        if args[i:i+2] == ['--expert-profile', TURBO_PROFILE]:
+        if args[i] == '--expert-profile' and i+1 < len(args) and args[i+1] in (TURBO_PROFILE, QUALITY_PROFILE):
             del args[i:i+2]
-        elif args[i] == '--expert-profile=' + TURBO_PROFILE:
+        elif args[i] in ('--expert-profile=' + TURBO_PROFILE, '--expert-profile=' + QUALITY_PROFILE):
             del args[i]
         else:
             continue
         if args[i:i+1] == ['--profile-readonly']:
             del args[i]
-    if speed == 'turbo':
-        check_turbo_profile(root)
+    if speed in PROFILE_MODES:
+        if speed == 'quality':
+            check_quality_profile(root)
+        else:
+            check_turbo_profile(root)
         if _option(args, '--expert-profile') is not None:
             raise RuntimeError('已配置自定义专家统计文件。请保留原模式或移除自定义 --expert-profile 后再启用极速档。')
-        args.extend(['--expert-profile', TURBO_PROFILE])
+        args.extend(['--expert-profile', QUALITY_PROFILE if speed == 'quality' else TURBO_PROFILE])
         if '--profile-readonly' not in args:
             args.append('--profile-readonly')
 
@@ -325,10 +454,10 @@ def build_config(portable, directory, context=None, backend=None, vision=None, p
     if vision == 'cpu':
         raise RuntimeError('DeepSeek pictures use its own CUDA vision tower; CPU vision is available for Qwen')
     if speed is not None and (not isinstance(speed,str) or speed not in SPEEDS):
-        raise RuntimeError('Invalid DeepSeek speed: choose full, faster, dspark or turbo')
-    if speed in ('dspark','turbo') and not model.get('dspark_available'):
+        raise RuntimeError('Invalid DeepSeek speed: choose full, faster, dspark, turbo, sprint or quality')
+    if speed in ('dspark', *PROFILE_MODES) and not model.get('dspark_available'):
         raise RuntimeError('DSpark requires a matching prepared drafter for this model')
-    if speed == 'turbo' and not turbo_capable(model):
+    if speed in PROFILE_MODES and not turbo_capable(model):
         raise RuntimeError('极速档仅适用于带 DSpark 的 OpenUncensored 1214。')
     key=os.path.normcase(str(Path(directory).resolve()))
     if model.get('ds_release')=='1214':key+=':'+model['model_name']
@@ -340,7 +469,8 @@ def build_config(portable, directory, context=None, backend=None, vision=None, p
     if not engine.is_file():
         raise RuntimeError('The DeepSeek engine is missing; install the complete portable environment')
     cfg = portable.read_config(cfg_path) if cfg_path.exists() else {}
-    check_hardware(portable, cfg)
+    card = check_hardware(portable, cfg)
+    lib_dir = engine.parent
     args = list(cfg.get('args', []))
     if context is None:
         context = 8192
@@ -374,9 +504,17 @@ def build_config(portable, directory, context=None, backend=None, vision=None, p
     option('--vision','on' if vision == 'gpu' and model['vision_available'] else 'off')
     if vision == 'gpu' and model['vision_available']:
         option('--reserve-mib',900,only_missing=True)
-    if speed is None and saved_speed(args) == 'turbo':
-        speed = 'turbo' if turbo_capable(model) else 'full'
+    if speed is None and saved_speed(args) in PROFILE_MODES:
+        speed = saved_speed(args) if turbo_capable(model) else 'full'
     if speed is not None:
+        args = [x for x in args if x not in ('--t8-sprint', '--t8-quality')]
+        if speed in LOCAL_MODES:
+            if vision == 'gpu':
+                raise RuntimeError('本地加速档仅支持文本，请关闭视觉或选择极速。')
+            if (_option(args, '--parallel') not in (None, '1') or ',' in (_option(args, '--gpus') or '')):
+                raise RuntimeError('本地加速档仅支持单卡、单会话。')
+            engine = check_sprint_engine(portable.ROOT, card)
+            args.append('--t8-' + speed)
         _speed_profile(args, speed, portable.ROOT)
         experts, drafter = SPEEDS[speed]
         # At two experts the 1214 tower confused red/blue frames in the paired
@@ -388,11 +526,16 @@ def build_config(portable, directory, context=None, backend=None, vision=None, p
     if not model.get('dspark_available'):
         option('--dspark','none')
     cfg.update(exe=str(engine),args=args,cwd=str(portable.ROOT),tokenizer=str(Path(model['pack_dir'])/'tokenizer'),
-               arch='deepseek41',backend='cuda',model_name=model['model_name'],lib_dirs=[str(engine.parent)])
+               arch='deepseek41',backend='cuda',model_name=model['model_name'],lib_dirs=[str(lib_dir)])
     if model.get('ds_release') == '1214':
         cfg['deepseek_release'] = '1214'
     else:
         cfg.pop('deepseek_release', None)
+    # Set only a missing API default. Explicit per-request effort always wins.
+    if cfg.pop('t8_quality_default_effort', False) and cfg.get('reasoning_effort') == 'high':
+        cfg.pop('reasoning_effort')
+    if speed == 'quality' and 'reasoning_effort' not in cfg:
+        cfg.update(reasoning_effort='high', t8_quality_default_effort=True)
     cfg.setdefault('engine_ready_s',3600)
     cfg.setdefault('fit_max_tokens',False)
     cfg['port'] = port if port is not None else cfg.get('port',8080)

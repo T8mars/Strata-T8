@@ -116,6 +116,21 @@ def package_files():
     return files
 
 
+def stage_deepseek1214(source, target):
+    # Only the pinned standalone program is distributable. Profiles come from Git.
+    from portable_deepseek import check_sprint_engine, check_quality_profile, check_turbo_profile, SPRINT_ENGINE
+    source, target = Path(source).resolve(), Path(target).resolve()
+    executable = check_sprint_engine(source/'.portable-build', {'arch': 89})
+    check_quality_profile(target)
+    check_turbo_profile(target)
+    dest = target/SPRINT_ENGINE
+    if dest.resolve() != dest or dest.parent.exists():
+        raise ValueError('DeepSeek accelerator requires a new unlinked directory')
+    dest.parent.mkdir()
+    shutil.copy2(executable, dest)
+    check_sprint_engine(target, {'arch': 89})
+
+
 def main():
     global NAME, TARGET
     parser = argparse.ArgumentParser(description=__doc__)
@@ -123,6 +138,8 @@ def main():
     parser.add_argument('--folder-only', action='store_true', help='Build the complete offline folder; publish via bounded component assets')
     parser.add_argument('--include-qwen4-temporal', action='store_true',
                         help='Include the pinned experimental Windows CUDA 13/sm_89 Qwen4 video runtime')
+    parser.add_argument('--include-deepseek1214', action='store_true',
+                        help='Stage the pinned OpenUncensored 1214 CUDA SM 8.9 text accelerator')
     options = parser.parse_args()
     edition = options.edition
     NAME = archive_name(META['version'], edition).removesuffix('.zip')
@@ -140,6 +157,11 @@ def main():
         from portable_qwen4_temporal_runtime import PACKAGE_TARGET, files as qwen4_runtime_files, stage_for_package
         # Fail before touching any existing distribution target.
         qwen4_runtime_files(ROOT, **PACKAGE_TARGET)
+    if options.include_deepseek1214:
+        from portable_deepseek import check_sprint_engine, check_quality_profile, check_turbo_profile
+        check_sprint_engine(ROOT/'.portable-build', {'arch': 89})
+        check_quality_profile(ROOT)
+        check_turbo_profile(ROOT)
     backends = list(engine_assets(META))
     for backend in backends:
         validate_engine_build(json.loads((ROOT/backend/'BUILD.json').read_text(encoding='utf-8')),
@@ -183,6 +205,9 @@ def main():
         shutil.copy2(ROOT/file, TARGET/file)
     (TARGET/'meta.json').write_text(json.dumps({**META, 'edition': edition, 'weights': weights, 'models_included': weights['vision']}, indent=2), encoding='utf-8')
     features['bundled_vision_weights'] = weights['vision']
+    if options.include_deepseek1214:
+        stage_deepseek1214(ROOT, TARGET)
+        features['deepseek1214_accelerator'] = True
     if options.include_qwen4_temporal:
         features['qwen4_native_runtime'] = stage_for_package(ROOT,TARGET)
     (TARGET/'features.json').write_text(json.dumps(features, indent=2), encoding='utf-8')

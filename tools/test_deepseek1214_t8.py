@@ -117,6 +117,264 @@ class Pack(unittest.TestCase):
             model['dspark_available']=False
             with self.assertRaisesRegex(RuntimeError,'DSpark'):build('turbo')
 
+    def test_sprint_is_local_text_only_and_reversible(self):
+        import portable
+        from serve import portable_ui as ui
+        self.issue()
+        app = self.d/'app'
+        engine = app/'engine-dsv41/strata-dsv41.exe'
+        sprint = app/ds.SPRINT_ENGINE
+        seed = app/ds.TURBO_PROFILE
+        for p in (engine, sprint, seed):
+            p.parent.mkdir(parents=True, exist_ok=True)
+        engine.touch()
+        seed.write_bytes((ROOT/ds.TURBO_PROFILE).read_bytes())
+        model = dict(ds.inspect_pack(self.d), dspark_available=True, vision_available=True)
+        with patch.object(portable, 'ROOT', app), patch.object(ds, 'inspect_pack', return_value=model), \
+                patch.object(ds, 'check_hardware', return_value={'arch':89}) as gpu, \
+                patch.object(ds, 'SPRINT_SHA256', hashlib.sha256(b'test').hexdigest()):
+            def build(speed='sprint', vision='no'):
+                return ds.build_config(portable, self.d, 8192, vision=vision, speed=speed)
+            with self.assertRaisesRegex(RuntimeError, '冲刺引擎'):
+                build()
+            sprint.write_bytes(b'test')
+            with self.assertRaisesRegex(RuntimeError, '仅支持文本'):
+                build(vision='gpu')
+            gpu.return_value = {'arch':86}
+            with self.assertRaisesRegex(RuntimeError, '8.9'):
+                build()
+            gpu.return_value = {'arch':89}
+            path,cfg = build()
+            portable.save_json(path, cfg)
+            _,again = build(None)
+            # The legacy --eos option can precede the rebuilt pairs on reload.
+            self.assertCountEqual(cfg['args'], again['args'])
+            self.assertEqual(cfg, dict(again, args=cfg['args']))
+            self.assertTrue(ds.matches_config(model, again))
+            self.assertEqual(ds.saved_speed(cfg['args']), 'sprint')
+            self.assertEqual(cfg['args'].count('--t8-sprint'), 1)
+            self.assertEqual(Path(cfg['exe']), sprint)
+            self.assertEqual(cfg['lib_dirs'], [str(engine.parent)])
+            self.assertTrue(ds.matches_config(model, cfg))
+            ds.check_saved_speed(portable, cfg)
+            self.assertFalse(ds.matches_config(model, dict(cfg, exe=str(engine))))
+            self.assertFalse(ds.matches_config(model, dict(cfg,args=ds.set_option(cfg['args'],'--dspark','none'))))
+            setup = ui.ModelSetup.__new__(ui.ModelSetup)
+            setup.root, setup.portable = app, portable
+            request = dict(path=str(self.d), speed='sprint', vision='no')
+            with patch.object(ui, 'model_summary', return_value=dict(model,path=str(self.d),text_only=False,
+                                                                    turbo_available=True,sprint_available=True)):
+                self.assertEqual(setup._options(request)[0]['speed'],'sprint')
+                with self.assertRaises(ui.SetupError):
+                    setup._options(dict(request, vision='gpu'))
+            sprint.write_bytes(b'damaged')
+            with self.assertRaisesRegex(RuntimeError, '校验失败'):
+                ds.check_saved_speed(portable, cfg)
+            for mode in ('turbo','full','dspark','faster'):
+                _,normal=build(mode, 'gpu')
+                self.assertEqual(Path(normal['exe']), engine)
+                self.assertNotIn('--t8-sprint', normal['args'])
+                self.assertEqual(ds.saved_speed(normal['args']), mode)
+
+    def test_1214_cache_guard_rechecked_on_load(self):
+        args = ['--experts','6','--dspark','on','--t8-quality']
+        env = {'T8_DS1214_BOUND_STORE':'1'}
+        with patch.object(ds, 'available_store_bytes', side_effect=[n*10**9 for n in (123, 108, 58, 27, 26, 430)]):
+            for expected in ('83','68','35','4'):
+                actual, child = ds.guard_store(args, env)
+                self.assertEqual(actual, args+['--ssd-cache', expected])
+                self.assertEqual(child, env)
+            with self.assertRaisesRegex(RuntimeError, '27 GB'):
+                ds.guard_store(args, env)
+            self.assertEqual(ds.guard_store(args, env), (args, env))
+        self.assertNotIn('--ssd-cache',args)
+
+    def test_quality_tiny_cap_defaults_across_apis(self):
+        from serve.server import Service
+        svc = Service.__new__(Service)
+        svc.shared = {}
+        svc.t8_quality = svc.t8_default_effort = True
+        svc.config_effort = "high"
+        svc.reasoning_budget_configured = False
+        req = {"max_tokens": 16}
+        self.assertEqual(svc.with_shared(req, "openai")["reasoning_effort"], "none")
+        self.assertEqual(svc.with_shared(req, "anthropic")["thinking"]["type"], "disabled")
+        self.assertEqual(svc.effort_default({"max_output_tokens": 8}, "responses"), "none")
+        self.assertEqual(svc.effort_default({"max_completion_tokens": 47}), "none")
+        self.assertEqual(svc.effort_default({**req, "max_completion_tokens": 100}), "high")
+        self.assertEqual(req, {"max_tokens": 16})
+        for cap in (None, -1, 0, 48, 128, True, "bad"):
+            self.assertEqual(svc.effort_default({"max_tokens": cap}), "high")
+        svc.shared = {"max_tokens": 16}
+        self.assertEqual(svc.effort_default({}, "responses"), "none")
+        self.assertEqual(svc.with_shared({}, "openai")["reasoning_effort"], "none")
+
+    def test_quality_tiny_cap_respects_user_choices(self):
+        from serve.server import Service
+        svc = Service.__new__(Service)
+        svc.shared = {}
+        svc.t8_quality = svc.t8_default_effort = True
+        svc.config_effort = "high"
+        svc.reasoning_budget_configured = False
+        req = {"max_tokens": 16}
+        for extra in ({"reasoning_effort":"high"}, {"reasoning":{"effort":"high"}},
+                      {"chat_template_kwargs":{"enable_thinking":True}}):
+            self.assertEqual(svc.with_shared({**req, **extra}, "openai"), {**req, **extra})
+        for extra in ({"thinking":{"type":"enabled"}}, {"output_config":{"effort":"high"}}):
+            self.assertEqual(svc.with_shared({**req, **extra}, "anthropic"), {**req, **extra})
+        for key in ("thinking_budget_tokens", "reasoning_budget_tokens"):
+            self.assertEqual(svc.effort_default({**req, key: 6}), "high")
+        svc.reasoning_budget_configured = True
+        self.assertEqual(svc.effort_default(req), "high")
+        svc.reasoning_budget_configured = False
+        svc.shared = {"reasoning_effort":"medium"}
+        self.assertEqual(svc.effort_default(req), "medium")
+        svc.shared = {}
+        svc.t8_default_effort = False
+        self.assertEqual(svc.effort_default(req), "high")
+
+    def test_quality_explicit_thinking_leaves_room_for_visible_answer(self):
+        from serve.server import REASONING_CLOSE
+        from serve.test_server import ThinkingBudget, ThinkingEngine
+        case = ThinkingBudget()
+        case.setUp()
+        self.addCleanup(case.tearDown)
+        case.svc.t8_quality = True
+        code, b = case.openai(reasoning_effort="high", reasoning_budget_tokens=20, max_tokens=52)
+        self.assertEqual(code, 200, b)
+        choice = b["choices"][0]
+        self.assertEqual(choice["message"]["content"], ThinkingEngine.ANSWER)
+        self.assertIn(ThinkingEngine.THOUGHT[:20], choice["message"]["reasoning_content"])
+        self.assertLessEqual(b["usage"]["completion_tokens"], 52)
+        self.assertEqual(len(case.engine.prompts), 2)
+        self.assertTrue(case.tok.decode(case.engine.prompts[1]).endswith(REASONING_CLOSE))
+
+    def test_quality_short_greedy_text_only(self):
+        from serve.server import StrataEngine
+        from types import SimpleNamespace
+        import queue
+        import threading
+
+        def line(cap, temp=0, flag='--t8-quality', image=None):
+            e = StrataEngine.__new__(StrataEngine)
+            e.proc = SimpleNamespace(stdin=io.StringIO(), poll=lambda: None)
+            e.spawn = ('engine',[flag],None,None,None)
+            e.lines = queue.Queue()
+            e.can_stop = False
+            e.max_context = 8192
+            e.lines.put('DONE 1 1 1 1 stop 0 0 0')
+            list(e.generate([1],cap,{'temperature':temp},threading.Event(),embeddings=image))
+            return e.proc.stdin.getvalue()
+
+        self.assertEqual(line(64),'GEN 64 spec=0 1\n')
+        for head in (line(65),line(64,0.7),line(1,flag='--t8-sprint'),
+                     line(1,flag='--pack'),line(5,image='1:some-embedding')):
+            self.assertNotIn('spec=',head)
+
+    def test_1214_quality_launch_defaults_are_transient(self):
+        args = ['--experts','6','--dspark','on','--t8-quality']
+        with patch.object(ds,'available_store_bytes',return_value=120*10**9), patch.object(ds.os,'cpu_count',return_value=28):
+            tuned, _ = ds.launch_1214(args, {})
+            self.assertEqual(ds._option(tuned,'--ssd-policy'),'lru')
+            self.assertEqual(ds._option(tuned,'--reserve-mib'),'1250')
+            self.assertEqual(ds._option(tuned,'--cpu-threads'),'16')
+            self.assertEqual(ds._option(tuned,'--experts'),'6')
+            explicit = args + ['--ssd-policy','reuse']
+            custom, _ = ds.launch_1214(explicit, {})
+            self.assertEqual(ds._option(custom,'--ssd-policy'),'reuse')
+            self.assertEqual(custom.count('--ssd-policy'),1)
+            existing = args+['--ssd-policy','lfu','--reserve-mib','1500','--cpu-threads','10']
+            self.assertEqual(ds.launch_1214(existing,{})[0],existing+['--ssd-cache','80'])
+            for prior in (args[:-1],['--t8-sprint','--experts','2']):
+                self.assertEqual(ds.launch_1214(prior,{})[0],prior+['--ssd-cache','80'])
+            with patch.object(ds.os,'cpu_count',return_value=8):
+                self.assertIsNone(ds._option(ds.launch_1214(args,{})[0],'--cpu-threads'))
+            self.assertEqual(args, ['--experts','6','--dspark','on','--t8-quality'])
+
+    def test_1214_cache_guard_preserves_limits_and_inputs(self):
+        original = ['--ssd-cache','120','--experts','6']
+        env = {'DS4_STORE_GB':'128','X':'1'}
+        with patch.object(ds, 'available_store_bytes', return_value=120*10**9):
+            args, child = ds.guard_store(original, env)
+            self.assertEqual(args, ['--experts','6','--ssd-cache','80'])
+            self.assertEqual(child, {'X':'1'})
+            self.assertEqual(env['DS4_STORE_GB'],'128')
+            self.assertEqual(original[1],'120')
+            for size in ('0','64','79.5'):
+                tight = ['--experts','6','--ssd-cache',size]
+                self.assertEqual(ds.guard_store(tight,{}),(tight,{}))
+            for bad in ('nan','inf','x'):
+                with self.assertRaisesRegex(RuntimeError, '缓存'):
+                    ds.guard_store(original,{'DS4_STORE_GB':bad})
+
+    def test_quality_strict_routes_and_switches(self):
+        import portable
+        from serve import portable_ui as ui
+        self.issue()
+        app = self.d/'app'
+        engine = app/'engine-dsv41/strata-dsv41.exe'
+        local = app/ds.SPRINT_ENGINE
+        for p in (engine, local, app/ds.QUALITY_PROFILE):
+            p.parent.mkdir(exist_ok=True,parents=True)
+        engine.touch()
+        local.write_bytes(b'test')
+        for n in (ds.TURBO_PROFILE,ds.QUALITY_PROFILE):
+            (app/n).write_bytes((ROOT/n).read_bytes())
+        model = dict(ds.inspect_pack(self.d), dspark_available=True, vision_available=True)
+        with patch.object(portable, 'ROOT', app), patch.object(ds,'inspect_pack',return_value=model), \
+                patch.object(ds,'check_hardware',return_value={'arch':89}), \
+                patch.object(ds,'SPRINT_SHA256',hashlib.sha256(b'test').hexdigest()):
+            def build(speed,vision='no'):
+                return ds.build_config(portable,self.d,8192,vision=vision,speed=speed)
+            path,old=build('sprint')
+            portable.save_json(path,old)
+            _,q=build('quality')
+            self.assertEqual(q['reasoning_effort'],'high')
+            self.assertEqual(Path(q['exe']),local)
+            self.assertTrue(ds.matches_config(model,q))
+            self.assertNotIn('--t8-sprint',q['args'])
+            self.assertEqual(ds._option(q['args'],'--experts'),'6')
+            self.assertEqual(ds._option(q['args'],'--expert-profile'),ds.QUALITY_PROFILE)
+            self.assertEqual(ds.saved_speed(q['args']),'quality')
+            ds.check_saved_speed(portable,q)
+            portable.save_json(path,q)
+            _,again=build(None)
+            self.assertTrue(ds.matches_config(model,again))
+            self.assertCountEqual(again['args'],q['args'])
+            for extra in (['--t8-sprint'],['--experts','2'],['--experts=6'],['--expert-profile',ds.TURBO_PROFILE],
+                          ['--dspark=none'],['--vision','on'],['--parallel','3']):
+                bad=dict(q,args=q['args']+extra)
+                self.assertFalse(ds.matches_config(model,bad))
+                with self.assertRaises(RuntimeError):
+                    ds.check_saved_speed(portable,bad)
+            with patch.dict(os.environ,{'STRATA_DS4_RAM_SKIP_W':'0.15'}):
+                with self.assertRaisesRegex(RuntimeError,'RAM_SKIP'):
+                    build('quality')
+            with self.assertRaisesRegex(RuntimeError,'仅支持文本'):
+                build('quality','gpu')
+            for mode in ('sprint','turbo','full','dspark','faster'):
+                _,cfg=build(mode)
+                self.assertEqual(ds.saved_speed(cfg['args']),mode)
+                self.assertNotIn('--t8-quality',cfg['args'])
+                self.assertNotIn(ds.QUALITY_PROFILE,cfg['args'])
+                self.assertNotIn('reasoning_effort',cfg)
+            portable.save_json(path,dict(q,reasoning_effort='low'))
+            self.assertEqual(build('full')[1]['reasoning_effort'],'low')
+            setup=ui.ModelSetup.__new__(ui.ModelSetup)
+            setup.portable,setup.root=portable,app
+            request=dict(path=str(self.d),speed='quality',vision='no')
+            with patch.object(ui,'model_summary',return_value=dict(model,path=str(self.d),text_only=False,
+                                                                  turbo_available=True,quality_available=True)):
+                self.assertEqual(setup._options(request)[0]['speed'],'quality')
+                (app/ds.QUALITY_PROFILE).write_bytes((ROOT/ds.TURBO_PROFILE).read_bytes())
+                with self.assertRaises(ui.SetupError):
+                    setup._options(request)
+                with self.assertRaisesRegex(RuntimeError,'六专家'):
+                    ds.check_saved_speed(portable,q)
+            model['dspark_available']=False
+            with self.assertRaisesRegex(RuntimeError,'DSpark'):
+                build('quality')
+
     def test_turbo_keeps_existing_expert_prefs(self):
         args=['--profile-readonly','--cpu-threads','8']
         saved=list(args)
@@ -389,3 +647,36 @@ class Templates(unittest.TestCase):
         _,media=render([{'role':'user','content':[{'type':'image','source':'first'},
                         {'type':'text','text':'<1.0 seconds>'},{'type':'image','source':'last'}]}],None,{})
         self.assertEqual([r['source'] for r in media['images']],['first','last'])
+
+
+class ReleaseAccelerator(unittest.TestCase):
+    def test_stage_and_audit_only_pinned_program_and_profiles(self):
+        import shutil
+        from tools.build_portable import stage_deepseek1214
+        from tools.publish_portable_release import audit_accelerator
+        import portable_deepseek as pins
+        with tempfile.TemporaryDirectory() as d:
+            source = Path(d).resolve()
+            target = source/'stage'
+            exe = source/'.portable-build'/pins.SPRINT_ENGINE
+            exe.parent.mkdir(parents=True)
+            exe.write_bytes(b'fixture')
+            exe.with_name('personal.log').write_bytes(b'not for distribution')
+            (target/'data').mkdir(parents=True)
+            for name in (pins.TURBO_PROFILE, pins.QUALITY_PROFILE):
+                shutil.copyfile(ROOT/name, target/name)
+            with self.assertRaises(RuntimeError):
+                stage_deepseek1214(source, target)
+            with patch.object(pins, 'SPRINT_SHA256', hashlib.sha256(b'fixture').hexdigest()):
+                stage_deepseek1214(source, target)
+                listed = {p.relative_to(target).as_posix(): {'sha256': hashlib.sha256(p.read_bytes()).hexdigest()}
+                          for p in target.rglob('*') if p.is_file()}
+                audit_accelerator(listed)
+                self.assertEqual(set(listed), {pins.SPRINT_ENGINE, pins.QUALITY_PROFILE, pins.TURBO_PROFILE})
+                with self.assertRaises(ValueError):
+                    audit_accelerator({**listed, 'engine-dsv41-sprint/not-allowed.dll': {}})
+                for key in listed:
+                    with self.assertRaises(ValueError):
+                        audit_accelerator({**listed, key: {'sha256': '0'*64}})
+                with self.assertRaises(ValueError):
+                    stage_deepseek1214(source, target)

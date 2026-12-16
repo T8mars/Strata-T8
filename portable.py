@@ -317,7 +317,11 @@ def _refresh_updated_config(cfg_path, state, current, *, enable_vision=False, vi
         return
     if config.get('arch') == 'deepseek41':
         engine = ROOT/'engine-dsv41'
-        config.update(exe=str(engine/'strata-dsv41.exe'),cwd=str(ROOT),lib_dirs=[str(engine)])
+        from tools import portable_deepseek as ds
+        exe = engine/'strata-dsv41.exe'
+        if ds.saved_speed(config.get('args', [])) in ds.LOCAL_MODES:
+            exe = ds.check_sprint_engine(ROOT, ds.check_hardware(sys.modules[__name__], config))
+        config.update(exe=str(exe),cwd=str(ROOT),lib_dirs=[str(engine)])
         config.setdefault('fit_max_tokens',False)
         save_json(cfg_path,config)
         state['portable_fingerprint'] = current
@@ -527,7 +531,7 @@ def main():
     ap.add_argument('--qwen4-mtp',choices=['on','off'],help='Use a separately prepared local Qwen4 drafter; no download')
     ap.add_argument('--qwen4-loop',choices=['on','off'],help='Use a separately supplied matching local Qwen4 Loop file; no download')
     ap.add_argument('--runtime-lane',choices=['standard','compat'],help='Existing Qwen packs only: current signed engine or paired T8 compatibility engine')
-    ap.add_argument('--speed', choices=['full', 'faster', 'dspark', 'turbo'], help='DeepSeek: turbo uses 2 experts (3 with vision) + DSpark on OpenUncensored 1214; quality may decrease')
+    ap.add_argument('--speed', choices=['full', 'faster', 'dspark', 'turbo', 'sprint', 'quality'], help='DeepSeek: quality uses all 6 experts with strict DSpark; sprint is experimental approximate text only; turbo uses 2 experts (3 with vision) + DSpark on OpenUncensored 1214; quality may decrease')
     ap.add_argument('--backend', choices=['cuda', 'hip'])
     ap.add_argument('--port', type=int)
     ap.add_argument('--vision', choices=['no', 'auto', 'gpu', 'cpu'], help='use the bundled vision encoder (offline)')
@@ -611,6 +615,9 @@ def main():
         else:
             refresh_updated_config(cfg, state, current)
     config = read_config(cfg)
+    if deepseek:
+        from tools.portable_deepseek import check_saved_speed
+        check_saved_speed(sys.modules[__name__], config)
     # DeepSeek owns its picture tower and valued --vision flag; do not attach the Qwen reader.
     legacy_qwen = not deepseek and config.get('t8_runtime') != 'strata-0.2.26'
     if legacy_qwen and (args.vision is not None or args.vision_tokens is not None):

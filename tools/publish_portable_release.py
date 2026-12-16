@@ -87,6 +87,18 @@ def audit_deepseek_vendor(receipt, descriptor, listed):
             raise ValueError('DeepSeek executable or library differs from its signed vendor manifest: '+relative)
 
 
+def audit_accelerator(listed):
+    from portable_deepseek import (SPRINT_ENGINE, SPRINT_SHA256, QUALITY_PROFILE, QUALITY_SHA256,
+                                   TURBO_PROFILE, TURBO_SHA256)
+    actual = {p for p in listed if p.casefold().startswith('engine-dsv41-sprint/')}
+    if actual != {SPRINT_ENGINE}:
+        raise ValueError('Unexpected or missing DeepSeek accelerator executable')
+    for name, digest in ((SPRINT_ENGINE, SPRINT_SHA256), (QUALITY_PROFILE, QUALITY_SHA256),
+                         (TURBO_PROFILE, TURBO_SHA256)):
+        if listed.get(name, {}).get('sha256') != digest:
+            raise ValueError('Incorrect DeepSeek accelerator checksum: '+name)
+
+
 def audit_archive(archive, checksum, meta, head, edition, *, root=ROOT):
     """Hash the archive and every listed member, without extracting vendor files."""
     archive, checksum = Path(archive), Path(checksum)
@@ -140,6 +152,11 @@ def audit_archive(archive, checksum, meta, head, edition, *, root=ROOT):
         listed = {entry['path']: entry for entry in manifest['files']}
         if set(files) != set(listed) | {'PACKAGE-MANIFEST.json'}:
             raise ValueError('Release ZIP contains unlisted or missing files')
+        accelerated = ('features.json' in listed and
+                       _zip_json(package, prefix+'/features.json', 1024**2).get('deepseek1214_accelerator'))
+        if (accelerated
+                or any(p.casefold().startswith('engine-dsv41-sprint/') for p in listed)):
+            audit_accelerator(listed)
         for relative, declaration in listed.items():
             entry = files[relative]
             if entry.file_size != declaration['size']:

@@ -1206,6 +1206,12 @@ class StrataEngine:
             self.info["version"] = None
         if lazy:
             return
+        # Measure at each actual load, not when the lazy service was created.
+        # Keep self.spawn unmodified so a reload can use a different budget.
+        if (os.name == 'nt' and env and env.get('T8_DS1214_BOUND_STORE') == '1'
+                and os.path.basename(str(exe)).lower() == 'strata-dsv41.exe'):
+            from tools.portable_deepseek import launch_1214
+            args, env = launch_1214(args, env)
         self.unloaded = False            # `ended` stays True until READY (below): not alive while starting (#344)
         self.log = open(log, "a", encoding="utf-8") if log else subprocess.DEVNULL
         loading = threading.Event()                     # set once READY: the narrator below stops
@@ -2830,6 +2836,13 @@ class StrataEngine:
             if prefill_only:
                 raise ValueError("Native video cannot be prefill_only")
             head = f"GENIV {int(max_new)}{self.sampling_keys(sampling or {})}{rid_key} {embeddings} {media_spans}"
+        # Single-token answers can finish before a draft window pays for its
+        # extra reads. Use the same full model directly, only for short greedy
+        # text requests in T8 Quality. Never change sampling or expert count.
+        if (not embeddings and not prefill_only and rid is None and 0 < max_new <= 64
+                and getattr(self, 'spawn', None) and '--t8-quality' in self.spawn[1]
+                and ' temperature=' not in head):
+            head += ' spec=0'
         request = f"{head} {','.join(str(int(t)) for t in ids)}\n"
         try:
             if rid is not None:                          # several requests write to the engine at once
@@ -4676,6 +4689,9 @@ def child_env(cfg: dict, *, offline: bool = False) -> dict:
         env[str(k)] = str(v)
     if (cfg.get("arch") or "") == "deepseek41":      # (only this engine reads these; Qwen's environment is untouched)
         deepseek_slot_env(env, cfg)
+        if (os.name == 'nt' and cfg.get('deepseek_release') == '1214'
+                and cfg.get('model_name') == 'deepseek-v4.1-flash-1214-openuncensored'):
+            env['T8_DS1214_BOUND_STORE'] = '1'
     # Strict offline reaches children through the environment, because a tool subprocess or a model
     # loader is code this server does not own. Applied last so a profile's own `env` cannot remove
     # the policy by naming the same variable.
@@ -5112,6 +5128,7 @@ class Service:
         self.model_arch = None                        # the config's family ("qwen4exp", "qwen35moe"): None = no model-card defaults
         self.shared = {}                              # the web app's Chat settings for every client (POST /settings)
         self.shared_path = None                       # where they are kept between starts (next to the config)
+        self.t8_quality = self.t8_default_effort = False
         self.config_effort = None                     # #1641: the config's "reasoning_effort": the level for requests with none
         self.keep_awake = None                        # #1727 (opt-in): serve.keepawake.KeepAwake, the config's "prevent_sleep"
         self.fifo = threading.Lock()
@@ -5910,15 +5927,28 @@ class Service:
                 print(f"[strata] could not save the shared settings: {e}", flush=True)
         return self.shared
 
-    def effort_default(self) -> str | None:
-        """The thinking level of a request that names none: the Chat settings shared with apps first, then the config's
-        "reasoning_effort" (#1641).  Every API reads it here (the Responses API did not: 0.1.44.1)."""
-        return self.shared.get("reasoning_effort") or self.config_effort
+    def effort_default(self, req=None, api="openai") -> str | None:
+        """Only the automatic T8 preset yields to a tiny output cap. Explicit settings win."""
+        shared = self.shared.get("reasoning_effort")
+        if shared or not self.t8_default_effort or self.config_effort != "high" or req is None:
+            return shared or self.config_effort
+        cap = req.get("max_output_tokens") if api == "responses" else req.get("max_tokens")
+        if api == "openai" and req.get("max_completion_tokens") is not None:
+            cap = req["max_completion_tokens"]
+        if cap is None:
+            cap = self.shared.get("max_tokens")
+        # Do not suppress requested thinking, even if the budget is too small.
+        # Invalid values still go through the normal API validation.
+        if (type(cap) is int and 0 < cap < DS41_SMALL_CAP_MIN and not self.reasoning_budget_configured
+                and all(src.get(k) is None for src in (req, self.shared)
+                        for k in ("reasoning_budget_tokens", "thinking_budget_tokens"))):
+            return "none"
+        return self.config_effort
 
     def with_shared(self, req: dict, api: str) -> dict:
         """The request with the shared thinking level and max tokens filled in where it has none of its own."""
         s = self.shared
-        effort = self.effort_default()
+        effort = self.effort_default(req, api)
         if not s and not effort:
             return req
         req = dict(req)
@@ -7143,7 +7173,11 @@ class Service:
                         # thinking ended, after the blank line the template puts before a call.
                         if wrap:
                             budget = st["thinking_budget"] = None
-                            text = REASONING_WRAP_UP + (force or "")
+                            # With very little room the English wrap-up can consume
+                            # every remaining token. Keep the real closing tag and
+                            # any forced tool opener; never extend max_new.
+                            compact = self.t8_quality and max_new - n < DS41_SMALL_CAP_MIN
+                            text = (REASONING_CLOSE if compact else REASONING_WRAP_UP) + (force or "")
                         else:
                             text = "\n" * (2 - (len(tail) - len(tail.rstrip("\n")))) + force
                         force = None
@@ -9345,7 +9379,7 @@ def make_handler(svc: Service):
             responses_api.check_request(req)
             messages = responses_api.input_messages(req)
             tools, names, skipped = responses_api.request_tools(req)
-            kw = responses_api.template_kwargs(req, {"reasoning_effort": svc.effort_default()})
+            kw = responses_api.template_kwargs(req, {"reasoning_effort": svc.effort_default(req, "responses")})
             try:
                 self._no_local_images(messages)              # as on the chat route: no file read for a foreign page
             except ValueError as e:
@@ -10855,6 +10889,8 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     svc.launch_attestation = launch_attestation
     if cfg.get('arch')=='deepseek41':
         svc.deepseek_release=cfg.get('deepseek_release','1017')
+        svc.t8_quality = svc.deepseek_release == '1214' and '--t8-quality' in cfg.get('args', [])
+        svc.t8_default_effort = svc.t8_quality and cfg.get('t8_quality_default_effort') is True
     if (cfg.get("arch") or "") == "deepseek41" and vision is None and a.engine == "strata":
         # DeepSeek-V4.1 reads pictures with the engine's own tower (--vision on, the default): no separate reader process.
         # `--vision off` in the config's args, or a pack without a tower, leaves svc.vision None: pictures are refused with the 400 as before.
