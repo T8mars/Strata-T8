@@ -527,7 +527,7 @@ def main():
     ap.add_argument('--qwen4-mtp',choices=['on','off'],help='Use a separately prepared local Qwen4 drafter; no download')
     ap.add_argument('--qwen4-loop',choices=['on','off'],help='Use a separately supplied matching local Qwen4 Loop file; no download')
     ap.add_argument('--runtime-lane',choices=['standard','compat'],help='Existing Qwen packs only: current signed engine or paired T8 compatibility engine')
-    ap.add_argument('--speed', choices=['full', 'faster', 'dspark'], help='DeepSeek only: full, faster or matching DSpark drafter')
+    ap.add_argument('--speed', choices=['full', 'faster', 'dspark', 'turbo'], help='DeepSeek: turbo uses 2 experts (3 with vision) + DSpark on OpenUncensored 1214; quality may decrease')
     ap.add_argument('--backend', choices=['cuda', 'hip'])
     ap.add_argument('--port', type=int)
     ap.add_argument('--vision', choices=['no', 'auto', 'gpu', 'cpu'], help='use the bundled vision encoder (offline)')

@@ -30,6 +30,7 @@ html { scroll-padding-top: 90px; }
 }
 @media (max-width: 385px) { .topbar .byline { display: none; } }
 
+.candidate-turbo { margin-top: 10px; }
 .media-options { margin-top: 18px; padding: 16px; border: 1px solid #d5e4df; border-radius: 10px; }
 .media-options:target { outline: 2px solid #0b756f; }
 .media-options h3 { font-size: 15px; margin: 0 0 10px; }
@@ -39,5 +40,5 @@ html { scroll-padding-top: 90px; }
 #q4-modes button:enabled:hover { box-shadow: 0 0 0 1px #0b756f; }
 #q4-modes button:disabled { opacity: .65; cursor: not-allowed; }
 #media-note { margin: 10px 0 0; font-size: 13px; color: #45615a; }
-#media-note[data-warning="true"] { color: #90400f; }
+#media-note[data-warning="true"], #deepseek-hint[data-warning="true"] { color: #90400f; }
 @media (max-width: 420px) { .media-options { padding: 12px; } #q4-modes button { font-size: 12px; padding: 4px; } }

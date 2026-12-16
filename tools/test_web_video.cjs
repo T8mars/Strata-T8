@@ -411,6 +411,47 @@ test('manually entered DeepSeek pack applies text-only limits before import and 
   assert.equal(ui.nodes['native-video'].checked,true);assert.equal(ui.nodes['deepseek-options'].hidden,true);
 });
 
+test('DeepSeek Turbo shortcut previews speed without changing the running model',async()=>{
+  const ui=setupPage();
+  const prior=ui.context.fetch;
+  const model={path:'D:/DS',label:'DeepSeek',family:'deepseek41',dspark_available:true,turbo_available:true,vision_available:true};
+  ui.context.fetch=async(url,opt)=>url==='/api/models'?{ok:true,json:async()=>({models:[model]})}:prior(url,opt);
+  await ui.run('scan()');
+  const quick=ui.nodes.candidates.children[0].querySelector('.candidate-turbo');
+  quick.onclick();
+  assert.equal(ui.nodes['model-path'].value,'D:/DS');
+  assert.equal(ui.nodes['deepseek-speed'].value,'turbo');
+  assert.ok(ui.nodes['deepseek-speed'].focused);
+  assert.match(ui.nodes['deepseek-hint'].textContent,/保存/);
+  assert.equal(ui.calls.filter(c=>['/api/stop','/api/import'].includes(c.url)).length,0);
+  ui.run("render({...state,job:{state:'starting'}})");
+  assert.equal(quick.disabled,true);
+});
+
+test('Turbo only applies to eligible packs, shows its tradeoff and survives saving',async()=>{
+  const ui=setupPage(false,false,'deepseek41');
+  const model={family:'deepseek41',path:'D:/DS',dspark_available:true,turbo_available:true,vision_available:true};
+  ui.context.t8model=model;
+  ui.run("initialized=false; selectedFamily=null; render({...state,model:t8model,defaults:{...state.defaults,path:'D:/DS',speed:'turbo'}})");
+  assert.equal(ui.nodes['turbo-mode'].disabled,false);
+  assert.equal(ui.nodes['deepseek-speed'].value,'turbo');
+  assert.match(ui.nodes['deepseek-hint'].textContent,/降低回答质量/);
+  assert.match(ui.nodes['deepseek-hint'].textContent,/3 个专家/);
+  ui.nodes.vision.value='no';ui.nodes.vision.onchange();
+  assert.match(ui.nodes['deepseek-hint'].textContent,/2 个专家/);
+  const prior=ui.context.fetch;
+  ui.context.fetch=async(url,opt)=>url==='/api/check'?{ok:true,json:async()=>({model})}:prior(url,opt);
+  await ui.run('importSelectedModel()');
+  assert.equal(ui.calls.find(c=>c.url==='/api/import').body.speed,'turbo');
+  ui.run('applyModelCapabilities({...t8model,turbo_available:false})');
+  assert.equal(ui.nodes['deepseek-speed'].value,'full');
+  assert.equal(ui.nodes['turbo-mode'].hidden,true);
+  assert.equal(ui.nodes['dspark-mode'].disabled,false);
+  ui.run('applyModelCapabilities({...t8model,dspark_available:false})');
+  assert.equal(ui.nodes['turbo-mode'].disabled,true);
+  assert.equal(ui.nodes['dspark-mode'].disabled,true);
+});
+
 test('DeepSeek Faster is explicit and first entering Qwen restores visual defaults',async()=>{
   const ui=setupPage(false,false,'deepseek41');ui.nodes['deepseek-speed'].value='faster';
   await ui.run('importSelectedModel()');

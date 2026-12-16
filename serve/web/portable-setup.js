@@ -203,7 +203,8 @@ function render(current) {
   for (const id of ['runtime-lane', 'q4-mtp', 'q4-loop', 'shape-archive']) if ($(id)) $(id).disabled = blocked;
   syncVisionControls();
   for (const id of ["download-path", "download-consent", "prepare"]) $(id).disabled = blocked || current.running;
-  for (const button of $("candidates").querySelectorAll(".candidate-select")) button.disabled = blocked;
+  for (const cls of ['.candidate-select', '.candidate-turbo'])
+    for (const button of $("candidates").querySelectorAll(cls)) button.disabled = blocked;
   $("running-notice").hidden = !current.running;
   $("save").textContent = current.running ? "保存并切换模型" : "保存并进入";
   markSelectedModel();
@@ -360,6 +361,23 @@ async function scan() {
         if (state?.running && state.model?.path?.toLowerCase() === model.path.toLowerCase()) return;
         await importSelectedModel();
       };
+      if (model.family === 'deepseek41' && model.turbo_available && model.dspark_available) {
+        const quick = document.createElement('button');
+        quick.type = 'button'; quick.className = 'button secondary candidate-turbo';
+        quick.textContent = '设置极速档';
+        quick.disabled = button.disabled;
+        quick.onclick = () => {
+          if (choosing || networkPosting || setupJobBusy(state)) return;
+          resetModelCheck();
+          $('model-path').value = model.path;
+          applyModelCapabilities(model);
+          markSelectedModel();
+          $('deepseek-speed').value = 'turbo';
+          updateDeepSeekHint();
+          $('deepseek-speed').focus();
+        };
+        card.append(quick);
+      }
       container.append(card);
     }
     // Raw checkpoints are informative only. Never offer a switch or API ID.
@@ -464,13 +482,33 @@ function syncVisionControls() {
   if (!canUseNative) $('native-video').checked = false;
   $('native-video').disabled = !canUseNative || choosing || networkPosting || setupJobBusy(state);
   renderMediaOptions(available, canUseNative);
+  if (ds) updateDeepSeekHint();
 }
+function updateDeepSeekHint() {
+  const mode = $('deepseek-speed').value;
+  const hint = $('deepseek-hint');
+  if (!hint) return;
+  hint.textContent = ({
+    full: '保留全部 6 个专家，适合复杂推理。速度优先可切换其他档位。',
+    faster: '每个 token 使用 5 个专家，速度与回答质量可能改变。',
+    dspark: '由草稿模型预测后再用 6 个专家验证。实际加速取决于命中率。',
+    turbo: ($('vision').value === 'gpu'
+      ? '已启用视觉，使用 3 个专家，速度低于仅文本。'
+      : '仅文本，使用 2 个专家。') +
+      '可能降低回答质量。启动时会预读常用专家，适合大内存和高速 SSD。点击下方保存按钮生效。'
+  })[mode] || '';
+  hint.dataset.warning = String(mode === 'turbo');
+}
+$('deepseek-speed').onchange = updateDeepSeekHint;
 function applyModelCapabilities(model) {
   modelHasVision = !!model.vision_available;
   $('deepseek-options').hidden = model.family !== 'deepseek41';
   if (model.family === 'deepseek41') {
     if ($('dspark-mode')) $('dspark-mode').disabled = !model.dspark_available;
-    if (!model.dspark_available && $('deepseek-speed').value === 'dspark') $('deepseek-speed').value = 'full';
+    const turbo = !!(model.dspark_available && model.turbo_available);
+    $('turbo-mode').disabled = $('turbo-mode').hidden = !turbo;
+    if ((!model.dspark_available && $('deepseek-speed').value === 'dspark') ||
+        (!turbo && $('deepseek-speed').value === 'turbo')) $('deepseek-speed').value = 'full';
     if (selectedFamily && selectedFamily !== 'deepseek41') {
       qwenSettings = {context:$('context').value, vision:$('vision').value, native:$('native-video').checked, backend:$('backend').value};
     }

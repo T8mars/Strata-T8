@@ -59,6 +59,77 @@ class Pack(unittest.TestCase):
                     dict(args=cfg['args']*2),dict(arch='qwen')):
             self.assertFalse(ds.matches_config(m,{**cfg,**bad}),bad)
 
+    def test_turbo_preload_is_opt_in_reversible_and_specific_to_this_pack(self):
+        import portable
+        from serve import portable_ui as ui
+        self.issue()
+        app = self.d/'app'
+        (app/'engine-dsv41').mkdir(parents=True)
+        (app/'engine-dsv41/strata-dsv41.exe').touch()
+        seed = app/ds.TURBO_PROFILE
+        seed.parent.mkdir()
+        seed.write_bytes((ROOT/ds.TURBO_PROFILE).read_bytes())
+        model = dict(ds.inspect_pack(self.d), dspark_available=True, vision_available=True)
+        with patch.object(portable,'ROOT',app), patch.object(ds,'check_hardware'), \
+                patch.object(ds,'inspect_pack',return_value=model):
+            def build(speed=None):
+                return ds.build_config(portable,self.d,8192,vision='gpu',speed=speed)
+            path,base = build()
+            self.assertEqual(ds.saved_speed(base['args']),'full')
+            base['args']+=['--cpu-threads','9']
+            portable.save_json(path,base)
+            _,cfg = build('turbo')
+            for _ in range(2):
+                args=cfg['args']
+                self.assertEqual(ds.saved_speed(args),'turbo')
+                self.assertEqual(ds._option(args,'--experts'),'3')
+                self.assertEqual(ds._option(args,'--vision'),'on')
+                self.assertEqual(args.count('--profile-readonly'),1)
+                self.assertEqual(args.count('--expert-profile'),1)
+                self.assertEqual(ds._option(args,'--cpu-threads'),'9')
+                portable.save_json(path,cfg)
+                _,cfg=build()
+            self.assertTrue(ds.matches_config(model,cfg))
+            _,txt=ds.build_config(portable,self.d,8192,vision='no')
+            self.assertEqual(ds._option(txt['args'],'--experts'),'2')
+            self.assertEqual(ds.saved_speed(txt['args']),'turbo')
+            self.assertTrue(ds.matches_config(model,txt))
+            self.assertFalse(ds.matches_config(model,dict(txt,args=ds.set_option(txt['args'],'--vision','on'))))
+            for mode in ('dspark','full','faster'):
+                _,normal=build(mode)
+                self.assertEqual(ds.saved_speed(normal['args']),mode)
+                self.assertNotIn('--profile-readonly',normal['args'])
+                self.assertNotIn('--expert-profile',normal['args'])
+            setup=ui.ModelSetup.__new__(ui.ModelSetup)
+            setup.root=app
+            setup.portable=portable
+            request={'path':str(self.d),'speed':'turbo','vision':'gpu'}
+            with patch.object(ui,'model_summary',return_value=dict(model,path=str(self.d),
+                                                                   text_only=False,turbo_available=True)):
+                self.assertEqual(setup._options(request)[0]['speed'],'turbo')
+                with self.assertRaises(ui.SetupError): setup._options(dict(request,speed=['turbo']))
+                seed.write_bytes(bytes(40*384*4))
+                with self.assertRaises(ui.SetupError): setup._options(request)
+                with self.assertRaisesRegex(RuntimeError,'路由'): build('turbo')
+                self.assertEqual(ds.saved_speed(build('full')[1]['args']),'full')
+            model['model_name']='deepseek-v4.1-flash-1214'
+            with self.assertRaisesRegex(RuntimeError,'OpenUncensored'):build('turbo')
+            model['dspark_available']=False
+            with self.assertRaisesRegex(RuntimeError,'DSpark'):build('turbo')
+
+    def test_turbo_keeps_existing_expert_prefs(self):
+        args=['--profile-readonly','--cpu-threads','8']
+        saved=list(args)
+        ds._speed_profile(args,'turbo',ROOT)
+        ds._speed_profile(args,'full',ROOT)
+        self.assertEqual(args,saved)
+        with self.assertRaisesRegex(RuntimeError,'expert-profile'):
+            ds._speed_profile(['--expert-profile=mine.bin'],'turbo',ROOT)
+        eq=['--expert-profile='+ds.TURBO_PROFILE,'--profile-readonly','--experts=2','--dspark=on']
+        self.assertEqual(ds.saved_speed(eq),'turbo')
+        ds._speed_profile(eq,'full',ROOT)
+        self.assertEqual(eq,['--experts=2','--dspark=on'])
+
     def test_headless_visionready_does_not_attach_qwen_or_lose_ds_vision(self):
         import portable
         with (self.d/'ds4.txt').open('a') as stream:

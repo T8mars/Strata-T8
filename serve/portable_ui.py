@@ -23,6 +23,7 @@ from strata_control.childenv import quiet_crash_env
 from urllib.parse import urlsplit
 import webbrowser
 from serve import api_access
+from tools import portable_deepseek as deepseek
 
 ROOT = Path(__file__).resolve().parents[1]
 BODY_LIMIT = 16 * 1024
@@ -159,7 +160,8 @@ def model_summary(data, portable):
     return {'path': str(path), 'family': model['family'], 'quantization': model['model'],
             'label': label, 'api_model_id': portable.model_api_id(model), 'shape_engine': bool(model.get('t8_shape_engine')),
             'bytes': sum(e['size'] for e in model.get('files', [])), 'complete': True,
-            **({'dspark_available':bool(model.get('dspark_available')),'ds_release':model.get('ds_release','1017')}
+            **({'dspark_available':bool(model.get('dspark_available')),'ds_release':model.get('ds_release','1017'),
+                'turbo_available':deepseek.turbo_capable(model)}
                if model['family']=='deepseek41' else {}),
             'text_only': model.get('text_only', False), 'vision_available': model.get('vision_available', False),
             **({'vision_issue': model['vision_issue']} if model.get('vision_issue') else {}),
@@ -319,10 +321,18 @@ class ModelSetup:
             raise SetupError('此整合包的 DeepSeek 需要 NVIDIA CUDA 后端。')
         if native and ((summary['family'] != 'qwen' and not summary.get('qwen4_temporal')) or backend == 'hip'):
             raise SetupError('原生视频需要 Qwen NVIDIA 配置；DeepSeek 仅可在启用视觉后使用抽帧模式。')
-        if data.get('speed')=='dspark' and not summary.get('dspark_available'):
+        if 'speed' in data and (summary['family'] != 'deepseek41' or not isinstance(data['speed'],str)
+                                or data['speed'] not in deepseek.SPEEDS):
+            raise SetupError('无效的 DeepSeek 速度模式。')
+        if data.get('speed') in ('dspark', 'turbo') and not summary.get('dspark_available'):
             raise SetupError('当前模型缺少匹配的 DSpark 草稿组件。')
-        if 'speed' in data and (summary['family'] != 'deepseek41' or data['speed'] not in ('full', 'faster','dspark')):
-            raise SetupError('完整质量 / 更快 / DSpark 只适用于 DeepSeek。')
+        if data.get('speed') == 'turbo':
+            if not summary.get('turbo_available'):
+                raise SetupError('极速档仅适用于带 DSpark 的 OpenUncensored 1214。')
+            try:
+                deepseek.check_turbo_profile(self.root)
+            except (OSError, RuntimeError) as exc:
+                raise SetupError(str(exc)) from exc
         if native and vision == 'no':
             raise SetupError('原生视频需要先启用视觉。')
         if native and summary.get('qwen4_temporal'):
@@ -398,15 +408,8 @@ class ModelSetup:
                 backend = 'cuda'
             if getattr(self.options, 'context', None) is None:
                 context = min(context, 8192)
-        speed = 'full'
-        for index, arg in enumerate(args):
-            if arg == '--experts' and index + 1 < len(args):
-                speed = 'faster' if args[index + 1] == '5' else 'full'
-            elif arg.startswith('--experts='):
-                speed = 'faster' if arg.partition('=')[2] == '5' else 'full'
-        if any(v=='--dspark=on' or (v=='--dspark' and args[i+1:i+2]==['on']) for i,v in enumerate(args)):
-            speed='dspark'
-        if getattr(self.options, 'speed', None) in ('full', 'faster','dspark'):
+        speed = deepseek.saved_speed(args)
+        if getattr(self.options, 'speed', None) in deepseek.SPEEDS:
             speed = self.options.speed
         return {'path': self.requested or (self.model or {}).get('path', ''), 'port': port,
                 'context': context, 'vision': vision, 'native_video': native,
@@ -799,6 +802,11 @@ class ModelSetup:
         data = self.portable.data_path(self.requested)
         if config.get('arch') == 'deepseek41' or (data/'ds4.txt').is_file():
             from tools.portable_deepseek import matches_config
+            if deepseek.saved_speed(config.get('args', [])) == 'turbo':
+                try:
+                    deepseek.check_turbo_profile(self.root)
+                except (OSError, RuntimeError) as exc:
+                    raise SetupError(str(exc)) from exc
             if not matches_config(self.portable.model_delivery(data), config):
                 raise SetupError('模型目录与保存的 DeepSeek 版本或 API ID 不一致，请重新选择模型并保存。')
         current = self.portable.fingerprint(data)

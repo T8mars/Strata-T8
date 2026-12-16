@@ -225,6 +225,11 @@ def matches_config(model, cfg):
             or cfg.get('deepseek_release', '1017') != model['ds_release']):
         return False
     args = cfg.get('args', [])
+    if saved_speed(args) == 'turbo':
+        required = '3' if _option(args,'--vision') == 'on' else '2'
+        if (not turbo_capable(model) or '--profile-readonly' not in args
+                or _option(args, '--experts') != required):
+            return False
     packs = [args[i+1] if arg == '--pack' and i+1 < len(args) else arg.partition('=')[2]
              for i, arg in enumerate(args) if arg == '--pack' or arg.startswith('--pack=')]
     folder = Path(model['pack_dir'])
@@ -249,6 +254,63 @@ def set_option(args, flag, value):
     return kept+[flag, str(value)]
 
 
+# 40 x 384 little-endian uint32 routing counts, not weights or conversation text.
+# Relative to the engine cwd; the package may be moved between machines.
+TURBO_PROFILE = 'data/deepseek1214-ou.profile'
+TURBO_SHA256 = 'ee4f22bf9ec3a418505776736618e2c75ec10572f4edd1a02ff11d6f4a823019'
+SPEEDS = {'full': (6, 'none'), 'faster': (5, 'none'), 'dspark': (6, 'on'), 'turbo': (2, 'on')}
+
+
+def turbo_capable(model):
+    return (model.get('ds_release') == '1214' and model.get('dspark_available') is True
+            and model.get('model_name') == 'deepseek-v4.1-flash-1214-openuncensored')
+
+
+def check_turbo_profile(root):
+    path = Path(root) / TURBO_PROFILE
+    if (not path.is_file() or path.stat().st_size != 40 * 384 * 4
+            or hashlib.sha256(path.read_bytes()).hexdigest() != TURBO_SHA256):
+        raise RuntimeError('极速档路由统计文件缺失或损坏，请校验整合包，或选择完整质量。')
+
+
+def _option(args, name):
+    for i in range(len(args)-1, -1, -1):
+        if args[i].startswith(name + '='):
+            return args[i].partition('=')[2]
+        if args[i] == name and i+1 < len(args):
+            return args[i+1]
+    return None
+
+
+def saved_speed(args):
+    if _option(args, '--dspark') == 'on':
+        if _option(args, '--experts') in ('2','3') and _option(args, '--expert-profile') == TURBO_PROFILE:
+            return 'turbo'
+        return 'dspark'
+    return 'faster' if _option(args, '--experts') == '5' else 'full'
+
+
+def _speed_profile(args, speed, root):
+    # Only undo our own pair. Never replace a hand-picked expert profile, write
+    # to the seed, or leave readonly enabled on the user's normal profile.
+    for i in range(len(args)-1, -1, -1):
+        if args[i:i+2] == ['--expert-profile', TURBO_PROFILE]:
+            del args[i:i+2]
+        elif args[i] == '--expert-profile=' + TURBO_PROFILE:
+            del args[i]
+        else:
+            continue
+        if args[i:i+1] == ['--profile-readonly']:
+            del args[i]
+    if speed == 'turbo':
+        check_turbo_profile(root)
+        if _option(args, '--expert-profile') is not None:
+            raise RuntimeError('已配置自定义专家统计文件。请保留原模式或移除自定义 --expert-profile 后再启用极速档。')
+        args.extend(['--expert-profile', TURBO_PROFILE])
+        if '--profile-readonly' not in args:
+            args.append('--profile-readonly')
+
+
 def build_config(portable, directory, context=None, backend=None, vision=None, port=None, native_video=None, speed=None):
     """Build a validated profile without changing the web installation's files."""
     model = inspect_pack(directory)
@@ -262,10 +324,12 @@ def build_config(portable, directory, context=None, backend=None, vision=None, p
         raise RuntimeError('This DeepSeek pack is text-only; select Qwen for images and video')
     if vision == 'cpu':
         raise RuntimeError('DeepSeek pictures use its own CUDA vision tower; CPU vision is available for Qwen')
-    if speed=='dspark' and not model.get('dspark_available'):
+    if speed is not None and (not isinstance(speed,str) or speed not in SPEEDS):
+        raise RuntimeError('Invalid DeepSeek speed: choose full, faster, dspark or turbo')
+    if speed in ('dspark','turbo') and not model.get('dspark_available'):
         raise RuntimeError('DSpark requires a matching prepared drafter for this model')
-    if speed not in (None, 'full', 'faster', 'dspark'):
-        raise RuntimeError('DeepSeek speed must be full, faster or dspark')
+    if speed == 'turbo' and not turbo_capable(model):
+        raise RuntimeError('极速档仅适用于带 DSpark 的 OpenUncensored 1214。')
     key=os.path.normcase(str(Path(directory).resolve()))
     if model.get('ds_release')=='1214':key+=':'+model['model_name']
     identity=hashlib.sha256(key.encode('utf-8')).hexdigest()[:12]
@@ -310,9 +374,17 @@ def build_config(portable, directory, context=None, backend=None, vision=None, p
     option('--vision','on' if vision == 'gpu' and model['vision_available'] else 'off')
     if vision == 'gpu' and model['vision_available']:
         option('--reserve-mib',900,only_missing=True)
+    if speed is None and saved_speed(args) == 'turbo':
+        speed = 'turbo' if turbo_capable(model) else 'full'
     if speed is not None:
-        option('--experts', 5 if speed == 'faster' else 6)
-        option('--dspark','on' if speed=='dspark' else 'none')
+        _speed_profile(args, speed, portable.ROOT)
+        experts, drafter = SPEEDS[speed]
+        # At two experts the 1214 tower confused red/blue frames in the paired
+        # caption test. The engine fixes top-k at launch, not per request.
+        if speed == 'turbo' and vision == 'gpu':
+            experts = 3
+        option('--experts', experts)
+        option('--dspark', drafter)
     if not model.get('dspark_available'):
         option('--dspark','none')
     cfg.update(exe=str(engine),args=args,cwd=str(portable.ROOT),tokenizer=str(Path(model['pack_dir'])/'tokenizer'),
