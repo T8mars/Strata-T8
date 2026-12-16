@@ -45,7 +45,7 @@ public:
         uint64_t tr[3] = {0, 0, 0};                            // matrix r's place in the blob
         uint64_t blob = 0;                                     // the blob's bytes (gaps of 8192 between matrices)
     };
-    enum Policy { kLru = 0, kLfu = 1 };
+    enum Policy { kLru = 0, kLfu = 1, kReuse = 3 };
     struct Stats {
         std::atomic<int64_t> hits{0}, misses{0}, prefetched{0}, prefetch_used{0}, prefetch_wasted{0}, evictions{0}, fails{0};
         std::atomic<int64_t> bytes_read{0}, wait_ns{0}, no_slot{0}, cancelled{0}, put{0};
@@ -165,7 +165,7 @@ public:
                 if (sp.prefetch) st_.prefetch_used.fetch_add(1, std::memory_order_relaxed);
                 sp.prefetch = false;
                 sp.pin++;
-                sp.tick = ++clock_;
+                sp.tick = hit_tick();
                 sl[(size_t) i] = s;
                 continue;
             }
@@ -317,7 +317,7 @@ public:
         std::lock_guard<std::mutex> lk(mu_);
         touch_heat(layer, e);
         const int s = where_[(size_t) layer][(size_t) e];
-        if (s >= 0) slots_[(size_t) s].tick = ++clock_;
+        if (s >= 0) slots_[(size_t) s].tick = hit_tick();
     }
     bool gpu_mapped() const { return !chunk_dev_.empty() && chunk_dev_[0] != nullptr; }
     /// The arena's address range (the device sees its host pointers as they are when the mapping is the identity)
@@ -448,11 +448,19 @@ private:
     };
 
     static int vis_hash(int layer, int e) { return (int) (((unsigned) layer * 2654435761u + (unsigned) e * 40503u) >> 7) % 100; }
+    // A window can touch thousands of distinct experts once. Give a resident
+    // hit one and a half store turnovers of recency credit, not a permanent pin.
+    // Misses, speculative reads and VRAM returns still enter at the plain tick.
+    // Use allocated slots (not the requested budget); never accumulate credit.
+    uint64_t hit_tick() {
+        return ++clock_ + (cfg_.policy == kReuse ? nalloc_ + nalloc_ / 2 : 0);
+    }
     double score(const Slot& sp) const {
-        if (cfg_.policy == kLru) return (double) sp.tick;
+        if (cfg_.policy == kLru || cfg_.policy == kReuse) return (double) sp.tick;
         return (double) heat_[(size_t) sp.layer][(size_t) sp.expert] + 1e-9 * (double) sp.tick;
     }
     void touch_heat(int layer, int e) {
+        if (cfg_.policy == kReuse) return;
         heat_[(size_t) layer][(size_t) e] += 1.0f;
         if (cfg_.policy != kLru && ++hits_in_layer_[(size_t) layer] % (uint64_t) cfg_.decay_every == 0)
             for (float& h : heat_[(size_t) layer]) h *= cfg_.decay;   // (a linear pass over 384 floats every 240 accesses of that layer)

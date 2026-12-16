@@ -52,6 +52,8 @@ struct Options {
     // experts a word takes: -1 the rule (5 where the cards hold 16 GiB or less in all, else the model's 6), N the router's top N with
     // their weights renormalised (--experts 6: full quality); ds4_experts_rule.hpp
     int experts = -1;
+    bool t8_quality = false;         // full 1214 routing and native speculative verification, not Sprint
+    bool t8_sprint = false;          // opt-in approximate DSpark text mode; never an automatic hardware default
     bool dspark_auto = true;
     bool dspark = true;              // load the DSpark drafter (the checkpoint's mtp.* blocks) for speculative decoding
     int dspark_block = 0;             // at most this many drafts a round (--dspark-block N; 0: the pack's block size)

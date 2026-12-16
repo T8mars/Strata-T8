@@ -115,8 +115,10 @@ std::vector<int> parse_ids(const std::string& s) {
 void usage() {
     std::fprintf(stderr,
                  "maya-ds4 --pack <model>/maya-ds4 [--gpus 0,1,...] [--max-context N] [--reserve-mib N]\n"
-                 "           [--vram-experts F] [--cpu-threads N] [--expert-profile FILE|none] [--profile-readonly] [--ssd-cache GB] [--ssd-policy lru|lfu|lfulru] [--no-expert-cache] [--verbose]\n"
+                 "           [--vram-experts F] [--cpu-threads N] [--expert-profile FILE|none] [--profile-readonly] [--ssd-cache GB] [--ssd-policy lru|lfu|lfulru|reuse] [--no-expert-cache] [--verbose]\n"
                  "           [--tp N] [--threads on|off] [--prefill-chunk N] [--dspark on|off|none|auto] [--dspark-block N] [--dspark-conf F] [--experts N|auto]\n"
+                 "           [--t8-quality (1214 text, 6 experts, native DSpark verification)]\n"
+                 "           [--t8-sprint (experimental approximate 1214 text decoding, changes the output)]\n"
                  "           [--vision on|off] [--vision-resident (--serve: keep the picture tower on the card; default: in RAM between pictures)] [--mmap-experts on|off|auto] [--parallel N (--serve: N conversations at once)]\n"
                  "           (--ids I,J,... [--images FILE] [--n N] [--dump-logits FILE] | --serve\n"
                  "           | --encode-image FILE.rgb --size WxH --dump-image OUT\n"
@@ -510,7 +512,7 @@ bool parse_gen(const std::string& line, Req& r, bool geni) {
     return !r.ids.empty() && (!geni || !r.file.empty());
 }
 
-int serve(strata::ds4::Model& m, const std::string& eos_list, bool spec, float conf_min, const std::string& pack) {
+int serve(strata::ds4::Model& m, const std::string& eos_list, bool spec, float conf_min, const std::string& pack, bool sprint, bool quality) {
     std::vector<int> eos = parse_ids(eos_list);
     for (const std::string& l : m.info_lines()) std::printf("%s\n", l.c_str());
     if (m.seq_count() > 1)   // (--parallel: n conversations at once, GEN rid=<id>)
@@ -1373,6 +1375,7 @@ int serve(strata::ds4::Model& m, const std::string& eos_list, bool spec, float c
             continue;
         }
         m.begin_request();   // (DISK_SKIP_AUTO: between requests only)
+        const auto store_start = quality ? m.stats() : strata::ds4::Stats{};
         Prompt P;
         if (!prompt_in(r, geni, "", [&in] { return in.stop.load(); }, P)) continue;
         const double t0 = P.t0;
@@ -1380,6 +1383,9 @@ int serve(strata::ds4::Model& m, const std::string& eos_list, bool spec, float c
         std::string err;
         const double t1 = now_ms();
         long long produced = 0;
+        long long next_mark = 56, thought_end = -1, penalty_until = 0;
+        // The 1214 template uses reserved control tokens, not BPE spellings.
+        const bool sprint_thinking = sprint && !r.ids.empty() && r.ids.back() == 128821;
         const char* finish = "length";
         const long long limit = r.max_new > 0 ? r.max_new : m.max_context() - (long long) r.ids.size();
         long long d_off = 0, d_acc = 0;
@@ -1430,6 +1436,15 @@ int serve(strata::ds4::Model& m, const std::string& eos_list, bool spec, float c
                 finish = "cancel";
                 break;
             }
+            // A second reserved close after an answer can cause the drafter to
+            // replay it. Do not treat ordinary text spelling the tag as a stop.
+            if (sprint_thinking && tok == 128822) {
+                if (thought_end >= 0 && produced - thought_end > 8) {
+                    finish = "stop";
+                    break;
+                }
+                thought_end = produced;
+            }
             std::printf("T %d\n", tok);
             ++produced;
             if (produced % 8 == 0) stat_line();
@@ -1442,6 +1457,32 @@ int serve(strata::ds4::Model& m, const std::string& eos_list, bool spec, float c
             }
             if (produced >= limit || m.pos() >= m.max_context()) break;
             if (got.empty()) {   // the next round: the drafts (if any) and the token after them
+                // A repeated long passage in the current completion can lock greedy
+                // generation into a loop even with exact draft checks. Temporarily
+                // return to normal verification with a local repeat penalty. Never
+                // override an explicit user penalty or compare against the prompt.
+                if (sprint && r.pen_n == 0 && produced >= 36) {
+                    const auto& hist = m.tokens();
+                    if (penalty_until && produced >= penalty_until) {
+                        m.set_penalties(0, 1.0f, 0.0f, 0.0f);
+                        penalty_until = 0;
+                    }
+                    if (!penalty_until && hist.size() >= r.ids.size() + 32) {
+                        const auto first = hist.end() - std::min<size_t>(hist.size() - r.ids.size(), 384);
+                        const auto tail = hist.end() - 16;
+                        if (std::search(first, tail, tail, hist.end()) != tail) {
+                            m.set_penalties((int) (hist.end() - first), 1.16f, 0.08f, 0.0f);
+                            penalty_until = produced + 10;
+                        }
+                    }
+                }
+                // A budget stop can land inside already verified drafts. Mark
+                // only complete windows, shortly before common wrap boundaries,
+                // to avoid replaying the entire generation on continuation.
+                if ((sprint || quality) && produced >= next_mark && m.marks_cap() > 0) {
+                    m.mark(false);
+                    next_mark += 64;
+                }
                 const int room = (int) std::min<long long>(limit - produced, m.max_context() - m.pos());
                 int off = 0, acc = 0;
                 // a round whose drafts were all below the confidence floor: the next one does without the drafter
@@ -1484,6 +1525,12 @@ int serve(strata::ds4::Model& m, const std::string& eos_list, bool spec, float c
                      t1 > t0 ? 1000.0 * (double) (r.ids.size() - from) / (t1 - t0) : 0.0, produced, t2 - t1,
                      t2 > t1 ? 1000.0 * (double) produced / (t2 - t1) : 0.0,
                      s.experts ? 100.0 * (double) s.cpu_experts / (double) s.experts : 0.0);
+        if (quality && s.store_slots_max > 0) {
+            std::fprintf(stderr, "T8 Quality: cache hits=%lld misses=%lld read_MB=%.1f skipped=%lld read_errors=%lld\n",
+                         (long long) (s.store_hits - store_start.store_hits), (long long) (s.store_misses - store_start.store_misses),
+                         (double) (s.store_bytes - store_start.store_bytes) / 1e6,
+                         (long long) (s.skipped - store_start.skipped), (long long) (s.store_fails - store_start.store_fails));
+        }
         if (d_off > 0) std::fprintf(stderr, "maya ds4 serve: drafts %lld of %lld kept; %s\n", d_acc, d_off,
                                     per_position(s_dec, s).c_str());
         if (nan_stop) {   // (its state holds the NaNs: the next request starts from nothing)
@@ -2518,6 +2565,8 @@ int main(int argc, char** argv) {
             return argv[++i];
         };
         if (a == "--pack") o.pack = val("--pack");
+        else if (a == "--t8-quality") o.t8_quality = true;
+        else if (a == "--t8-sprint") o.t8_sprint = true;
         else if (a == "--gpus") {
             for (int g : parse_ids(val("--gpus"))) o.gpus.push_back(g);
         } else if (a == "--max-context") o.max_context = std::atoll(val("--max-context").c_str());
@@ -2529,7 +2578,7 @@ int main(int argc, char** argv) {
         else if (a == "--ssd-cache") o.ssd_cache_gb = std::atof(val("--ssd-cache").c_str());
         else if (a == "--ssd-policy") {
             const std::string v = val("--ssd-policy");
-            o.ssd_policy = v == "lfu" ? 1 : v == "lfulru" ? 2 : 0;
+            o.ssd_policy = v == "lfu" ? 1 : v == "lfulru" ? 2 : v == "reuse" ? 3 : 0;
         }
         else if (a == "--eos") eos = val("--eos");
         else if (a == "--no-expert-cache") o.expert_cache = false;
@@ -2606,6 +2655,32 @@ int main(int argc, char** argv) {
         }
         return strata::ds4::pack_info(o.pack, stdout);
     }
+    if (o.t8_quality) {
+        // Do not permit a relabelled Sprint, or turn the timing shortcuts into a
+        // seemingly successful full-quality request through inherited variables.
+        if (o.t8_sprint || !spec || o.dspark_auto || !o.dspark || o.vision || o.seqs != 1 ||
+            o.experts != 6 || !o.profile_readonly || o.profile.empty() || o.profile == "none") {
+            std::fprintf(stderr, "T8 Quality requires --experts 6 --dspark on --vision off, one session, a read-only profile and no Sprint flag\n");
+            return 2;
+        }
+        for (const char* key : {"DS4_LANE_SKIP", "DS4_SKIP_CPU", "DS4_YOCO_KEEP", "STRATA_DS4_DISK_SKIP_W",
+                                "STRATA_DS4_RAM_SKIP_W", "STRATA_DS4_PROMPT_SKIP", "DS4_YOCO"}) {
+            if (std::getenv(key) != nullptr) {
+                std::fprintf(stderr, "T8 Quality: remove override %s to use full verification\n", key);
+                return 2;
+            }
+        }
+        std::fprintf(stderr, "T8 Quality: 6 experts, native DSpark verification, no approximate acceptance\n");
+    }
+    if (o.t8_sprint) {
+        if (!spec || o.dspark_auto || !o.dspark || o.vision || o.seqs != 1 || o.experts != 2 || !o.profile_readonly || o.profile.empty() || o.profile == "none") {
+            std::fprintf(stderr, "T8 Sprint requires --dspark on --vision off --experts 2, one session and a read-only expert profile\n");
+            return 2;
+        }
+        o.dspark_conf = 0.22f;
+        if (o.cpu_threads == 0) o.cpu_threads = 16;
+        std::fprintf(stderr, "T8 Sprint: experimental approximate text decoding, outputs differ from Full and Turbo\n");
+    }
     if (multi_check && (o.seqs < 2 || ids_s.empty())) {
         std::fprintf(stderr, "--multi-check needs --parallel 2..8 and --ids\n");
         return 2;
@@ -2626,7 +2701,7 @@ int main(int argc, char** argv) {
     }
     if (!o.vision_only) std::fprintf(stderr, "%s", m.describe().c_str());
     if (const char* idle = std::getenv("DS4_TEST_IDLE_MS")) std::this_thread::sleep_for(std::chrono::milliseconds(std::atoi(idle)));   // (tests: a person typing)
-    if (serve_mode) return serve(m, eos, spec, o.dspark_conf, o.pack);
+    if (serve_mode) return serve(m, eos, spec, o.dspark_conf, o.pack, o.t8_sprint, o.t8_quality);
     const int window_given = window;
     if (window == 0) window = 16;   // (the scoring / profiling runs; the plain run below takes the model's feed unit)
     if (!prof_ids.empty()) return profile_run(m, prof_ids, window);

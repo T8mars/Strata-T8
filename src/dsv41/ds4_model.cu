@@ -677,6 +677,37 @@ struct Dev {
 
 // the chunked prompt path's buffers on a device: a chunk of C tokens through a layer at once (the attention in slabs of
 // A queries, the indexer in slabs of AI), its GEMMs through FP16 reconstructions of the weights and cuBLAS
+#if defined(__CUDACC__) && !defined(STRATA_USE_HIP) && !defined(STRATA_METAL)
+#define T8_SPRINT_CUDA 1
+// One block per draft. Copy back only the verdicts, not up to five
+// complete 129280-way distributions per verification window.
+__global__ void sprint_check_k(const float* logits, int vocab, const int* draft, int* keep) {
+    const int t = blockIdx.x, lane = threadIdx.x;
+    const float* row = logits + (size_t) t * vocab;
+    __shared__ int winners[256];
+    int best = lane;
+    for (int i = lane + 256; i < vocab; i += 256)
+        if (row[i] > row[best]) best = i;
+    winners[lane] = best;
+    __syncthreads();
+    for (int step = 128; step; step >>= 1) {
+        if (lane < step) {
+            const int alt = winners[lane + step];
+            if (row[alt] > row[best] || (row[alt] == row[best] && alt < best)) best = alt;
+            winners[lane] = best;
+        }
+        __syncthreads();
+    }
+    if (lane != 0) return;
+    // Keep reserved markers with the normal sampler. Tighten verification
+    // for single-byte delimiters used in code. Multi-digit IDs checked below.
+    const int id = draft[t];
+    const bool valid = id >= 3 && id < 128000 && best >= 3 && best < 128000;
+    const float gap = (id < 98 || best < 98) ? 1.0f : 3.0f;
+    keep[t] = (valid && row[id] + gap >= row[best]) ? best : -1;
+}
+#endif
+
 // DS4_PRED_DUMP: a fixed +-1 random projection of the router input (D -> 256), one block a token
 __global__ void pred_proj_k(const float* x, int D, float* out) {
     const int t = blockIdx.x, j = threadIdx.x;   // 256 threads
@@ -1182,6 +1213,33 @@ struct Model::Impl {
     unsigned* mk_slots = nullptr;
     unsigned mk_seq = 0;
     int d_dev = 0;                    // the drafter's first block's device
+    std::vector<uint8_t> sprint_numbers;
+    // The native BPE has distinct tokens for "0" through "999", including
+    // leading zeroes. Do not let an approximate match substitute any of them.
+    bool sprint_vocab() {
+        const std::string vocab = read_file(o.pack + "/tokenizer/vocab.json");
+        sprint_numbers.assign(129280, 0);
+        int count = 0;
+        for (size_t i = 0; i < vocab.size(); ++i) {
+            if (vocab[i] != '"' || (i && vocab[i-1] == '\\')) continue;
+            size_t j = i + 1;
+            while (j < vocab.size() && vocab[j] >= '0' && vocab[j] <= '9') ++j;
+            if (j == i + 1 || j > i + 4 || j == vocab.size() || vocab[j] != '"') continue;
+            j = vocab.find_first_not_of(" \t\r\n", j+1);
+            if (j == std::string::npos || vocab[j] != ':') continue;
+            j = vocab.find_first_not_of(" \t\r\n", j+1);
+            if (j == std::string::npos || vocab[j] < '0' || vocab[j] > '9') return false;
+            size_t id = 0;
+            while (j < vocab.size() && vocab[j] >= '0' && vocab[j] <= '9') {
+                id = id * 10 + (vocab[j++] - '0');
+                if (id >= sprint_numbers.size()) return false;
+            }
+            if (!sprint_numbers[id]) ++count;
+            sprint_numbers[id] = 1;
+        }
+        return count == 1110;
+    }
+    std::atomic<bool> sprint_window{false};   // read by the CPU routing thread only inside verify()
     bool spec_win = false;            // the window being run is a draft's verification (layer() keeps backups)
     float* h_taps = nullptr;          // pinned [kWin][targets][dim]: the last window's taps
     cudaEvent_t ev_seed = nullptr;    // the drafter's seeding read h_taps: the next window's taps wait for it
@@ -2845,6 +2903,21 @@ struct Model::Impl {
                 std::fprintf(stderr, "ds4: DSpark not loaded: the routed experts (%.0f GB) are far more than the GPU holds (%.0f GB), where its verify "
                                      "rounds read 3.3x a token's bytes and gain nothing (--dspark on loads it anyway)\n", exp_b / 1e9, room_b / 1e9);
             }
+        }
+#if !defined(T8_SPRINT_CUDA)
+        if (o.t8_quality || o.t8_sprint) {
+            err = "T8 acceleration requires the NVIDIA CUDA build";
+            return false;
+        }
+#endif
+        if ((o.t8_quality || o.t8_sprint) && (g.n_mtp != 3 || g.d_block != 5 || g.n_exp != 384 || g.nl != 40 || g.vocab != 129280 ||
+                            g.k_exp != 6 || g.dim != 5120 || g.ff != 2304 || !pk.gguf || devs.size() != 1)) {
+            err = "T8 acceleration requires the 1214 MXFP4 text pack, matching DSpark and a single GPU";
+            return false;
+        }
+        if (o.t8_sprint && !sprint_vocab()) {
+            err = "T8 Sprint requires the matching 1214 vocabulary (1110 decimal tokens)";
+            return false;
         }
         if (!o.dspark) g.n_mtp = 0;
         if (o.dspark_block > 0 && std::getenv("DS4_DSPARK_MAX") == nullptr) max_drafts = o.dspark_block;   // (--dspark-block N: at most N drafts a round)
@@ -6502,7 +6575,7 @@ struct Model::Impl {
         } else if (gb < 0.0) {   // auto: the RAM free now less 12 GB for the system and the owner's programs, all the experts at most
             const uint64_t avail = ram_avail();
             avail0_ = avail;
-            const double room = avail == ~uint64_t{0} ? 0.0 : (double) avail / 1e9 - 12.0;
+            const double room = avail == ~uint64_t{0} ? 0.0 : (double) avail / 1e9 - (o.t8_quality ? 23.0 : o.t8_sprint ? 26.0 : 12.0);
             gb = room >= 4.0 ? std::min(store_cap_gb(), room) : 0.0;
         }
         return cached = gb;
@@ -6526,7 +6599,7 @@ struct Model::Impl {
         }
         const bool uma = strata::ds4::store_gpu_shares_ram(any_integrated, avail0_, avail);
         const double ctx_gb = uma ? 1.1e-4 * std::max(0.0, (double) o.max_context - 16384.0) : 0.0;
-        const double room = (double) avail / 1e9 - 12.0 - ctx_gb;
+        const double room = (double) avail / 1e9 - (o.t8_quality ? 23.0 : o.t8_sprint ? 26.0 : 12.0) - ctx_gb;
         const double now = room >= 4.0 ? std::min(store_cap_gb(), room) : 0.0;
         if (now < gb)
             std::fprintf(stderr, "ds4: RAM store: %.1f GB of RAM free after the GPU's weights: store sized %.1f GB, not %.1f\n",
@@ -9457,6 +9530,11 @@ struct Model::Impl {
                         }
                     }
                 }
+                // Sprint only: share the hot second expert between draft rows. Never
+                // discard both experts on a cache miss. Keep the block anchor, and
+                // leave the drafter, the prompt and ordinary decode alone.
+                const bool sprint = o.t8_sprint && !l.mtp && l.k_exp == 2 && li >= 2 && T > 1 &&
+                                    T <= 6 && store && sprint_window.load(std::memory_order_acquire);
                 const bool dsk_rule = disk_skip_w > 0.0f && !l.mtp && li >= disk_skip_from && li < g.nl;
                 // (DISK_SKIP_AUTO: skipping now; its counts only then - the routed experts computed either way, of them
                 //  on the CPU lane and not in RAM, of them on the CPU lane)
@@ -9486,6 +9564,23 @@ struct Model::Impl {
                             l.rc_stamp[(size_t) (l.slot[(size_t) e] - l.rc_base)] = rc_clock.load(std::memory_order_relaxed);
                         if (l.slot[(size_t) e] < 0) {
                             l.cpu_hits.push_back(e);
+                            if (sprint) {
+                                const int j = 1 - i, other = r.ids[t][j];
+                                if (other >= 0 && other < l.n_exp) {
+                                    const bool low = r.w[t][i] < r.w[t][j] || (r.w[t][i] == r.w[t][j] && i == 1);
+                                    const bool cold = store->find(li, e) < 0;
+                                    const bool other_hot = l.slot[(size_t) other] >= 0 || store->find(li, other) >= 0;
+                                    bool shared = false;
+                                    for (int u = 0; u < T && !shared; ++u)
+                                        shared = u != t && (r.ids[u][0] == e || r.ids[u][1] == e);
+                                    if ((cold && (low || other_hot)) ||
+                                        (low && other_hot && t+1 < T && !shared && li >= 6 && li < 36 &&
+                                         r.w[t][i] < 0.85f * r.w[t][j])) {
+                                        ++st.skipped;
+                                        continue;
+                                    }
+                                }
+                            }
                             if (T == 1 && !l.zc.empty() && l.zc[(size_t) e]) {   // the device computed it from the store's slot
                                 store->touch(li, e);
                                 ++st.store_zc;
@@ -11239,8 +11334,19 @@ struct Model::Impl {
         return tok_back(d);
     }
 
+    // Repeated 8-grams are a warning that the draft is copying its own mistakes.
+    // Revert to ordinary DSpark verification rather than forcing an end token.
+    bool sprint_repeating() const {
+        if (toks.size() < 24) return false;
+        const size_t last = toks.size() - 8;
+        int hits = 0;
+        for (size_t i = last > 256 ? last - 256 : 0; i < last; ++i)
+            if (std::equal(toks.begin()+i, toks.begin()+i+8, toks.begin()+last) && ++hits >= 2) return true;
+        return false;
+    }
+
     // [y, drafts] at positions pos ..: the trunk's verdict, its next token, and the state back to what it kept.
-    // Greedy: the drafts the trunk's argmax agrees with.  Sampled: the speculative-sampling rule over the request's own
+    // Outside optional Sprint, greedy: the drafts the trunk's argmax agrees with.  Sampled: the speculative-sampling rule over the request's own
     // chain (top_k, top_p, min_p, temperature): draft d stands with probability min(1, p(d) / q(d)), q the distribution
     // it was drawn from (the drafter's argmax: a point at d, so p(d)), a rejected one is replaced by a draw from the
     // residual max(0, p - q) - so each kept token is distributed as the trunk's own draw.
@@ -11252,15 +11358,34 @@ struct Model::Impl {
         int tk[kWin];
         tk[0] = y;
         for (int i = 0; i < n; ++i) tk[i + 1] = drafts[(size_t) i];
+        const bool sprint = o.t8_sprint && n > 0 && !drafts_q && pen_n == 0 && !sprint_repeating();
+        if (sprint) sprint_window.store(true, std::memory_order_release);
         spec_win = true;
         const double tv = now_ms();
         const bool ok = forward(tk, T, T, err, 0);   // (a window streams nothing - the lane is a decoded token's)
         st.verify_ms += now_ms() - tv;
+        if (sprint) sprint_window.store(false, std::memory_order_release);
         spec_win = false;
         if (!ok) return false;
         Dev& hd = devs[(size_t) head_dev];
         cudaSetDevice(hd.id);
         int m = 0;
+#if defined(T8_SPRINT_CUDA)
+        // Non-distribution-preserving: only enabled by explicit opt-in.
+        if (sprint) {
+            for (int i = 0; i < n; ++i) h_idx[i] = drafts[(size_t)i];
+            CK(cudaMemcpyAsync(d_ints + 32, h_idx, (size_t)n * sizeof(int), cudaMemcpyHostToDevice, hd.st));
+            strata_ds4_launch(sprint_check_k, n, 256, 0, hd.st, hd.logits, V, d_ints + 32, d_ints + 16);
+            CK(cudaMemcpyAsync(h_idx, d_ints + 16, (size_t)n * sizeof(int), cudaMemcpyDeviceToHost, hd.st));
+            CK(cudaStreamSynchronize(hd.st));
+            while (m < n && h_idx[m] >= 0) {
+                const int id = drafts[(size_t)m], best = h_idx[m];
+                if (id != best && (sprint_numbers[id] || sprint_numbers[best])) break;
+                ++m;
+            }
+            next = sample_row(m, temperature, top_p, top_k, min_p, seed, counter + (uint64_t)m, nullptr, p0+1+m);
+        } else
+#endif
         // (penalties: row t counts the tokens up to its own position - y and the drafts before it, toks[0 .. p0 + 1 + t))
         if (temperature <= 0.0f) {
             strata::dsv41k::SamplerParams sp;
