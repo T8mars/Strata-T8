@@ -866,15 +866,65 @@ HTTPServer(('127.0.0.1',int(sys.argv[1])),H).serve_forever()
             run.assert_called_once()
             delivery.assert_not_called()
 
-    def test_default_browser_start_checks_updates_without_waiting_for_model_setup(self):
-        with mock.patch('sys.argv',['portable.py']),mock.patch.object(portable,'environment_check'), \
+    def test_gui_reopen_refreshes_running_server_once_per_launch(self):
+        from types import SimpleNamespace
+        port = self.http.server_port
+        action = SimpleNamespace(action='start', no_browser=False, ui_port=port)
+        with mock.patch.object(ui,'ModelSetup',return_value=self.app), \
+             mock.patch.object(ui.webbrowser,'open') as browser, \
+             mock.patch.object(self.app,'stop_backend') as stop, \
+             mock.patch('tools.portable_update.latest_release', return_value=self.update_release()) as check:
+            for count, action.action in enumerate(('start','settings'),1):
+                self.assertEqual(ui.run(action),0)
+                self.wait_update()
+                self.assertEqual(check.call_count,count)
+                self.assertEqual(self.app.update['state'],'ready')
+                self.assertIn(self.app.update['checked_at'],self.app.update['message'])
+            self.assertEqual(browser.call_count,2)
+            stop.assert_not_called()
+
+    def test_short_release_read_can_be_retried_and_does_not_reuse_old_tag(self):
+        from http.client import IncompleteRead
+        self.app.update.update(latest='stale',available=True)
+        with mock.patch('tools.portable_update.latest_release',
+                        side_effect=[IncompleteRead(b'short'),self.update_release()]):
+            self.app.check_updates()
+            self.wait_update()
+            self.assertEqual(self.app.update['state'],'error')
+            self.assertIsNone(self.app.update['latest'])
+            self.assertFalse(self.app.update['available'])
+            self.assertTrue(self.app.update['checked_at'])
+            self.assertEqual(self.request('/api/update/check',{})[0],202)
+            self.wait_update()
+            self.assertTrue(self.app.update['available'])
+
+    def test_reopen_coalesces_active_check_and_ignores_install_in_progress(self):
+        started, release = threading.Event(), threading.Event()
+        def delayed(*args, **kwargs):
+            started.set()
+            release.wait(4)
+            return self.update_release()
+        with mock.patch('tools.portable_update.latest_release',side_effect=delayed) as check:
+            self.app.check_updates()
+            try:
+                self.assertTrue(started.wait(2))
+                self.assertTrue(ui.recheck_running_ui(self.http.server_port))
+            finally:
+                release.set()
+            self.wait_update()
+            self.app.set_job('updating','test')
+            self.assertTrue(ui.recheck_running_ui(self.http.server_port))
+            self.assertEqual(check.call_count,1)
+
+    def test_gui_uses_settings_server_not_an_extra_console_checker(self):
+        with mock.patch('sys.argv',['portable.py']),mock.patch.object(portable,'environment_check') as env, \
              mock.patch('portable_update.check_update') as update, \
              mock.patch('serve.portable_ui.run',return_value=0) as run, mock.patch('os.chdir'), \
              mock.patch.object(portable.threading,'Thread') as worker:
-            worker.return_value.start.side_effect = lambda: worker.call_args.kwargs['target']()
             self.assertEqual(portable.main(),0)
-            update.assert_called_once_with()
-            self.assertTrue(worker.call_args.kwargs['daemon'])
+            env.assert_called_once_with()
+            worker.assert_not_called()
+            update.assert_not_called()
             run.assert_called_once()
 
     def test_settings_action_and_invalid_ui_port(self):

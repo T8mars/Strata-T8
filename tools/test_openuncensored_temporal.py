@@ -189,6 +189,31 @@ class OptIn(unittest.TestCase):
             temporal_settings(dict(model,model_name='orca-other'),{},'cpu',True)
 
 class OptionalPackaging(unittest.TestCase):
+    def test_inspector_needs_matching_native_code_for_both_sms(self):
+        from tools.build_cuda_addons import inspect_cuda
+        fatbin = 'ELF file 1: strata.1.sm_89.cubin\nELF file 2: strata.2.sm_120.cubin'
+        with patch('subprocess.check_output',return_value=fatbin):
+            self.assertEqual(inspect_cuda('strata.exe'),{'sm_89':1,'sm_120':1})
+        for bad in (fatbin.splitlines()[0],fatbin.replace('sm_120.cubin','sm_120.ptx'),
+                    fatbin.replace('sm_120','sm_120a'),fatbin+'\nstrata.3.sm_89.cubin'):
+            with patch('subprocess.check_output',return_value=bad), self.assertRaises(ValueError):
+                inspect_cuda('strata.exe')
+
+    def test_audit_rejects_mixed_or_incomplete_video_release(self):
+        import hashlib
+        from tools import portable_qwen4_temporal_runtime as rt, publish_portable_release as rel
+        raw=(rel.ROOT/rt.PIN).read_bytes()
+        pin=json.loads(raw)
+        features=dict(protocol=rt.PROTOCOL,archs=list(rt.NATIVE_ARCHS),variant='cuda13',experimental=True)
+        files={(rt.RUNTIME_DIR/k).as_posix():dict(v) for k,v in pin['files'].items()}
+        files[rt.PIN.as_posix()]={'sha256':hashlib.sha256(raw).hexdigest()}
+        rel.audit_temporal(files,features,pin)
+        with self.assertRaises(ValueError):
+            rel.audit_temporal(files,dict(features,archs=['sm_89']),pin)
+        files[(rt.RUNTIME_DIR/'strata.exe').as_posix()]['sha256']='0'*64
+        with self.assertRaises(ValueError):
+            rel.audit_temporal(files,features,pin)
+
     def test_optional_packager_ignores_runtime_tree_and_copies_only_pinned_files(self):
         import hashlib
         from tools import build_portable, portable_qwen4_temporal_runtime as rt
@@ -197,7 +222,7 @@ class OptionalPackaging(unittest.TestCase):
             (source/rt.RUNTIME_DIR).mkdir(parents=True)
             (source/rt.PIN).parent.mkdir()
             approved={'strata.exe':b'language', 'strata-vision.exe':b'vision'}
-            pin={'protocol':rt.PROTOCOL,'geometry':'q4_lite','variant':'cuda13','archs':['sm_89'],'files':{
+            pin={'protocol':rt.PROTOCOL,'geometry':'q4_lite','variant':'cuda13','vision_backend':'cpu','archs':['sm_89','sm_120'],'files':{
                 name:{'size':len(data),'sha256':hashlib.sha256(data).hexdigest()} for name,data in approved.items()}}
             (source/rt.PIN).write_text(json.dumps(pin),encoding='utf8')
             for name,data in approved.items(): (source/rt.RUNTIME_DIR/name).write_bytes(data)
@@ -207,11 +232,20 @@ class OptionalPackaging(unittest.TestCase):
                 build_portable.copy_tree('runtime',build_portable.runtime_ignore)
             self.assertEqual({p.name for p in (target/'runtime').iterdir()},{'ordinary.txt'})
             features=rt.stage_for_package(source,target)
-            self.assertEqual(features,{'protocol':'qwen4-sqv1','archs':['sm_89'],'variant':'cuda13','experimental':True})
+            self.assertEqual(features,{'protocol':'qwen4-sqv1','archs':['sm_89','sm_120'],'variant':'cuda13','experimental':True})
             self.assertEqual({p.name:p.read_bytes() for p in (target/rt.RUNTIME_DIR).iterdir()},approved)
             self.assertEqual((target/rt.PIN).read_bytes(),(source/rt.PIN).read_bytes())
             with self.assertRaisesRegex(ValueError,'does not match'):rt.files(target,arch='sm_75',backend='cuda',variant='cuda13')
+            for arch in ('sm_89','sm_120'):
+                self.assertEqual(rt.files(target,arch=arch,backend='cuda',variant='cuda13')[0].name,'strata.exe')
+            for backend,variant in [('cuda','cuda12'), ('hip','cuda13')]:
+                with self.assertRaisesRegex(ValueError,'does not match'):
+                    rt.files(target,arch='sm_120',backend=backend,variant=variant)
             with self.assertRaisesRegex(ValueError,'fresh'):rt.stage_for_package(source,target)
+            for archs in (['sm_89'],['sm_89','sm_120','sm_86'],'sm_89,sm_120'):
+                (target/rt.PIN).write_text(json.dumps(dict(pin,archs=archs)),encoding='utf8')
+                with self.assertRaisesRegex(ValueError,'SQV1'):
+                    rt.files(target,arch='sm_120',backend='cuda',variant='cuda13')
             (source/rt.RUNTIME_DIR/'strata.exe').write_bytes(b'mismatch')
             fresh=base/'rejected'
             with self.assertRaisesRegex(ValueError,'SHA256 mismatch'):rt.stage_for_package(source,fresh)

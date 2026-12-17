@@ -118,9 +118,9 @@ def package_files():
 
 def stage_deepseek1214(source, target):
     # Only the pinned standalone program is distributable. Profiles come from Git.
-    from portable_deepseek import check_sprint_engine, check_quality_profile, check_turbo_profile, SPRINT_ENGINE
+    from portable_deepseek import verify_sprint_binary, check_quality_profile, check_turbo_profile, SPRINT_ENGINE
     source, target = Path(source).resolve(), Path(target).resolve()
-    executable = check_sprint_engine(source/'.portable-build', {'arch': 89})
+    executable = verify_sprint_binary(source/'.portable-build')
     check_quality_profile(target)
     check_turbo_profile(target)
     dest = target/SPRINT_ENGINE
@@ -128,7 +128,7 @@ def stage_deepseek1214(source, target):
         raise ValueError('DeepSeek accelerator requires a new unlinked directory')
     dest.parent.mkdir()
     shutil.copy2(executable, dest)
-    check_sprint_engine(target, {'arch': 89})
+    verify_sprint_binary(target)
 
 
 def main():
@@ -137,9 +137,9 @@ def main():
     parser.add_argument('--edition', choices=['Portable-NoModels', 'VisionReady-NoMainModel'], default='VisionReady-NoMainModel')
     parser.add_argument('--folder-only', action='store_true', help='Build the complete offline folder; publish via bounded component assets')
     parser.add_argument('--include-qwen4-temporal', action='store_true',
-                        help='Include the pinned experimental Windows CUDA 13/sm_89 Qwen4 video runtime')
+                        help='Include the pinned experimental Windows CUDA 13 sm_89 + sm_120 Qwen4 video runtime')
     parser.add_argument('--include-deepseek1214', action='store_true',
-                        help='Stage the pinned OpenUncensored 1214 CUDA SM 8.9 text accelerator')
+                        help='Stage the pinned OpenUncensored 1214 CUDA 13 sm_89 + sm_120 text accelerator')
     options = parser.parse_args()
     edition = options.edition
     NAME = archive_name(META['version'], edition).removesuffix('.zip')
@@ -158,8 +158,8 @@ def main():
         # Fail before touching any existing distribution target.
         qwen4_runtime_files(ROOT, **PACKAGE_TARGET)
     if options.include_deepseek1214:
-        from portable_deepseek import check_sprint_engine, check_quality_profile, check_turbo_profile
-        check_sprint_engine(ROOT/'.portable-build', {'arch': 89})
+        from portable_deepseek import verify_sprint_binary, check_quality_profile, check_turbo_profile
+        verify_sprint_binary(ROOT/'.portable-build')
         check_quality_profile(ROOT)
         check_turbo_profile(ROOT)
     backends = list(engine_assets(META))
@@ -207,7 +207,9 @@ def main():
     features['bundled_vision_weights'] = weights['vision']
     if options.include_deepseek1214:
         stage_deepseek1214(ROOT, TARGET)
+        from portable_deepseek import SPRINT_ARCHS
         features['deepseek1214_accelerator'] = True
+        features['deepseek1214_accelerator_archs'] = [f'sm_{a}' for a in SPRINT_ARCHS]
     if options.include_qwen4_temporal:
         features['qwen4_native_runtime'] = stage_for_package(ROOT,TARGET)
     (TARGET/'features.json').write_text(json.dumps(features, indent=2), encoding='utf-8')

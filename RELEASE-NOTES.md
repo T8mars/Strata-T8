@@ -1,3 +1,21 @@
+## Strata-T8 0.2.31-t8.2
+
+基于 [Strata v0.2.31](https://github.com/Niko1221/Strata/releases/tag/v0.2.31)。本次更新为 RTX 5090 增加原生 CUDA 机器码，并修复启动时版本检查的问题。
+
+- **Qwen4 原生视频**：SQV1 语言引擎同时包含 sm_89 和 sm_120。原生时序仍为可选项，需匹配的 Qwen4 模型与视觉投影，视觉编码仍在 CPU 执行。[模型与设置](https://github.com/T8mars/Strata-T8/blob/v0.2.31-t8.2/docs/OPENUNCENSORED-QWEN4.zh-CN.md)
+- **DeepSeek 1214**：OpenUncensored + DSpark 的「质量优先」和「冲刺」两个文本档新增 sm_120 支持。基础引擎不变；如需视觉，请选完整质量并开启视觉，视频采用时间戳抽帧。[模型与设置](https://github.com/T8mars/Strata-T8/blob/v0.2.31-t8.2/docs/DEEPSEEK-T8.zh-CN.md)
+- **启动检测**：再次打开运行中的启动器也会刷新版本；合并正在进行的检查，显示检查时间。网络响应中断不再卡住，恢复连接后可重试。保留现有模型和配置。
+- **验证范围**：RTX 4060 Ti 已实测 SQV1 和两种 DeepSeek 文本档；RTX 5090 已通过 sm_120 二进制检查与模拟启动配置验证，尚未进行该卡真机推理。
+
+### 下载与升级
+
+- **Portable-NoModels**：包含 EXE、Python 3.12.10、引擎和运行依赖，不含主模型、视觉权重及语音模型。
+- **VisionReady-NoMainModel**：在上述环境基础上附带 Qwen3.8 视觉投影和配置，不含主模型或语音模型。
+- **全新安装**：只选一个版本，下载同名 ZIP 的所有分卷（.001、.002、.003）、.parts.json、.sha256、-ASSEMBLE.bat、-ASSEMBLE.ps1 到同一文件夹。运行 -ASSEMBLE.bat 后解压完整 ZIP，双击 Strata-T8.exe。组件 ZIP 供自动更新使用，不要逐个解压。
+- **已有安装**：在模型设置页点「检查更新 → 一键更新」。旧版检查卡住时，先完全退出启动器再重试，或解压新版到新目录，重新选择已有模型。[安装说明与模型来源](https://github.com/T8mars/Strata-T8/blob/v0.2.31-t8.2/README-PORTABLE.zh-CN.md)
+
+By T8star · 感谢 Strata 上游和各依赖维护者。
+
 ## Strata-T8 0.2.31-t8.1
 
 基于 [Strata v0.2.31](https://github.com/Niko1221/Strata/releases/tag/v0.2.31)。原有 Qwen4、DeepSeek 1017 模型目录可继续使用。

@@ -213,6 +213,15 @@ class Pack(unittest.TestCase):
             gpu.return_value = {'arch':86}
             with self.assertRaisesRegex(RuntimeError, '8.9'):
                 build()
+            for arch in (120, '120', '12.0', 'sm_120'):
+                gpu.return_value = {'arch':arch}
+                _,blackwell = build()
+                self.assertEqual(Path(blackwell['exe']), sprint)
+                ds.check_saved_speed(portable, blackwell)
+            for arch in (90, 121, '12.00', None):
+                gpu.return_value = {'arch':arch}
+                with self.assertRaises(RuntimeError):
+                    build()
             gpu.return_value = {'arch':89}
             path,cfg = build()
             portable.save_json(path, cfg)
@@ -392,7 +401,7 @@ class Pack(unittest.TestCase):
             (app/n).write_bytes((ROOT/n).read_bytes())
         model = dict(ds.inspect_pack(self.d), dspark_available=True, vision_available=True)
         with patch.object(portable, 'ROOT', app), patch.object(ds,'inspect_pack',return_value=model), \
-                patch.object(ds,'check_hardware',return_value={'arch':89}), \
+                patch.object(ds,'check_hardware',return_value={'arch':120}), \
                 patch.object(ds,'SPRINT_SHA256',hashlib.sha256(b'test').hexdigest()):
             def build(speed,vision='no'):
                 return ds.build_config(portable,self.d,8192,vision=vision,speed=speed)

@@ -2,16 +2,18 @@
 
 **By T8star**
 
-## 版本 · 0.2.31-t8.1
+## 版本 · 0.2.31-t8.2
 
-- 增加 [DeepSeek 1214 离线导入](docs/DEEPSEEK-T8.zh-CN.md)，区分官方版、OpenUncensored 和 1017。OpenUncensored 1214 已实测文字、图片、视频抽帧与工具调用。
-- OpenUncensored 1214（带 DSpark）：Windows 整合包已内置独立加速引擎（CUDA 13，SM 8.9）。点「发现本机模型 → 设置质量优先（6 专家）→ 保存并切换模型」。仅文本，保留完整路由。需要视觉请选择完整质量（Full）。
+- **RTX 5090 兼容**：Qwen4 SQV1 和 DeepSeek 1214 文本加速组件现含 sm_89、sm_120 两套 CUDA 机器码。已实测 RTX 4060 Ti；5090 已验证二进制和模拟启动配置，待真机验证。
+- **启动检查**：再次打开已有启动器会刷新版本并显示检查时间，网络中断后可重试。无需重新安装模型。
+- [DeepSeek 1214 离线导入](docs/DEEPSEEK-T8.zh-CN.md)，区分官方版、OpenUncensored 和 1017。OpenUncensored 1214 已实测文字、图片、视频抽帧与工具调用。
+- OpenUncensored 1214（带 DSpark）：Windows 整合包已内置独立加速引擎（CUDA 13，SM 8.9 / 12.0，含 RTX 5090）。点「发现本机模型 → 设置质量优先（6 专家）→ 保存并切换模型」。仅文本，保留完整路由。需要视觉请选择完整质量（Full）。
 - 「DeepSeek 推理速度」里仍可选极速（Turbo）和冲刺（Sprint）。两者都减少专家数，冲刺还会近似验证，可能算错或重复。
 
 - 聊天界面默认中文，右上角可切换英文。设置页顶部固定「进入聊天」。从任意消息创建分支，删除对话前会请求确认。
 - Qwen4 新配置默认 32K 上下文。聊天设置旁可选择长度，确认后重启服务。长视频建议使用分段分析；超出生成预算时提示原因，不再只显示一个空白气泡。
 - 支持 [OpenUncensored 与 AtomicChat Qwen4 的模型和视觉权重](docs/OPENUNCENSORED-QWEN4.zh-CN.md)。将主 GGUF 和同版 mmproj 放在同一目录，在模型卡片下方选择「仅文本」「图片和视频」或「原生视频」，保存后进入聊天。
-- 原生视频为可选实验功能，限 Windows x64、NVIDIA CUDA 13、sm_89，使用 CPU 视觉。首次安装如需 Q4 Lite 0.1.79 CUDA 13 引擎，可在「新版模型专用引擎」中离线导入包内的 `runtime/qwen4-offline/strata-q4-lite-0.1.79-windows-x86_64-cuda-cuda13.tar.gz`。请先检查所需引擎是否匹配。
+- 原生视频为可选实验功能，限 Windows x64、NVIDIA CUDA 13、sm_89 或 sm_120（含 RTX 5090），使用 CPU 视觉。首次安装如需 Q4 Lite 0.1.79 CUDA 13 引擎，可在「新版模型专用引擎」中离线导入包内的 `runtime/qwen4-offline/strata-q4-lite-0.1.79-windows-x86_64-cuda-cuda13.tar.gz`。请先检查所需引擎是否匹配。
 
 内置独立 Python、锁定 Python 依赖、NVIDIA CUDA / AMD HIP 引擎及运行库。无需安装 Python、Git、编译器或 CUDA Toolkit；显卡驱动由电脑提供。VisionReady 包含视觉权重与配置模板，主模型和 MTP 独立分发。
 

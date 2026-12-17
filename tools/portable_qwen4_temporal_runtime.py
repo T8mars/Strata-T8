@@ -10,7 +10,9 @@ NATIVE_MODELS = (MODEL, ATOMIC_MODEL)
 PROTOCOL = 'qwen4-sqv1'
 RUNTIME_DIR = Path('runtime/qwen4-temporal-v2')
 PIN = Path('data/portable-qwen4-temporal.json')
-PACKAGE_TARGET = {'arch':'sm_89','backend':'cuda','variant':'cuda13'}
+# One reviewed fatbinary for these exact SMs; the companion reader is CPU-only.
+NATIVE_ARCHS = ('sm_89', 'sm_120')
+PACKAGE_TARGET = {'arch': NATIVE_ARCHS[0], 'backend': 'cuda', 'variant': 'cuda13'}
 
 
 def files(root, *, arch, backend, variant):
@@ -19,9 +21,13 @@ def files(root, *, arch, backend, variant):
     if pin.resolve() != pin or not pin.is_file():
         raise ValueError('Qwen4 native video runtime is not installed; sampled frames are a separate mode.')
     data = json.loads(pin.read_bytes())
-    if (data.get('protocol') != PROTOCOL or data.get('geometry') != 'q4_lite' or backend != 'cuda' or variant != data.get('variant')
-        or arch not in data.get('archs', ())):
-        raise ValueError('Qwen4 native video runtime does not match this GPU/driver; no automatic fallback.')
+    if (not isinstance(data, dict) or data.get('protocol') != PROTOCOL or data.get('geometry') != 'q4_lite'
+            or data.get('vision_backend') != 'cpu' or data.get('variant') != 'cuda13'
+            or data.get('archs') != list(NATIVE_ARCHS)):
+        raise ValueError('SQV1 组件清单不匹配，请同时更新引擎和校验文件。')
+    if backend != 'cuda' or variant != 'cuda13' or arch not in NATIVE_ARCHS:
+        raise ValueError(f'Qwen4 native video runtime does not match this GPU/driver ({arch}, {variant}); '
+                         'SQV1 需要 CUDA 13、sm_89 或 sm_120（RTX 5090），不会自动切换为抽帧。')
     folder = root / RUNTIME_DIR
     found = []
     for name in ('strata.exe','strata-vision.exe'):
@@ -63,5 +69,5 @@ def stage_for_package(source, target):
     for original in verified:
         shutil.copy2(original, runtime/original.name)
     files(target, **PACKAGE_TARGET)
-    return {'protocol':PROTOCOL, 'archs':[PACKAGE_TARGET['arch']],
+    return {'protocol':PROTOCOL, 'archs':list(NATIVE_ARCHS),
             'variant':PACKAGE_TARGET['variant'], 'experimental':True}

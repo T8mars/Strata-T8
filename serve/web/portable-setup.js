@@ -518,8 +518,8 @@ function updateDeepSeekHint() {
     full: '保留全部 6 个专家，适合复杂推理。速度优先可切换其他档位。',
     faster: '每个 token 使用 5 个专家，速度与回答质量可能改变。',
     dspark: '由草稿模型预测后再用 6 个专家验证。实际加速取决于命中率。',
-    quality: '仅文本 · 保留全部 6 个专家，由主模型严格验证草稿。计算和代码建议把聊天设置中的思考调为高。启用 GPU 视觉时切回完整质量。保存后生效。',
-    sprint: '仅文本 · 实验档。使用 2 个专家和近似草稿验证，可能重复、算错或改变采样结果。计算题建议开启思考，重要任务请选完整质量。启用 GPU 视觉会改用极速档。保存后生效。',
+    quality: '仅文本 · 支持 sm_89 / sm_120（含 RTX 5090）。保留全部 6 个专家，由主模型严格验证草稿。计算和代码建议把聊天设置中的思考调为高。启用 GPU 视觉时切回完整质量。保存后生效。',
+    sprint: '仅文本 · 实验档，支持 sm_89 / sm_120（含 RTX 5090）。使用 2 个专家和近似草稿验证，可能重复、算错或改变采样结果。计算题建议开启思考，重要任务请选完整质量。启用 GPU 视觉会改用极速档。保存后生效。',
     turbo: ($('vision').value === 'gpu'
       ? '已启用视觉，使用 3 个专家，速度低于仅文本。'
       : '仅文本，使用 2 个专家。') +
@@ -589,7 +589,7 @@ function applyModelCapabilities(model) {
   previousModelId = modelId || null;
   const hint = $('native-video-hint');
   if (hint) hint.textContent = q4Temporal
-    ? 'Qwen4 专用时序编码。目前仅提供 CUDA 13 / sm_89 本机组件，使用 CPU 视觉；默认关闭，启动后检查握手。'
+    ? 'Qwen4 专用时序编码。支持 CUDA 13 的 sm_89（RTX 40）和 sm_120（RTX 50，含 5090），视觉编码使用 CPU；默认关闭，启动后检查握手。'
     : '需要兼容的 Qwen 模型和视觉权重；默认关闭。';
   const regular = ['qwen','qwen36'].includes(model.family) && !shapeSelected;
   const standard = regular && $('runtime-lane')?.value === 'standard';

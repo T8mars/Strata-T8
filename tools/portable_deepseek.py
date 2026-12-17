@@ -349,6 +349,14 @@ def inspect_pack(directory, *, cache=None):
             'files':[{'file':str(p), 'size':n} for p,n in files.values()]}
 
 
+def _compute_capability(card):
+    """nvidia-smi reports 12.0; setup and saved fingerprints also use 120 or sm_120."""
+    value = str(card.get('arch', '')).removeprefix('sm_')
+    if not re.fullmatch(r'[1-9][0-9]?\.?[0-9]', value):
+        raise RuntimeError('无法识别 NVIDIA GPU 计算能力，请检查显卡驱动。')
+    return int(value.replace('.', ''))
+
+
 def check_hardware(portable, cfg):
     """Fail before replacing settings when the bundled CUDA engine cannot run."""
     args = cfg.get('args', [])
@@ -360,7 +368,7 @@ def check_hardware(portable, cfg):
     if card is None:
         raise RuntimeError('DeepSeek needs an NVIDIA GPU; no selected NVIDIA card was detected')
     build = portable.read_json(portable.ROOT/'engine-dsv41/BUILD.json')
-    arch = int(card['arch']); supported = portable.upstream.arch_numbers(build.get('archs'))
+    arch = _compute_capability(card); supported = portable.upstream.arch_numbers(build.get('archs'))
     compatible = any(arch // 10 == base // 10 and arch >= base for base in supported)
     compatible |= bool(supported and build.get('ptx') and arch >= max(supported))
     if not compatible or portable.upstream.driver_major(card) < 580:
@@ -432,8 +440,9 @@ QUALITY_SHA256 = '6da5b3af79c45749cfee9a4fd16bcdfb5fad923ecd8241792cbf458c0f8f02
 LOCAL_MODES = ('quality', 'sprint')
 PROFILE_MODES = ('turbo', *LOCAL_MODES)
 # Local build, not a replacement for the bundled multi-architecture engine.
+SPRINT_ARCHS = (89, 120)
 SPRINT_ENGINE = 'engine-dsv41-sprint/strata-dsv41.exe'
-SPRINT_SHA256 = '05d72b80deb7cd4ae6310bc1ca6df4c455e3023b9db1aa59cb9589b67869f6bd'
+SPRINT_SHA256 = '8d60b2383f575e26c2db54ef739d7ef8bda33de7fc0f2b3e5e05b3504c759325'
 
 
 def available_store_bytes():
@@ -521,9 +530,14 @@ def check_quality_profile(root):
 
 
 def check_sprint_engine(root, card):
+    if _compute_capability(card) not in SPRINT_ARCHS:
+        raise RuntimeError('本机加速引擎仅适用于 CUDA SM 8.9 或 12.0（RTX 5090），请改选极速或完整质量。')
+    return verify_sprint_binary(root)
+
+
+def verify_sprint_binary(root):
+    # Package staging validates the full fatbinary, not a fabricated local GPU.
     path = Path(root) / SPRINT_ENGINE
-    if int(card['arch']) != 89:
-        raise RuntimeError('本机加速引擎仅适用于 CUDA SM 8.9 显卡，请改选极速或完整质量。')
     if (not path.is_file() or path.resolve() != path.absolute()
             or not 0 < path.stat().st_size <= 128 * 1024**2
             or hashlib.sha256(path.read_bytes()).hexdigest() != SPRINT_SHA256):

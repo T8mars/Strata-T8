@@ -2227,6 +2227,7 @@ test('T8 Qwen4 has explicit modes and never inherits text-only or native from a 
   ui.run("applyModelCapabilities({family:'qwen4-35b-a3b',shape_engine:true,path:'B',vision_available:true,qwen4_temporal:true})");
   assert.equal(ui.nodes.vision.value,'cpu');
   assert.equal(ui.nodes['native-video'].checked,false);
+  assert.match(ui.nodes['native-video-hint'].textContent,/sm_89.*sm_120.*5090/);
   ui.nodes['mode-native'].onclick();
   assert.equal(ui.nodes['native-video'].checked,true);
   ui.run("applyModelCapabilities({family:'qwen4-35b-a3b',shape_engine:true,path:'C',vision_available:true,qwen4_temporal:true})");

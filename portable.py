@@ -552,7 +552,9 @@ def main():
         ap.error('--ui-port must be between 1 and 65535')
     os.chdir(ROOT)
     environment_check()
-    if args.action == 'start':
+    # The settings server owns GUI checks, including repeat opens. A short-lived
+    # second launcher cannot deliver a console thread's result to that server.
+    if args.action == 'start' and args.no_browser:
         from portable_update import check_update
         try:
             threading.Thread(target=check_update, daemon=True).start()

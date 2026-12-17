@@ -5,11 +5,12 @@ import hmac
 import copy
 import hashlib
 import html
-from http.client import HTTPConnection
+from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import signal
 import socket
@@ -248,7 +249,7 @@ class ModelSetup:
         self.backend_api_key_required = None
         self.log = None
         self.job = {'state': 'idle', 'message': '选择模型目录后即可开始。', 'error': None}
-        self.update = {'state': 'unchecked', 'current': self.version, 'latest': None, 'available': False,
+        self.update = {'state': 'unchecked', 'current': self.version, 'latest': None, 'available': False, 'checked_at': None,
                        'supported': os.name == 'nt' and (self.root/'PACKAGE-MANIFEST.json').is_file() and not (self.root/'.git').exists(),
                        'message': '启动时自动检查新版本；离线仍可使用。'}
         self.model = None
@@ -889,7 +890,20 @@ class ModelSetup:
         with self.lock:
             if self.closed.is_set() or self.job['state'] == 'updating' or self.update['state'] == 'checking':
                 return
-            self.update.update(state='checking', available=False, message='正在检查新版本…')
+            self.update.update(state='checking', latest=None, available=False, checked_at=None, message='正在检查新版本…')
+
+        def finish(latest=None, newer=False):
+            stamp = time.strftime('%Y-%m-%d %H:%M:%S')
+            message = ('暂时无法检查更新，离线使用不受影响。' if latest is None else
+                       f'发现新版本 {latest}。' if newer else '当前已是最新版本。')
+            with self.lock:
+                self.update.update(state='error' if latest is None else 'ready', latest=latest,
+                                   available=newer, checked_at=stamp, message=f'{message} 检查时间：{stamp}')
+            try:
+                print(f'[Update] {stamp} {message}', flush=True)
+            except (OSError, ValueError):
+                pass  # The console may already have been closed.
+
         def work():
             try:
                 from tools.portable_update import latest_release
@@ -904,17 +918,16 @@ class ModelSetup:
                 component=index_name(latest,meta.get('edition','Portable-NoModels'))
                 if newer and not ({asset, asset+'.sha256'}.issubset(names) or {component,component+'.sha256'}.issubset(names)):
                     raise SetupError('新版缺少当前发行类型的 ZIP 或校验文件，请稍后重试。')
-                with self.lock:
-                    self.update.update(state='ready', latest=latest, available=newer,
-                                       message=f'发现新版本 {latest}。' if newer else '当前已是最新版本。')
-            except (OSError, ValueError, RuntimeError, KeyError, TypeError) as error:
-                with self.lock:
-                    self.update.update(state='error', available=False, message='暂时无法检查更新，离线使用不受影响。')
+            except (OSError, HTTPException, ValueError, RuntimeError, KeyError, TypeError, AttributeError, MemoryError):
+                # IncompleteRead is not an OSError. Never leave a failed response
+                # stuck in 'checking', which also disables manual retry.
+                finish()
+            else:
+                finish(latest, newer)
         try:
             threading.Thread(target=work, daemon=True).start()
         except (OSError, RuntimeError, MemoryError):
-            with self.lock:
-                self.update.update(state='error', available=False, message='暂时无法检查更新，离线使用不受影响。')
+            finish()
 
     def begin_update(self, restore_id=None):
         with self.lock:
@@ -1252,6 +1265,29 @@ def create_server(app, port=0):
     return http
 
 
+def recheck_running_ui(port):
+    """Ask the resident UI to check, with the same loopback and CSRF guards as the button."""
+    # Do not use a proxy, follow redirects, pass a model API key, or use a URL from the peer.
+    connection = HTTPConnection('127.0.0.1', port, timeout=.75)
+    try:
+        connection.request('GET', '/')
+        page = connection.getresponse()
+        if page.status != 200:
+            return False
+        match = re.search(rb'<meta name="strata-setup-token" content="([A-Za-z0-9_-]{43})"', page.read(65536))
+        if not match:
+            return False
+    finally:
+        connection.close()
+    connection = HTTPConnection('127.0.0.1', port, timeout=.75)
+    try:
+        connection.request('POST', '/api/update/check', body=b'{}', headers={
+            'Content-Type': 'application/json', 'X-Strata-Setup-Token': match[1].decode('ascii')})
+        return connection.getresponse().status == 202
+    finally:
+        connection.close()
+
+
 def run(options):
     app = ModelSetup(options=options)
     requested = getattr(options, 'ui_port', None)
@@ -1261,12 +1297,18 @@ def run(options):
     for port in ([requested] if requested else UI_PORTS):
         try:
             existing = json_reply(port, '/api/identity', timeout=.15)
-        except (OSError, ValueError, RuntimeError):
+        except (OSError, HTTPException, ValueError, RuntimeError):
             existing = None
         if (isinstance(existing, dict) and existing.get('service') == 'strata-portable-ui'
                 and existing.get('app_root') == str(app.root) and existing.get('version') == app.version):
             if explicit or getattr(options, 'port', None) is not None:
                 raise SetupError(f'模型设置已运行：http://127.0.0.1:{port}/。本次命令参数未应用。请在该页面修改设置，或关闭已有启动器后重试。')
+            try:
+                requested_check = recheck_running_ui(port)
+            except (OSError, HTTPException, ValueError):
+                requested_check = False
+            if not requested_check:
+                print('[Update] 未能通知已有启动器检查版本，可在模型设置页手动重试。', flush=True)
             if not options.no_browser:
                 webbrowser.open(f'http://127.0.0.1:{port}/'+('?enter=1' if options.action == 'start' else ''))
             print(f'模型设置已运行：http://127.0.0.1:{port}/', flush=True)

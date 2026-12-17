@@ -2,14 +2,15 @@
   "protocol": "qwen4-sqv1",
   "variant": "cuda13",
   "archs": [
-    "sm_89"
+    "sm_89",
+    "sm_120"
   ],
   "vision_backend": "cpu",
   "mtmd_revision": "59b716523f1ba73be12a9f0f51eb4c072b7fa523",
   "files": {
     "strata.exe": {
-      "size": 71676416,
-      "sha256": "20b71ebd7082aea4aa19890795e12210acc4088fefed1ec0ee7819fb0f138176"
+      "size": 100557312,
+      "sha256": "b202061f0a5fefd93805a75d7a767e356398c024ed44b37ecf893eb1b8182365"
     },
     "strata-vision.exe": {
       "size": 6326784,

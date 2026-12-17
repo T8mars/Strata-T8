@@ -87,6 +87,22 @@ def audit_deepseek_vendor(receipt, descriptor, listed):
             raise ValueError('DeepSeek executable or library differs from its signed vendor manifest: '+relative)
 
 
+def audit_temporal(listed, features, pin):
+    from portable_qwen4_temporal_runtime import NATIVE_ARCHS, PIN, PROTOCOL, RUNTIME_DIR
+    directory = RUNTIME_DIR.as_posix() + '/'
+    expected = {'protocol': PROTOCOL, 'archs': list(NATIVE_ARCHS), 'variant': 'cuda13', 'experimental': True}
+    actual = {p for p in listed if p.casefold().startswith(directory)}
+    if (features != expected or actual != {directory + n for n in ('strata.exe', 'strata-vision.exe')}
+            or pin.get('archs') != expected['archs'] or pin.get('vision_backend') != 'cpu'
+            or pin.get('protocol') != PROTOCOL or pin.get('variant') != 'cuda13' or pin.get('geometry') != 'q4_lite'
+            or listed.get(PIN.as_posix(), {}).get('sha256') != hashlib.sha256((ROOT/PIN).read_bytes()).hexdigest()):
+        raise ValueError('Incorrect SQV1 runtime metadata')
+    for name in actual:
+        spec = pin['files'][Path(name).name]
+        if any(listed[name].get(k) != spec[k] for k in ('size', 'sha256')):
+            raise ValueError('Incorrect SQV1 executable: ' + name)
+
+
 def audit_accelerator(listed):
     from portable_deepseek import (SPRINT_ENGINE, SPRINT_SHA256, QUALITY_PROFILE, QUALITY_SHA256,
                                    TURBO_PROFILE, TURBO_SHA256)
@@ -152,11 +168,18 @@ def audit_archive(archive, checksum, meta, head, edition, *, root=ROOT):
         listed = {entry['path']: entry for entry in manifest['files']}
         if set(files) != set(listed) | {'PACKAGE-MANIFEST.json'}:
             raise ValueError('Release ZIP contains unlisted or missing files')
-        accelerated = ('features.json' in listed and
-                       _zip_json(package, prefix+'/features.json', 1024**2).get('deepseek1214_accelerator'))
-        if (accelerated
+        features = _zip_json(package, prefix+'/features.json', 1024**2) if 'features.json' in listed else {}
+        from portable_qwen4_temporal_runtime import PIN, RUNTIME_DIR
+        from portable_deepseek import SPRINT_ARCHS
+        if features.get('qwen4_native_runtime') or any(
+                p.casefold().startswith(RUNTIME_DIR.as_posix() + '/') for p in listed):
+            audit_temporal(listed, features.get('qwen4_native_runtime'),
+                           _zip_json(package, prefix+'/'+PIN.as_posix(), 1024**2))
+        if (features.get('deepseek1214_accelerator')
                 or any(p.casefold().startswith('engine-dsv41-sprint/') for p in listed)):
             audit_accelerator(listed)
+            if features.get('deepseek1214_accelerator_archs') != [f'sm_{a}' for a in SPRINT_ARCHS]:
+                raise ValueError('Incorrect DeepSeek accelerator architecture list')
         for relative, declaration in listed.items():
             entry = files[relative]
             if entry.file_size != declaration['size']:
