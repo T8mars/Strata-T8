@@ -165,7 +165,6 @@ def model_summary(data, portable):
             'bytes': sum(e['size'] for e in model.get('files', [])), 'complete': True,
             **({'local_weights':bool(model.get('local_weights')), 'dspark_available':bool(model.get('dspark_available')),'ds_release':model.get('ds_release','1017'),
                 'turbo_available':deepseek.turbo_capable(model),
-                'sprint_available':deepseek.turbo_capable(model) and (portable.ROOT/deepseek.SPRINT_ENGINE).is_file(),
                 'quality_available':(deepseek.turbo_capable(model) and (portable.ROOT/deepseek.SPRINT_ENGINE).is_file()
                                      and (portable.ROOT/deepseek.QUALITY_PROFILE).is_file())}
                if model['family']=='deepseek41' else {}),
@@ -334,10 +333,11 @@ class ModelSetup:
             raise SetupError('当前模型缺少匹配的 DSpark 草稿组件。')
         if data.get('speed') in deepseek.PROFILE_MODES:
             if not summary.get('turbo_available'):
-                raise SetupError('极速档仅适用于带 DSpark 的 OpenUncensored 1214。')
+                raise SetupError('加速档仅适用于带 DSpark 的 OpenUncensored 1214。')
             try:
-                if data['speed'] == 'turbo':
-                    deepseek.check_turbo_profile(self.root)
+                if data['speed'] in deepseek.REDUCED_MODES:
+                    # Validate the profile and model before allowing a stop/switch.
+                    deepseek.build_config(self.portable, summary['path'], context, backend, vision, speed=data['speed'])
                 if data['speed'] in deepseek.LOCAL_MODES:
                     if vision == 'gpu' or not summary.get(data['speed'] + '_available'):
                         raise SetupError('该档位需要本地加速引擎，仅支持文本；需要视觉时请选择完整质量。')
@@ -811,10 +811,12 @@ class ModelSetup:
 
     def _start_backend(self, *, ready_notice=None):
         config = self.portable.read_config(self.current_config)
+        original = config
         data = self.portable.data_path(self.requested)
         if config.get('arch') == 'deepseek41' or (data/'ds4.txt').is_file():
             from tools.portable_deepseek import matches_config
             try:
+                config = deepseek.upgrade_retired(original, self.root)
                 deepseek.check_saved_speed(self.portable, config)
             except (OSError, RuntimeError) as exc:
                 raise SetupError(str(exc)) from exc
@@ -824,6 +826,10 @@ class ModelSetup:
         state = self.portable.read_state()
         if not self.portable.same_machine(state.get('portable_fingerprint'), current):
             raise SetupError('程序位置、模型或硬件已变化，请重新保存模型设置。')
+        if config.get('arch') == 'deepseek41' and config is not original:
+            # Persist only after model identity and machine checks. The launch reads this file.
+            with self.lock:
+                self.portable.save_json(self.current_config, config)
         if state['portable_fingerprint'].get('version') != current['version'] or state['portable_fingerprint'].get('edition') != current.get('edition'):
             with self.lock:
                 self.portable.refresh_updated_config(self.current_config, state, current)

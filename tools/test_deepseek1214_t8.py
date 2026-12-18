@@ -129,7 +129,7 @@ class Pack(unittest.TestCase):
                     dict(args=cfg['args']*2),dict(arch='qwen')):
             self.assertFalse(ds.matches_config(m,{**cfg,**bad}),bad)
 
-    def test_turbo_preload_is_opt_in_reversible_and_specific_to_this_pack(self):
+    def test_light3_preload_is_opt_in_reversible_and_specific_to_this_pack(self):
         import portable
         from serve import portable_ui as ui
         self.issue()
@@ -148,10 +148,10 @@ class Pack(unittest.TestCase):
             self.assertEqual(ds.saved_speed(base['args']),'full')
             base['args']+=['--cpu-threads','9']
             portable.save_json(path,base)
-            _,cfg = build('turbo')
+            _,cfg = build('light3')
             for _ in range(2):
                 args=cfg['args']
-                self.assertEqual(ds.saved_speed(args),'turbo')
+                self.assertEqual(ds.saved_speed(args),'light3')
                 self.assertEqual(ds._option(args,'--experts'),'3')
                 self.assertEqual(ds._option(args,'--vision'),'on')
                 self.assertEqual(args.count('--profile-readonly'),1)
@@ -161,10 +161,10 @@ class Pack(unittest.TestCase):
                 _,cfg=build()
             self.assertTrue(ds.matches_config(model,cfg))
             _,txt=ds.build_config(portable,self.d,8192,vision='no')
-            self.assertEqual(ds._option(txt['args'],'--experts'),'2')
-            self.assertEqual(ds.saved_speed(txt['args']),'turbo')
+            self.assertEqual(ds._option(txt['args'],'--experts'),'3')
+            self.assertEqual(ds.saved_speed(txt['args']),'light3')
             self.assertTrue(ds.matches_config(model,txt))
-            self.assertFalse(ds.matches_config(model,dict(txt,args=ds.set_option(txt['args'],'--vision','on'))))
+            self.assertTrue(ds.matches_config(model,dict(txt,args=ds.set_option(txt['args'],'--vision','on'))))
             for mode in ('dspark','full','faster'):
                 _,normal=build(mode)
                 self.assertEqual(ds.saved_speed(normal['args']),mode)
@@ -173,87 +173,142 @@ class Pack(unittest.TestCase):
             setup=ui.ModelSetup.__new__(ui.ModelSetup)
             setup.root=app
             setup.portable=portable
-            request={'path':str(self.d),'speed':'turbo','vision':'gpu'}
+            request={'path':str(self.d),'speed':'light3','vision':'gpu'}
             with patch.object(ui,'model_summary',return_value=dict(model,path=str(self.d),
                                                                    text_only=False,turbo_available=True)):
-                self.assertEqual(setup._options(request)[0]['speed'],'turbo')
-                with self.assertRaises(ui.SetupError): setup._options(dict(request,speed=['turbo']))
+                self.assertEqual(setup._options(request)[0]['speed'],'light3')
+                with self.assertRaises(ui.SetupError): setup._options(dict(request,speed=['light3']))
                 seed.write_bytes(bytes(40*384*4))
                 with self.assertRaises(ui.SetupError): setup._options(request)
-                with self.assertRaisesRegex(RuntimeError,'路由'): build('turbo')
+                with self.assertRaisesRegex(RuntimeError,'路由'): build('light3')
                 self.assertEqual(ds.saved_speed(build('full')[1]['args']),'full')
             model['model_name']='deepseek-v4.1-flash-1214'
-            with self.assertRaisesRegex(RuntimeError,'OpenUncensored'):build('turbo')
+            with self.assertRaisesRegex(RuntimeError,'OpenUncensored'):build('light3')
             model['dspark_available']=False
-            with self.assertRaisesRegex(RuntimeError,'DSpark'):build('turbo')
+            with self.assertRaisesRegex(RuntimeError,'DSpark'):build('light3')
 
-    def test_sprint_is_local_text_only_and_reversible(self):
+    def test_reduced_roundtrip_and_vision(self):
+        import portable
+        from serve import portable_ui as ui
+        self.issue()
+        app = self.d/'app'
+        stock = app/'engine-dsv41/strata-dsv41.exe'
+        stock.parent.mkdir(parents=True)
+        stock.touch()
+        profile = app/ds.TURBO_PROFILE
+        profile.parent.mkdir()
+        profile.write_bytes((ROOT/ds.TURBO_PROFILE).read_bytes())
+        m = dict(ds.inspect_pack(self.d), dspark_available=True, vision_available=True)
+        setup = ui.ModelSetup.__new__(ui.ModelSetup)
+        setup.root, setup.portable = app, portable
+        with patch.object(portable,'ROOT',app), patch.object(ds,'check_hardware'), \
+                patch.object(ds,'inspect_pack',return_value=m), \
+                patch.object(ui,'model_summary',return_value=dict(m,path=str(self.d),text_only=False,turbo_available=True)):
+            def build(speed=None, vision=None):
+                return ds.build_config(portable,self.d,8192,vision=vision,speed=speed)
+            path, original = build('light3','gpu')
+            original['args'] += ['--cpu-threads','9']
+            portable.save_json(path,original)
+            self.assertEqual(ds.saved_speed(build(None,'no')[1]['args']), 'light3')
+            for speed,k in [('balance4','4'),('light3','3')]:
+                req = dict(path=str(self.d),speed=speed,vision='no')
+                self.assertEqual(setup._options(req)[0]['speed'], speed)
+                if speed=='balance4':
+                    with self.assertRaises(ui.SetupError):setup._options(dict(req,vision='gpu'))
+                else:
+                    self.assertEqual(setup._options(dict(req,vision='gpu'))[0]['speed'],'light3')
+                _, cfg = build(speed,'no')
+                portable.save_json(path,cfg)
+                for _ in range(2):
+                    _, saved = build()
+                    a = saved['args']
+                    self.assertEqual(Path(saved['exe']), stock)
+                    self.assertEqual(ds.saved_speed(a), speed)
+                    self.assertEqual(ds._option(a,'--experts'), k)
+                    self.assertEqual(ds._option(a,'--dspark'), 'on')
+                    self.assertEqual(ds._option(a,'--vision'), 'off')
+                    self.assertEqual(ds._option(a,'--cpu-threads'), '9')
+                    self.assertTrue(ds.matches_config(m,saved))
+                    self.assertNotIn('--t8-sprint', a)
+                    ds.check_saved_speed(portable,saved)
+                    portable.save_json(path,saved)
+                for bad in [dict(exe=str(app/ds.SPRINT_ENGINE)),dict(args=a+['--experts='+k]),
+                            dict(args=[v for v in a if v != '--profile-readonly'])]:
+                    self.assertFalse(ds.matches_config(m,{**cfg,**bad}))
+                    with self.assertRaises(RuntimeError):ds.check_saved_speed(portable,{**cfg,**bad})
+                if speed=='balance4':
+                    with self.assertRaises(RuntimeError):build(speed,'gpu')
+                else:
+                    self.assertEqual(ds._option(build(speed,'gpu')[1]['args'],'--experts'),'3')
+                self.assertEqual(ds.saved_speed(build('light3','gpu')[1]['args']),'light3')
+                self.assertEqual(ds.saved_speed(build('light3','no')[1]['args']),'light3')
+                self.assertNotIn('--expert-profile',build('full','no')[1]['args'])
+            m['model_name']='deepseek-v4.1-flash-1214'
+            with self.assertRaisesRegex(RuntimeError,'OpenUncensored'):build('balance4','no')
+            m['dspark_available']=False
+            with self.assertRaisesRegex(RuntimeError,'DSpark'):build('light3','no')
+
+    def test_removed_speeds_are_blocked_and_saved_two_is_upgraded(self):
         import portable
         from serve import portable_ui as ui
         self.issue()
         app = self.d/'app'
         engine = app/'engine-dsv41/strata-dsv41.exe'
-        sprint = app/ds.SPRINT_ENGINE
-        seed = app/ds.TURBO_PROFILE
-        for p in (engine, sprint, seed):
-            p.parent.mkdir(parents=True, exist_ok=True)
+        engine.parent.mkdir(parents=True)
         engine.touch()
-        seed.write_bytes((ROOT/ds.TURBO_PROFILE).read_bytes())
         model = dict(ds.inspect_pack(self.d), dspark_available=True, vision_available=True)
-        with patch.object(portable, 'ROOT', app), patch.object(ds, 'inspect_pack', return_value=model), \
-                patch.object(ds, 'check_hardware', return_value={'arch':89}) as gpu, \
-                patch.object(ds, 'SPRINT_SHA256', hashlib.sha256(b'test').hexdigest()):
-            def build(speed='sprint', vision='no'):
-                return ds.build_config(portable, self.d, 8192, vision=vision, speed=speed)
-            with self.assertRaisesRegex(RuntimeError, '冲刺引擎'):
-                build()
-            sprint.write_bytes(b'test')
-            with self.assertRaisesRegex(RuntimeError, '仅支持文本'):
-                build(vision='gpu')
-            gpu.return_value = {'arch':86}
-            with self.assertRaisesRegex(RuntimeError, '8.9'):
-                build()
-            for arch in (120, '120', '12.0', 'sm_120'):
-                gpu.return_value = {'arch':arch}
-                _,blackwell = build()
-                self.assertEqual(Path(blackwell['exe']), sprint)
-                ds.check_saved_speed(portable, blackwell)
-            for arch in (90, 121, '12.00', None):
-                gpu.return_value = {'arch':arch}
+        setup = ui.ModelSetup.__new__(ui.ModelSetup)
+        setup.portable, setup.root = portable, app
+        self.assertEqual(min(v[0] for v in ds.SPEEDS.values()),3)
+        with patch.object(portable,'ROOT',app), patch.object(ds,'check_hardware'), \
+                patch.object(ds,'inspect_pack',return_value=model), \
+                patch.object(ui,'model_summary',return_value=dict(model,path=str(self.d),turbo_available=True)):
+            for removed in ('sprint','turbo'):
+                self.assertNotIn(removed, ds.SPEEDS)
                 with self.assertRaises(RuntimeError):
-                    build()
-            gpu.return_value = {'arch':89}
-            path,cfg = build()
-            portable.save_json(path, cfg)
-            _,again = build(None)
-            # The legacy --eos option can precede the rebuilt pairs on reload.
-            self.assertCountEqual(cfg['args'], again['args'])
-            self.assertEqual(cfg, dict(again, args=cfg['args']))
-            self.assertTrue(ds.matches_config(model, again))
-            self.assertEqual(ds.saved_speed(cfg['args']), 'sprint')
-            self.assertEqual(cfg['args'].count('--t8-sprint'), 1)
-            self.assertEqual(Path(cfg['exe']), sprint)
-            self.assertEqual(cfg['lib_dirs'], [str(engine.parent)])
-            self.assertTrue(ds.matches_config(model, cfg))
-            ds.check_saved_speed(portable, cfg)
-            self.assertFalse(ds.matches_config(model, dict(cfg, exe=str(engine))))
-            self.assertFalse(ds.matches_config(model, dict(cfg,args=ds.set_option(cfg['args'],'--dspark','none'))))
-            setup = ui.ModelSetup.__new__(ui.ModelSetup)
-            setup.root, setup.portable = app, portable
-            request = dict(path=str(self.d), speed='sprint', vision='no')
-            with patch.object(ui, 'model_summary', return_value=dict(model,path=str(self.d),text_only=False,
-                                                                    turbo_available=True,sprint_available=True)):
-                self.assertEqual(setup._options(request)[0]['speed'],'sprint')
+                    ds.build_config(portable,self.d,vision='no',speed=removed)
                 with self.assertRaises(ui.SetupError):
-                    setup._options(dict(request, vision='gpu'))
-            sprint.write_bytes(b'damaged')
-            with self.assertRaisesRegex(RuntimeError, '校验失败'):
-                ds.check_saved_speed(portable, cfg)
-            for mode in ('turbo','full','dspark','faster'):
-                _,normal=build(mode, 'gpu')
-                self.assertEqual(Path(normal['exe']), engine)
-                self.assertNotIn('--t8-sprint', normal['args'])
-                self.assertEqual(ds.saved_speed(normal['args']), mode)
+                    setup._options(dict(path=str(self.d),vision='no',speed=removed))
+            path, base=ds.build_config(portable,self.d,vision='no',speed='full')
+            self.assertIs(ds.upgrade_retired(base,app),base)
+            for flags in [['--experts','2'],['--experts=2','--t8-sprint'],
+                          ['--experts=02','--experts=6'],['--t8-sprint','--experts','6']]:
+                args = ds.set_option(base['args'],'--dspark','on') + flags + [
+                    '--expert-profile',ds.TURBO_PROFILE,'--profile-readonly','--cpu-threads','9']
+                old=dict(base,args=args,exe=str(app/ds.SPRINT_ENGINE),port=18222)
+                self.assertEqual(ds.saved_speed(args),'full')
+                self.assertFalse(ds.matches_config(model, old))
+                with self.assertRaises(RuntimeError):ds.check_saved_speed(portable,old)
+                with self.assertRaises(RuntimeError):ds.launch_1214(args,{})
+                portable.save_json(path,old)
+                for cfg in [ds.upgrade_retired(old,app),ds.build_config(portable,self.d)[1]]:
+                    a=cfg['args']
+                    self.assertEqual(Path(cfg['exe']),engine)
+                    self.assertEqual(ds._option(a,'--experts'),'6')
+                    self.assertEqual(a.count('--experts'),1)
+                    self.assertEqual(ds._option(a,'--dspark'),'none')
+                    self.assertEqual(ds._option(a,'--cpu-threads'),'9')
+                    self.assertNotIn('--t8-sprint',a)
+                    self.assertNotIn(ds.TURBO_PROFILE,a)
+                    self.assertNotIn('--profile-readonly',a)
+                    self.assertEqual(cfg['port'],18222)
+                    self.assertTrue(ds.matches_config(model,cfg))
+                    ds.check_saved_speed(portable,cfg)
+                self.assertTrue(ds.retired_speed(old['args']))
+                self.assertEqual(portable.read_config(path),old)
+
+    def test_quality_binary_still_checked_on_ada_and_blackwell(self):
+        app = self.d/'app'
+        binary = app/ds.SPRINT_ENGINE
+        binary.parent.mkdir(parents=True)
+        with patch.object(ds,'SPRINT_SHA256',hashlib.sha256(b'test').hexdigest()):
+            with self.assertRaises(RuntimeError):ds.check_sprint_engine(app,{'arch':89})
+            binary.write_bytes(b'test')
+            for arch in (89, 120, '120', '12.0', 'sm_120'):
+                self.assertEqual(ds.check_sprint_engine(app,{'arch':arch}),binary)
+            with self.assertRaises(RuntimeError):ds.check_sprint_engine(app,{'arch':86})
+            binary.write_bytes(b'damaged')
+            with self.assertRaises(RuntimeError):ds.check_sprint_engine(app,{'arch':120})
 
     def test_1214_cache_guard_rechecked_on_load(self):
         args = ['--experts','6','--dspark','on','--t8-quality']
@@ -364,7 +419,7 @@ class Pack(unittest.TestCase):
             self.assertEqual(custom.count('--ssd-policy'),1)
             existing = args+['--ssd-policy','lfu','--reserve-mib','1500','--cpu-threads','10']
             self.assertEqual(ds.launch_1214(existing,{})[0],existing+['--ssd-cache','80'])
-            for prior in (args[:-1],['--t8-sprint','--experts','2']):
+            for prior in (args[:-1],['--experts','3']):
                 self.assertEqual(ds.launch_1214(prior,{})[0],prior+['--ssd-cache','80'])
             with patch.object(ds.os,'cpu_count',return_value=8):
                 self.assertIsNone(ds._option(ds.launch_1214(args,{})[0],'--cpu-threads'))
@@ -405,7 +460,7 @@ class Pack(unittest.TestCase):
                 patch.object(ds,'SPRINT_SHA256',hashlib.sha256(b'test').hexdigest()):
             def build(speed,vision='no'):
                 return ds.build_config(portable,self.d,8192,vision=vision,speed=speed)
-            path,old=build('sprint')
+            path,old=build('light3')
             portable.save_json(path,old)
             _,q=build('quality')
             self.assertEqual(q['reasoning_effort'],'high')
@@ -431,7 +486,7 @@ class Pack(unittest.TestCase):
                     build('quality')
             with self.assertRaisesRegex(RuntimeError,'仅支持文本'):
                 build('quality','gpu')
-            for mode in ('sprint','turbo','full','dspark','faster'):
+            for mode in ('light3','balance4','full','dspark','faster'):
                 _,cfg=build(mode)
                 self.assertEqual(ds.saved_speed(cfg['args']),mode)
                 self.assertNotIn('--t8-quality',cfg['args'])
@@ -457,13 +512,13 @@ class Pack(unittest.TestCase):
     def test_turbo_keeps_existing_expert_prefs(self):
         args=['--profile-readonly','--cpu-threads','8']
         saved=list(args)
-        ds._speed_profile(args,'turbo',ROOT)
+        ds._speed_profile(args,'light3',ROOT)
         ds._speed_profile(args,'full',ROOT)
         self.assertEqual(args,saved)
         with self.assertRaisesRegex(RuntimeError,'expert-profile'):
-            ds._speed_profile(['--expert-profile=mine.bin'],'turbo',ROOT)
+            ds._speed_profile(['--expert-profile=mine.bin'],'light3',ROOT)
         eq=['--expert-profile='+ds.TURBO_PROFILE,'--profile-readonly','--experts=2','--dspark=on']
-        self.assertEqual(ds.saved_speed(eq),'turbo')
+        self.assertEqual(ds.saved_speed(eq),'full')
         ds._speed_profile(eq,'full',ROOT)
         self.assertEqual(eq,['--experts=2','--dspark=on'])
 

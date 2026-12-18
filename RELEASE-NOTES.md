@@ -1,3 +1,25 @@
+## Strata-T8 0.2.31-t8.3
+
+### DeepSeek 1214：移除 2 专家，新增均衡、轻量档
+
+- **移除 2 专家**：模型设置和整合包命令行不再提供 Sprint、纯文本 Turbo。旧 2 专家配置通过启动器重新加载或配置时，默认回到完整质量（6 专家）。旧版视觉 Turbo 保持 3 专家，显示为「轻量」。
+- **均衡（4 专家）**：仅文本，适合对话和写作初稿。开启 GPU 视觉时切回完整质量。
+- **轻量（3 专家）**：支持文本、图片和视频抽帧。切换视觉不会再降到 2 专家。图片、视频需要匹配的视觉组件。
+- 两个新档位均需 **OpenUncensored DeepSeek V4.1 Flash 1214 + 匹配的 DSpark 草稿模型**。减少专家数仍可能降低准确性。重要推理、计算和代码任务建议用 6 专家。保留 Full、Faster、DSpark 和质量优先。
+
+打开「模型设置 → DeepSeek 推理速度」，选择档位并保存。原模型文件可继续使用。[详细设置与迁移说明](https://github.com/T8mars/Strata-T8/blob/v0.2.31-t8.3/docs/DEEPSEEK-T8.zh-CN.md)
+
+### 下载与升级
+
+- **已有用户**：模型设置页点「检查更新 → 一键更新」。如使用脚本，请将旧的 `--speed sprint` / `--speed turbo` 改成 `--speed full`、`--speed balance4` 或 `--speed light3`。
+- **新安装**：只选一种 Windows x64 整合包。下载同名前缀的全部分卷（.001、.002、.003）、.parts.json、.sha256、-ASSEMBLE.bat、-ASSEMBLE.ps1 到同一目录。运行 -ASSEMBLE.bat，解压完整 ZIP 后双击 Strata-T8.exe。组件 ZIP 用于自动更新，不需要单独下载。
+- **Portable-NoModels**：含 EXE、Python、引擎和运行依赖，不含模型权重。
+- **VisionReady-NoMainModel**：另附 Qwen3.8 视觉投影，不含主模型、语音模型或 DeepSeek 视觉权重。
+
+[安装指南](https://github.com/T8mars/Strata-T8/blob/v0.2.31-t8.3/README-PORTABLE.zh-CN.md) · [上游 Strata v0.2.31](https://github.com/Niko1221/Strata/releases/tag/v0.2.31)
+
+By T8star
+
 ## Strata-T8 0.2.31-t8.2
 
 基于 [Strata v0.2.31](https://github.com/Niko1221/Strata/releases/tag/v0.2.31)。本次更新为 RTX 5090 增加原生 CUDA 机器码，并修复启动时版本检查的问题。

@@ -370,25 +370,22 @@ async function scan() {
       };
       if (model.family === 'deepseek41' && model.turbo_available && model.dspark_available) {
         // One recommended entry point; faster lossy modes remain in the selector.
-        const shortcuts = model.quality_available ? ['quality'] : (model.sprint_available ? ['turbo', 'sprint'] : ['turbo']);
-        for (const mode of shortcuts) {
-          const quick = document.createElement('button');
-          quick.type = 'button'; quick.className = 'button secondary candidate-turbo';
-          quick.textContent = mode === 'quality' ? '设置质量优先（6 专家）'
-            : mode === 'sprint' ? '设置冲刺档（仅文本）' : '设置极速档';
-          quick.disabled = button.disabled;
-          quick.onclick = () => {
-            if (choosing || networkPosting || setupJobBusy(state)) return;
-            resetModelCheck();
-            $('model-path').value = model.path;
-            applyModelCapabilities(model);
-            markSelectedModel();
-            $('deepseek-speed').value = mode;
-            $('deepseek-speed').onchange();
-            $('deepseek-speed').focus();
-          };
-          card.append(quick);
-        }
+        const mode = model.quality_available ? 'quality' : 'dspark';
+        const quick = document.createElement('button');
+        quick.type = 'button'; quick.className = 'button secondary candidate-turbo';
+        quick.textContent = mode === 'quality' ? '设置质量优先（6 专家）' : '设置 DSpark（6 专家）';
+        quick.disabled = button.disabled;
+        quick.onclick = () => {
+          if (choosing || networkPosting || setupJobBusy(state)) return;
+          resetModelCheck();
+          $('model-path').value = model.path;
+          applyModelCapabilities(model);
+          markSelectedModel();
+          $('deepseek-speed').value = mode;
+          $('deepseek-speed').onchange();
+          $('deepseek-speed').focus();
+        };
+        card.append(quick);
       }
       container.append(card);
     }
@@ -488,11 +485,8 @@ function renderMediaOptions(available, canUseNative) {
 function syncVisionControls() {
   const ds = selectedFamily === 'deepseek41';
   // Explicitly enabling pictures must never leave an incompatible speed selected.
-  if (ds && $('vision').value === 'gpu' && $('deepseek-speed').value === 'quality') {
+  if (ds && $('vision').value === 'gpu' && ['quality', 'balance4'].includes($('deepseek-speed').value)) {
     $('deepseek-speed').value = 'full';
-  }
-  if (ds && $('vision').value === 'gpu' && $('deepseek-speed').value === 'sprint') {
-    $('deepseek-speed').value = 'turbo';
   }
   const hip = $('backend').value === 'hip';
   const regular = !shapeSelected && (!selectedFamily || selectedFamily === 'qwen');
@@ -519,16 +513,14 @@ function updateDeepSeekHint() {
     faster: '每个 token 使用 5 个专家，速度与回答质量可能改变。',
     dspark: '由草稿模型预测后再用 6 个专家验证。实际加速取决于命中率。',
     quality: '仅文本 · 支持 sm_89 / sm_120（含 RTX 5090）。保留全部 6 个专家，由主模型严格验证草稿。计算和代码建议把聊天设置中的思考调为高。启用 GPU 视觉时切回完整质量。保存后生效。',
-    sprint: '仅文本 · 实验档，支持 sm_89 / sm_120（含 RTX 5090）。使用 2 个专家和近似草稿验证，可能重复、算错或改变采样结果。计算题建议开启思考，重要任务请选完整质量。启用 GPU 视觉会改用极速档。保存后生效。',
-    turbo: ($('vision').value === 'gpu'
-      ? '已启用视觉，使用 3 个专家，速度低于仅文本。'
-      : '仅文本，使用 2 个专家。') +
-      '可能降低回答质量。启动时会预读常用专家，适合大内存和高速 SSD。点击下方保存按钮生效。'
+    balance4: '仅文本 · 4 个专家验证 DSpark 草稿，适合日常对话和写作初稿。仍有精度损失，重要推理请选完整质量。启用图片与视频时切回完整质量。保存后生效。',
+    light3: ($('vision').value === 'gpu' ? '图片与视频' : '仅文本') +
+      ' · 3 个专家验证 DSpark 草稿。精度有损，可能遗漏条件，重要任务请选 6 专家。保存后生效。'
   })[mode] || '';
-  hint.dataset.warning = String(mode === 'turbo' || mode === 'sprint');
+  hint.dataset.warning = String(['balance4', 'light3'].includes(mode));
 }
 $('deepseek-speed').onchange = () => {
-  if (['quality', 'sprint'].includes($('deepseek-speed').value)) {
+  if (['quality', 'balance4'].includes($('deepseek-speed').value)) {
     $('vision').value = 'no';
     syncVisionControls();
   }
@@ -547,15 +539,15 @@ function applyModelCapabilities(model) {
   if (model.family === 'deepseek41') {
     if ($('dspark-mode')) $('dspark-mode').disabled = !model.dspark_available;
     const turbo = !!(model.dspark_available && model.turbo_available);
-    $('turbo-mode').disabled = $('turbo-mode').hidden = !turbo;
+    for (const mode of ['balance4', 'light3']) {
+      const option = $(mode + '-mode');
+      option.disabled = option.hidden = !turbo;
+      if (!turbo && $('deepseek-speed').value === mode) $('deepseek-speed').value = 'full';
+    }
     const quality = turbo && !!model.quality_available;
     $('quality-mode').disabled = $('quality-mode').hidden = !quality;
     if (!quality && $('deepseek-speed').value === 'quality') $('deepseek-speed').value = 'full';
-    const sprint = turbo && !!model.sprint_available;
-    $('sprint-mode').disabled = $('sprint-mode').hidden = !sprint;
-    if ((!sprint && $('deepseek-speed').value === 'sprint') ||
-        (!model.dspark_available && $('deepseek-speed').value === 'dspark') ||
-        (!turbo && $('deepseek-speed').value === 'turbo')) $('deepseek-speed').value = 'full';
+    if (!model.dspark_available && $('deepseek-speed').value === 'dspark') $('deepseek-speed').value = 'full';
     if (selectedFamily && selectedFamily !== 'deepseek41') {
       qwenSettings = {context:$('context').value, vision:$('vision').value, native:$('native-video').checked, backend:$('backend').value};
     }

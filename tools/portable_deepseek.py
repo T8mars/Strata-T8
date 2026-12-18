@@ -385,16 +385,16 @@ def matches_config(model, cfg):
             or cfg.get('deepseek_release', '1017') != model['ds_release']):
         return False
     args = cfg.get('args', [])
+    if retired_speed(args):
+        return False
     speed = saved_speed(args)
-    if speed in ('quality', 'sprint'):
+    if speed == 'quality':
         if (not turbo_capable(model) or not valid_local_args(args, speed)
                 or not cfg.get('cwd') or Path(cfg.get('exe') or '') != Path(cfg['cwd']) / SPRINT_ENGINE):
             return False
-    if speed == 'turbo':
-        required = '3' if _option(args,'--vision') == 'on' else '2'
-        if (not turbo_capable(model) or '--profile-readonly' not in args
-                or _option(args, '--experts') != required):
-            return False
+    if speed in REDUCED_MODES and (not turbo_capable(model) or not cfg.get('cwd')
+                                 or not valid_reduced_mode(cfg, speed, cfg['cwd'])):
+        return False
     packs = [args[i+1] if arg == '--pack' and i+1 < len(args) else arg.partition('=')[2]
              for i, arg in enumerate(args) if arg == '--pack' or arg.startswith('--pack=')]
     folder = Path(model['pack_dir'])
@@ -434,11 +434,13 @@ def set_option(args, flag, value):
 # Relative to the engine cwd; the package may be moved between machines.
 TURBO_PROFILE = 'data/deepseek1214-ou.profile'
 TURBO_SHA256 = 'ee4f22bf9ec3a418505776736618e2c75ec10572f4edd1a02ff11d6f4a823019'
-SPEEDS = {'full': (6, 'none'), 'faster': (5, 'none'), 'dspark': (6, 'on'), 'turbo': (2, 'on'), 'sprint': (2, 'on'), 'quality': (6, 'on')}
+SPEEDS = {'full': (6, 'none'), 'faster': (5, 'none'), 'dspark': (6, 'on'),
+          'balance4': (4, 'on'), 'light3': (3, 'on'), 'quality': (6, 'on')}
 QUALITY_PROFILE = 'data/deepseek1214-ou-quality.profile'
 QUALITY_SHA256 = '6da5b3af79c45749cfee9a4fd16bcdfb5fad923ecd8241792cbf458c0f8f0254'
-LOCAL_MODES = ('quality', 'sprint')
-PROFILE_MODES = ('turbo', *LOCAL_MODES)
+LOCAL_MODES = ('quality',)
+REDUCED_MODES = ('balance4', 'light3')
+PROFILE_MODES = (*REDUCED_MODES, *LOCAL_MODES)
 # Local build, not a replacement for the bundled multi-architecture engine.
 SPRINT_ARCHS = (89, 120)
 SPRINT_ENGINE = 'engine-dsv41-sprint/strata-dsv41.exe'
@@ -496,6 +498,8 @@ def guard_store(args, env):
 
 def launch_1214(args, env):
     """Apply transient text tuning, never save it into a later Full/vision profile."""
+    if retired_speed(args):
+        raise RuntimeError('旧档位已移除，请重新选择 3 至 6 专家。')
     if '--t8-quality' in args:
         # Keep headroom for the Windows compositor during verification. Keep
         # the established LRU default. The reuse policy is opt-in.
@@ -508,8 +512,23 @@ def launch_1214(args, env):
     return guard_store(args, env)
 
 
+def valid_reduced_mode(cfg, speed, root):
+    # These two modes use the stock dsv41 verifier, never Sprint's approximate binary.
+    args = cfg.get('args', [])
+    flags = [item.split('=', 1)[0] for item in args]
+    vision = _option(args, '--vision')
+    if vision not in ('off', 'on') or (vision == 'on' and speed != 'light3'):
+        return False
+    required = {'--expert-profile': TURBO_PROFILE, '--vision': vision,
+                '--experts': str(SPEEDS[speed][0]), '--dspark': 'on'}
+    return (Path(cfg.get('exe') or '') == Path(root)/'engine-dsv41/strata-dsv41.exe'
+            and '--t8-quality' not in flags and '--t8-sprint' not in flags
+            and flags.count('--profile-readonly') == 1 and '--profile-readonly' in args
+            and all(flags.count(k) == 1 and _option(args, k) == v for k, v in required.items()))
+
+
 def valid_local_args(args, speed):
-    profile = QUALITY_PROFILE if speed == 'quality' else TURBO_PROFILE
+    profile = QUALITY_PROFILE
     required = {'--expert-profile':profile, '--vision':'off', '--experts':str(SPEEDS[speed][0]), '--dspark':'on'}
     flags = [item.split('=', 1)[0] for item in args]
     return (args.count('--t8-' + speed) == 1 and '--profile-readonly' in args
@@ -531,7 +550,7 @@ def check_quality_profile(root):
 
 def check_sprint_engine(root, card):
     if _compute_capability(card) not in SPRINT_ARCHS:
-        raise RuntimeError('本机加速引擎仅适用于 CUDA SM 8.9 或 12.0（RTX 5090），请改选极速或完整质量。')
+        raise RuntimeError('本机加速引擎仅适用于 CUDA SM 8.9 或 12.0（RTX 5090），请改选轻量或完整质量。')
     return verify_sprint_binary(root)
 
 
@@ -541,14 +560,18 @@ def verify_sprint_binary(root):
     if (not path.is_file() or path.resolve() != path.absolute()
             or not 0 < path.stat().st_size <= 128 * 1024**2
             or hashlib.sha256(path.read_bytes()).hexdigest() != SPRINT_SHA256):
-        raise RuntimeError('本地加速引擎（质量优先/冲刺引擎）缺失或校验失败，请改选完整质量。')
+        raise RuntimeError('本地加速引擎（质量优先）缺失或校验失败，请改选完整质量。')
     return path
 
 
 def check_saved_speed(portable, cfg):
     speed = saved_speed(cfg.get('args', []))
-    if speed in ('turbo', 'sprint'):
+    if retired_speed(cfg.get('args', [])):
+        raise RuntimeError('旧档位已移除，请重新保存模型设置。')
+    if speed in REDUCED_MODES:
         check_turbo_profile(portable.ROOT)
+    if speed in REDUCED_MODES and not valid_reduced_mode(cfg, speed, portable.ROOT):
+        raise RuntimeError('所选档位与引擎或专家数不一致，请重新保存。')
     if speed == 'quality':
         check_quality_profile(portable.ROOT)
     if speed in LOCAL_MODES:
@@ -568,7 +591,7 @@ def check_turbo_profile(root):
     path = Path(root) / TURBO_PROFILE
     if (not path.is_file() or path.stat().st_size != 40 * 384 * 4
             or hashlib.sha256(path.read_bytes()).hexdigest() != TURBO_SHA256):
-        raise RuntimeError('极速档路由统计文件缺失或损坏，请校验整合包，或选择完整质量。')
+        raise RuntimeError('轻量和均衡档路由统计文件缺失或损坏，请校验整合包，或选择完整质量。')
 
 
 def _option(args, name):
@@ -580,14 +603,48 @@ def _option(args, name):
     return None
 
 
+def retired_speed(args):
+    # Inspect every occurrence, not just the last. Old profiles may use --experts=2.
+    for i, arg in enumerate(args):
+        key, sep, value = arg.partition('=')
+        if key == '--t8-sprint':
+            return True
+        if key == '--experts':
+            if not sep and i+1 < len(args):
+                value = args[i+1]
+            try:
+                if int(value) == 2:
+                    return True
+            except ValueError:
+                pass
+    return False
+
+
+def upgrade_retired(cfg, root):
+    # Replace retired settings only; never change the selected pack, tokenizer or API.
+    if cfg.get('arch') != 'deepseek41' or not retired_speed(cfg.get('args', [])):
+        return cfg
+    args = [a for a in cfg['args'] if a.partition('=')[0] not in ('--t8-sprint', '--t8-quality')]
+    _speed_profile(args, 'full', root)
+    args = set_option(set_option(args, '--experts', 6), '--dspark', 'none')
+    engine = Path(root)/'engine-dsv41/strata-dsv41.exe'
+    if not engine.is_file():
+        raise RuntimeError('缺少 DeepSeek 标准引擎，请检查本地文件。')
+    return dict(cfg, args=args, exe=str(engine), lib_dirs=[str(engine.parent)])
+
+
 def saved_speed(args):
+    if retired_speed(args):
+        return 'full'
     if '--t8-quality' in args:
         return 'quality'
-    if '--t8-sprint' in args:
-        return 'sprint'
     if _option(args, '--dspark') == 'on':
-        if _option(args, '--experts') in ('2','3') and _option(args, '--expert-profile') == TURBO_PROFILE:
-            return 'turbo'
+        if _option(args, '--expert-profile') == TURBO_PROFILE:
+            experts = _option(args, '--experts')
+            if experts == '4':
+                return 'balance4'
+            if experts == '3':
+                return 'light3'
         return 'dspark'
     return 'faster' if _option(args, '--experts') == '5' else 'full'
 
@@ -610,7 +667,7 @@ def _speed_profile(args, speed, root):
         else:
             check_turbo_profile(root)
         if _option(args, '--expert-profile') is not None:
-            raise RuntimeError('已配置自定义专家统计文件。请保留原模式或移除自定义 --expert-profile 后再启用极速档。')
+            raise RuntimeError('已配置自定义专家统计文件。请保留原模式或移除自定义 --expert-profile 后再启用轻量或均衡档。')
         args.extend(['--expert-profile', QUALITY_PROFILE if speed == 'quality' else TURBO_PROFILE])
         if '--profile-readonly' not in args:
             args.append('--profile-readonly')
@@ -631,11 +688,11 @@ def build_config(portable, directory, context=None, backend=None, vision=None, p
     if vision == 'cpu':
         raise RuntimeError('DeepSeek pictures use its own CUDA vision tower; CPU vision is available for Qwen')
     if speed is not None and (not isinstance(speed,str) or speed not in SPEEDS):
-        raise RuntimeError('Invalid DeepSeek speed: choose full, faster, dspark, turbo, sprint or quality')
+        raise RuntimeError('Invalid DeepSeek speed: choose full, faster, dspark, balance4, light3 or quality')
     if speed in ('dspark', *PROFILE_MODES) and not model.get('dspark_available'):
         raise RuntimeError('DSpark requires a matching prepared drafter for this model')
     if speed in PROFILE_MODES and not turbo_capable(model):
-        raise RuntimeError('极速档仅适用于带 DSpark 的 OpenUncensored 1214。')
+        raise RuntimeError('加速档仅适用于带 DSpark 的 OpenUncensored 1214。')
     key=os.path.normcase(str(Path(directory).resolve()))
     if model.get('ds_release')=='1214':key+=':'+model['model_name']
     identity=hashlib.sha256(key.encode('utf-8')).hexdigest()[:12]
@@ -681,31 +738,32 @@ def build_config(portable, directory, context=None, backend=None, vision=None, p
     for flag,value in (('--eos',1),('--experts',6),('--dspark','none')):
         option(flag,value,only_missing=True)
     # Older packs remain text-only. A tower is enabled only by an explicit choice.
+    if speed is None and retired_speed(args):
+        speed = 'full'
+    previous_speed = saved_speed(args)
     if vision is None and model['vision_available']:
         if any(v=='--vision=on' or (v=='--vision' and args[i+1:i+2]==['on']) for i,v in enumerate(args)):
             vision='gpu'
     option('--vision','on' if vision == 'gpu' and model['vision_available'] else 'off')
     if vision == 'gpu' and model['vision_available']:
         option('--reserve-mib',900,only_missing=True)
-    if speed is None and saved_speed(args) == 'dspark' and not model.get('dspark_available'):
+    if speed is None and previous_speed == 'dspark' and not model.get('dspark_available'):
         speed = 'full'
-    if speed is None and saved_speed(args) in PROFILE_MODES:
-        speed = saved_speed(args) if turbo_capable(model) else 'full'
+    if speed is None and previous_speed in PROFILE_MODES:
+        speed = previous_speed if turbo_capable(model) else 'full'
+    if speed == 'balance4' and vision == 'gpu':
+        raise RuntimeError('均衡档仅支持文本。图片与视频请选择轻量或完整质量。')
     if speed is not None:
-        args = [x for x in args if x not in ('--t8-sprint', '--t8-quality')]
+        args = [x for x in args if x.partition('=')[0] not in ('--t8-sprint', '--t8-quality')]
         if speed in LOCAL_MODES:
             if vision == 'gpu':
-                raise RuntimeError('本地加速档仅支持文本，请关闭视觉或选择极速。')
+                raise RuntimeError('本地加速档仅支持文本，请关闭视觉或选择轻量。')
             if (_option(args, '--parallel') not in (None, '1') or ',' in (_option(args, '--gpus') or '')):
                 raise RuntimeError('本地加速档仅支持单卡、单会话。')
             engine = check_sprint_engine(portable.ROOT, card)
             args.append('--t8-' + speed)
         _speed_profile(args, speed, portable.ROOT)
         experts, drafter = SPEEDS[speed]
-        # At two experts the 1214 tower confused red/blue frames in the paired
-        # caption test. The engine fixes top-k at launch, not per request.
-        if speed == 'turbo' and vision == 'gpu':
-            experts = 3
         option('--experts', experts)
         option('--dspark', drafter)
     if not model.get('dspark_available'):

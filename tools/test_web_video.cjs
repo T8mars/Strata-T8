@@ -433,7 +433,7 @@ test('manually entered DeepSeek pack applies text-only limits before import and 
   assert.equal(ui.nodes['native-video'].checked,true);assert.equal(ui.nodes['deepseek-options'].hidden,true);
 });
 
-test('DeepSeek Turbo shortcut previews speed without changing the running model',async()=>{
+test('DeepSeek DSpark shortcut previews six experts without changing the running model',async()=>{
   const ui=setupPage();
   const prior=ui.context.fetch;
   const model={path:'D:/DS',label:'DeepSeek',family:'deepseek41',dspark_available:true,turbo_available:true,vision_available:true};
@@ -442,9 +442,9 @@ test('DeepSeek Turbo shortcut previews speed without changing the running model'
   const quick=ui.nodes.candidates.children[0].querySelector('.candidate-turbo');
   quick.onclick();
   assert.equal(ui.nodes['model-path'].value,'D:/DS');
-  assert.equal(ui.nodes['deepseek-speed'].value,'turbo');
+  assert.equal(ui.nodes['deepseek-speed'].value,'dspark');
   assert.ok(ui.nodes['deepseek-speed'].focused);
-  assert.match(ui.nodes['deepseek-hint'].textContent,/保存/);
+  assert.match(ui.nodes['deepseek-hint'].textContent,/6 个专家/);
   assert.equal(ui.calls.filter(c=>['/api/stop','/api/import'].includes(c.url)).length,0);
   ui.run("render({...state,job:{state:'starting'}})");
   assert.equal(quick.disabled,true);
@@ -480,55 +480,66 @@ test('Quality preselects six experts without stopping, persists via import and n
   assert.equal(ui.nodes['quality-mode'].hidden,true);
 });
 
-test('Sprint requires the local engine; picking it is text only and never stops the current server',async()=>{
-  const ui=setupPage(false,false,'deepseek41');
-  const model={path:'D:/DS',family:'deepseek41',dspark_available:true,turbo_available:true,sprint_available:true,vision_available:true};
-  ui.context.t8model=model;
-  const prior=ui.context.fetch;
-  ui.context.fetch=async(url,opt)=>url==='/api/models'?{ok:true,json:async()=>({models:[model]})}:
-    url==='/api/check'?{ok:true,json:async()=>({model})}:prior(url,opt);
-  await ui.run('scan()');
-  const quick=ui.nodes.candidates.children[0].children.find(c=>c.textContent.includes('设置冲刺档'));
-  quick.onclick();
-  const speed=ui.nodes['deepseek-speed'];
-  assert.equal(speed.value,'sprint');
-  assert.equal(ui.nodes['sprint-mode'].disabled,false);
-  assert.equal(ui.nodes.vision.value,'no');
-  assert.match(ui.nodes['deepseek-hint'].textContent,/可能重复/);
-  assert.equal(ui.calls.filter(c=>['/api/stop','/api/import'].includes(c.url)).length,0);
-  ui.nodes.vision.value='gpu';ui.nodes.vision.onchange();
-  assert.equal(speed.value,'turbo');
-  speed.value='sprint';speed.onchange();
-  await ui.run('importSelectedModel()');
-  const body=ui.calls.find(c=>c.url==='/api/import').body;
-  assert.equal(body.vision,'no');
-  assert.equal(body.speed,'sprint');
-  ui.run('applyModelCapabilities({...t8model,sprint_available:false})');
-  assert.equal(speed.value,'full');
-  assert.equal(ui.nodes['sprint-mode'].hidden,true);
+test('DeepSeek menu has no retired presets or links to them',()=>{
+  const html=fs.readFileSync(path.join(__dirname,'../serve/web/portable-setup.html'),'utf8');
+  const menu=html.split('<select id="deepseek-speed"')[1].split('</select>')[0];
+  assert.deepEqual([...menu.matchAll(/value="([^"]+)"/g)].map(m=>m[1]).sort(),
+    ['balance4','dspark','faster','full','light3','quality']);
+  assert.doesNotMatch(menu,/Sprint|Turbo|2 个专家|2 专家|冲刺/);
 });
 
-test('Turbo only applies to eligible packs, shows its tradeoff and survives saving',async()=>{
+for (const [mode,count] of [['balance4',4],['light3',3]]) {
+  test(mode+' uses the stock verifier and never silently enables vision',async()=>{
+    const ui=setupPage(false,false,'deepseek41');
+    const model={family:'deepseek41',path:'D:/DS',dspark_available:true,turbo_available:true,vision_available:true};
+    ui.context.t8model=model;
+    ui.context.savedMode=mode;
+    ui.run("initialized=false; selectedFamily=null; render({...state,model:t8model,defaults:{...state.defaults,path:'D:/DS',speed:savedMode,vision:'no'}})");
+    const speed=ui.nodes['deepseek-speed'];
+    assert.equal(speed.value,mode);
+    assert.equal(ui.nodes[mode+'-mode'].disabled,false);
+    assert.ok(ui.nodes['deepseek-hint'].textContent.includes(count+' 个专家'));
+    ui.nodes.vision.value='gpu';ui.nodes.vision.onchange();
+    assert.equal(speed.value,mode==='light3'?'light3':'full');
+    ui.nodes.vision.value='no';ui.nodes.vision.onchange();
+    speed.value=mode;speed.onchange();
+    assert.equal(ui.nodes.vision.value,'no');
+    assert.equal(ui.calls.filter(c=>['/api/stop','/api/import'].includes(c.url)).length,0);
+    const prior=ui.context.fetch;
+    ui.context.fetch=async(url,opt)=>url==='/api/check'?{ok:true,json:async()=>({model})}:prior(url,opt);
+    await ui.run('importSelectedModel()');
+    const body=ui.calls.find(c=>c.url==='/api/import').body;
+    assert.equal(body.speed,mode);
+    assert.equal(body.vision,'no');
+    ui.run('applyModelCapabilities({...t8model,dspark_available:false})');
+    assert.equal(speed.value,'full');
+    assert.equal(ui.nodes[mode+'-mode'].hidden,true);
+  });
+}
+
+test('Light3 keeps three experts when toggling GPU vision and saves the selected media mode',async()=>{
   const ui=setupPage(false,false,'deepseek41');
   const model={family:'deepseek41',path:'D:/DS',dspark_available:true,turbo_available:true,vision_available:true};
   ui.context.t8model=model;
-  ui.run("initialized=false; selectedFamily=null; render({...state,model:t8model,defaults:{...state.defaults,path:'D:/DS',speed:'turbo'}})");
-  assert.equal(ui.nodes['turbo-mode'].disabled,false);
-  assert.equal(ui.nodes['deepseek-speed'].value,'turbo');
-  assert.match(ui.nodes['deepseek-hint'].textContent,/降低回答质量/);
-  assert.match(ui.nodes['deepseek-hint'].textContent,/3 个专家/);
-  ui.nodes.vision.value='no';ui.nodes.vision.onchange();
-  assert.match(ui.nodes['deepseek-hint'].textContent,/2 个专家/);
+  ui.run("initialized=false; selectedFamily=null; render({...state,model:t8model,defaults:{...state.defaults,path:'D:/DS',speed:'light3',vision:'gpu'}})");
+  assert.equal(ui.nodes['light3-mode'].disabled,false);
+  for(const view of ['gpu','no','gpu']){
+    ui.nodes.vision.value=view;ui.nodes.vision.onchange();
+    assert.equal(ui.nodes['deepseek-speed'].value,'light3');
+    assert.match(ui.nodes['deepseek-hint'].textContent,/3 个专家/);
+  }
   const prior=ui.context.fetch;
   ui.context.fetch=async(url,opt)=>url==='/api/check'?{ok:true,json:async()=>({model})}:prior(url,opt);
   await ui.run('importSelectedModel()');
-  assert.equal(ui.calls.find(c=>c.url==='/api/import').body.speed,'turbo');
+  const body=ui.calls.find(c=>c.url==='/api/import').body;
+  assert.equal(body.speed,'light3');
+  assert.equal(body.vision,'gpu');
   ui.run('applyModelCapabilities({...t8model,turbo_available:false})');
   assert.equal(ui.nodes['deepseek-speed'].value,'full');
-  assert.equal(ui.nodes['turbo-mode'].hidden,true);
+  assert.equal(ui.nodes['light3-mode'].hidden,true);
   assert.equal(ui.nodes['dspark-mode'].disabled,false);
   ui.run('applyModelCapabilities({...t8model,dspark_available:false})');
-  assert.equal(ui.nodes['turbo-mode'].disabled,true);
+  assert.equal(ui.nodes['light3-mode'].disabled,true);
   assert.equal(ui.nodes['dspark-mode'].disabled,true);
 });
 

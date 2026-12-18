@@ -4691,6 +4691,9 @@ def child_env(cfg: dict, *, offline: bool = False) -> dict:
         deepseek_slot_env(env, cfg)
         if (os.name == 'nt' and cfg.get('deepseek_release') == '1214'
                 and cfg.get('model_name') == 'deepseek-v4.1-flash-1214-openuncensored'):
+            from tools.portable_deepseek import retired_speed
+            if retired_speed(cfg.get('args', [])):
+                raise RuntimeError('旧档位已移除，请在模型设置中重新保存。')
             env['T8_DS1214_BOUND_STORE'] = '1'
     # Strict offline reaches children through the environment, because a tool subprocess or a model
     # loader is code this server does not own. Applied last so a profile's own `env` cannot remove
