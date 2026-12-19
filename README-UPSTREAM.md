@@ -8,6 +8,23 @@
 
 上游的桌面安装包、目录结构和组件版本与 T8 不同。完整上游开发快照随源码保留在 `vendor/strata/` 中，不作为本整合包的安装指引。
 
+## How does it work?
+
+Strata 在本机运行模型，通过本地服务提供聊天和 API。详见[引擎与内存管理](docs/DETAILS.md)。
+
 ## Upstream documentation
 
 Use the [T8 guide](README.md) for this Windows distribution. The [upstream README](https://github.com/Niko1221/Strata/blob/v0.2.31/README.md) describes the original Strata installer, app and terminal. Thanks to Niko1221 and all Strata contributors.
+
+### Upstream only — not the T8 updater
+
+The upstream Windows installer is named `Strata-0.2.31-windows-x64-setup.exe`.
+Only for an independent installation of the upstream **Terminal**, the upstream latest-release commands are:
+
+```sh
+curl -fsSL --connect-timeout 15 --max-time 120 https://github.com/Niko1221/Strata/releases/latest/download/install.sh -o install.sh && sh install.sh
+```
+
+```powershell
+irm -TimeoutSec 120 https://github.com/Niko1221/Strata/releases/latest/download/install.ps1 | iex
+```

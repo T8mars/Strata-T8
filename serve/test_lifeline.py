@@ -55,6 +55,11 @@ class WatcherIdentity(unittest.TestCase):
     def test_parent_and_watcher_use_birth_time_not_mutable_process_state(self):
         import ast
         from serve import lifeline
+        # Exercise the no-procfs fallback even if pid 123 exists on a busy runner.
+        for target in ('pathlib.Path.read_text', 'builtins.open'):
+            missing = mock.patch(target, side_effect=FileNotFoundError)
+            missing.start()
+            self.addCleanup(missing.stop)
         # Execute the actual child-side parser without running its signal loop.
         node = next(n for n in ast.parse(lifeline._WATCHER).body
                     if isinstance(n, ast.FunctionDef) and n.name == 'start_of')
@@ -98,9 +103,17 @@ class Lifeline(unittest.TestCase):
     def launch(self, mode, **env):
         proc = subprocess.Popen([sys.executable, str(self.script), mode], stdout=subprocess.PIPE, text=True,
                                 env={**self.env, **env})
+        # Register before parsing: failed handshakes must also close the pipe and reap the server.
+        def cleanup():
+            try:
+                if proc.poll() is None:
+                    proc.kill()
+                proc.wait(timeout=10)
+            finally:
+                proc.stdout.close()
+        self.addCleanup(cleanup)
         info = json.loads(proc.stdout.readline())
         self.spawned.append(info["child"])
-        self.addCleanup(lambda: proc.poll() is None and proc.kill())
         return proc, info
 
     def wait_gone(self, pid, seconds=15):

@@ -7,58 +7,89 @@
 // onProblem(kind) tells the page once: "memory" (no store), "quota" (full), "failed" (a write the browser refused).
 "use strict";
 (function (root) {
-  function createChatStore({indexedDB: idb = root.indexedDB, onProblem = () => {}} = {}) {
-    let db = null, told = false;
+  function createChatStore({indexedDB: idb, onProblem = () => {}} = {}) {
+    let db = null, told = false, starting = null, stale = false;
     const problem = (kind) => { if (!told) { told = true; onProblem(kind); } };
 
     function open() {
       return new Promise((resolve) => {
         let r;
-        try { r = idb.open("strata", 1); } catch (e) { resolve(null); return; }       // private mode: memory only
+        // Even reading window.indexedDB can throw in a restricted browser.
+        try { r = (idb === undefined ? root.indexedDB : idb).open("strata", 1); }
+        catch { resolve(null); return; }
+        let blocked = false;
         r.onupgradeneeded = () => {
           const d = r.result;
           if (!d.objectStoreNames.contains("chats")) d.createObjectStore("chats", {keyPath: "id"});
         };
         // a database already at version 1 does not run onupgradeneeded, so the store may not be there
-        r.onsuccess = () => resolve(r.result.objectStoreNames.contains("chats") ? r.result : null);
+        r.onsuccess = () => {
+          if (blocked || !r.result.objectStoreNames.contains("chats")) {
+            r.result.close?.();
+            resolve(null);
+          } else resolve(r.result);
+        };
         r.onerror = () => resolve(null);
-        r.onblocked = () => resolve(null);          // another tab holds an older version of the database
+        r.onblocked = () => { blocked = true; resolve(null); };          // another tab holds an older version of the database
       });
     }
     // true when the store is there; false: memory only (and the page has been told)
     async function start() {
-      db = await open();
-      if (!db) problem("memory");
+      // Share one handle across list toggles. Once unavailable, keep this
+      // visit's list in memory rather than replacing it with a stale snapshot.
+      if (!starting) starting = open().then((handle) => {
+        db = handle;
+        if (!db) problem("memory");
+        else db.onversionchange = db.onclose = () => offline("memory");
+      });
+      await starting;
       return !!db;
+    }
+    function offline(kind) {
+      const handle = db;
+      db = null;
+      handle?.close?.();
+      problem(kind);
     }
     function all() {
       return new Promise((resolve) => {
         if (!db) { resolve([]); return; }
         // the result is on the request, not on the store: reading it at oncomplete gives nothing
-        const req = db.transaction("chats", "readonly").objectStore("chats").getAll();
-        req.onsuccess = () => resolve(req.result || []);
-        req.onerror = () => resolve([]);
-        req.transaction.onabort = () => resolve([]);        // an aborted read fires abort, not error: do not hang
+        const fail = () => { offline("failed"); resolve([]); };
+        try {
+          const req = db.transaction("chats", "readonly").objectStore("chats").getAll();
+          req.onsuccess = () => resolve(req.result || []);
+          req.onerror = req.transaction.onabort = fail;
+        } catch { fail(); } // closed between startup and the read
       });
     }
     // a request that fails because the storage is full aborts the transaction, so it fires abort rather than error
-    function watch(t) {
-      const warn = () => problem(t.error && t.error.name === "QuotaExceededError" ? "quota" : "failed");
-      t.onerror = warn; t.onabort = warn;
-    }
-    function put(chat) {                                  // one record per chat: not the whole list for one message
+    function write(change) {
       if (!db) return;
-      const t = db.transaction("chats", "readwrite");
-      t.objectStore("chats").put(chat);
-      watch(t);
+      const fail = (error) => {
+        // Keep the current in-memory list, but still allow deletes to free space.
+        stale = true;
+        problem(error?.name === "QuotaExceededError" ? "quota" : "failed");
+      };
+      try {
+        const t = db.transaction("chats", "readwrite");
+        t.onerror = t.onabort = () => fail(t.error);
+        change(t.objectStore("chats"), fail);
+      } catch (error) { fail(error); }
     }
-    function remove(id) {
-      if (!db) return;
-      const t = db.transaction("chats", "readwrite");
-      t.objectStore("chats").delete(id);
-      watch(t);
-    }
-    return {start, all, put, remove, get usable() { return !!db; }};
+    const put = (chat) => write((store) => store.put(chat));
+    // Read and change the title in one transaction. A different tab may have
+    // appended turns or removed this chat since the sidebar was rendered.
+    const rename = (id, title) => write((store, fail) => {
+      const request = store.get(id);
+      request.onsuccess = () => {
+        const latest = request.result;
+        if (!latest) return;
+        try { store.put({...latest, title}); } catch (error) { fail(error); }
+      };
+    });
+    const remove = (id) => write((store) => store.delete(id));
+    return {start, all, put, rename, remove, get usable() { return !!db && !stale; }};
   }
   const api = {createChatStore};
   root.StrataChatStore = api;

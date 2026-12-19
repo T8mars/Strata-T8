@@ -15,7 +15,8 @@ import tempfile
 
 ROOT=Path(__file__).resolve().parents[1]
 TERMINAL=ROOT/'vendor'/'strata'/'terminal'
-sys.path[:0]=[str(TERMINAL),str(ROOT/'tools')]
+if __name__ == '__main__':
+    sys.path[:0]=[str(TERMINAL),str(ROOT/'tools')]
 
 
 def hash_file(path):

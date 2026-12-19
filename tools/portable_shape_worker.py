@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -14,11 +15,19 @@ import time
 
 ROOT=Path(__file__).resolve().parents[1]
 TERMINAL=ROOT/'vendor'/'strata'/'terminal'
-sys.path[:0]=[str(TERMINAL),str(ROOT/'tools')]
-from portable_shape_models import inspect,member
-from portable_shape_component import location,verify
-from portable_feed_catalog import frozen,select
-from portable_io import atomic_json
+# Only the isolated command may select the vendored Control. Importing
+# check_files in the parent must not redirect later imports to vendor/tools.
+if __name__ == '__main__':
+    sys.path[:0]=[str(TERMINAL),str(ROOT/'tools')]
+    from portable_shape_models import inspect,member
+    from portable_shape_component import location,verify
+    from portable_feed_catalog import frozen,select
+    from portable_io import atomic_json
+else:
+    from tools.portable_shape_models import inspect,member
+    from tools.portable_shape_component import location,verify
+    from tools.portable_feed_catalog import frozen,select
+    from tools.portable_io import atomic_json
 
 def hash_file(p):
     with p.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
@@ -26,13 +35,27 @@ def hash_file(p):
 def stamp(p):
     s=p.stat();return [str(p.resolve()),s.st_size,s.st_mtime_ns,s.st_ctime_ns,s.st_ino]
 
+def _input_stamps(receipt):
+    """A damaged hash cache is a miss, not a reason to skip verification or refuse a real model."""
+    try:
+        if receipt.stat().st_size > 1024**2:
+            return {}
+        value = json.loads(receipt.read_bytes())
+    except (FileNotFoundError, ValueError, RecursionError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
 def check_files(folder,model,cache,vision,verified=None):
     receipt=cache/'inputs.json'
-    known=json.loads(receipt.read_text(encoding='utf-8')) if receipt.is_file() else {}
+    known=_input_stamps(receipt)
     current={}
     for spec in model['files']+([model['vision']] if vision else []):
         p=member(folder,spec); key=spec['sha256']; stat=stamp(p)
-        if known.get(key)!=stat and verified!=(key,stat):
+        # A same-size overwrite may retain both timestamps on Windows.
+        # Never trust a cached stamp alone for a projector or small sidecar.
+        fresh = (vision and spec is model['vision']) or stat[1] <= 1024**2
+        if fresh or (known.get(key)!=stat and verified!=(key,stat)):
             if hash_file(p)!=key or stat!=stamp(p):raise ValueError('SHA256 mismatch or modified while reading: '+p.name)
         current[key]=stat
     atomic_json(receipt,current)
@@ -56,7 +79,18 @@ def prepare_qwen4_local(folder, source, pack, trunk_name):
 
 @contextlib.contextmanager
 def qwen4_prepare_lock(cache, timeout=600):
-    from strata_control.winproc import try_lock, unlock
+    if os.name == 'nt':
+        from strata_control.winproc import try_lock, unlock
+    else:
+        import fcntl
+        def try_lock(fd, *, exclusive):
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return True
+            except BlockingIOError:
+                return False
+        def unlock(fd):
+            fcntl.flock(fd, fcntl.LOCK_UN)
     path=cache/'.qwen4-prepare.lock'
     if path.resolve()!=cache.resolve()/path.name:
         raise ValueError('Linked Qwen4 preparation lock')
@@ -83,6 +117,41 @@ def qwen4_pack(cache,folder,model,adopt=False):
         return _qwen4_pack(cache,folder,model,adopt)
 
 
+def _usable_profile(path):
+    # Match the engine's STRP v1 reader, including shorter learned rankings.
+    if not path.is_file():
+        return False
+    with path.open('rb') as stream:
+        header = stream.read(24)
+        if len(header) != 24:
+            return False
+        magic, version, layers, experts, slots, count = struct.unpack('<4s5I', header)
+        if (magic, version, layers, experts) != (b'STRP', 1, 40, 256) or not 0 < count <= slots <= 40 * 256:
+            return False
+        pairs = stream.read(4 * count)
+    return len(pairs) == 4 * count and all(layer < 40 and expert < 256
+                                         for layer, expert in struct.iter_unpack('<HH', pairs))
+
+
+def _expert_profile(cache, q):
+    profile = cache/q.GGUF_PROFILE_FILE
+    if _usable_profile(profile):
+        return profile
+    if profile.exists() or profile.is_symlink():
+        # Preserve the user's learned file, even if a previous write was interrupted.
+        profile = profile.with_suffix('.recovered.bin')
+        print('[Strata] Qwen4 专家缓存配置不完整，保留原文件并使用恢复配置。', file=sys.stderr)
+        if _usable_profile(profile):
+            return profile
+    with tempfile.TemporaryDirectory(prefix='.profile-', dir=cache) as temp:
+        staged = Path(temp)/profile.name
+        q.write_uniform_profile(staged)
+        if not _usable_profile(staged):
+            raise ValueError('Invalid generated Qwen4 expert profile')
+        staged.replace(profile)
+    return profile
+
+
 def _qwen4_pack(cache,folder,model,adopt=False):
     from strata_control import qwen4_family as q
     # The upstream recipe reads the real tensors and layout; the known build
@@ -94,25 +163,39 @@ def _qwen4_pack(cache,folder,model,adopt=False):
         files=[trunk,pack/'native_experts.txt',pack/'index.txt',pack/'dense.bin',pack/'tokenizer'/'vocab.json',pack/'tokenizer'/'merges.txt']
         if any(not p.is_file() or p.stat().st_size==0 for p in files):raise ValueError('Missing prepared Qwen4 pack file')
         return {str(p.relative_to(cache)):stamp(p) for p in files}
-    if marker.is_file():
-        known=json.loads(marker.read_text(encoding='utf-8'))
-        if known!={'input':model['files'][0]['sha256'],'outputs':outputs()}:raise ValueError('Prepared model cache changed; select a clean cache and re-prepare.')
-    else:
-        if not adopt:
-            if trunk.exists() or pack.exists():raise ValueError('Incomplete model cache: choose a clean cache before retrying')
-            if shutil.disk_usage(cache).free < int(q.GGUF_QUANTS[build]['extra_gb']*1e9):raise ValueError('Not enough space to prepare the Qwen4 GGUF')
-            with tempfile.TemporaryDirectory(prefix='.prepare-',dir=cache) as t:
-                temp=Path(t); tpack=temp/'pack'
-                out=prepare_qwen4_local(temp,first,tpack,trunk.name)
-                out.rename(trunk);tpack.rename(pack)
-        # Adoption is a maintainer action only. Never used automatically for an unknown cache.
+    def publish_marker():
         result=outputs()
         with trunk.open('rb') as f:
             if f.read(4)!=b'GGUF':raise ValueError('Invalid prepared GGUF')
         atomic_json(marker,{'input':model['files'][0]['sha256'],'outputs':result})
-    profile=cache/q.GGUF_PROFILE_FILE
-    if not profile.is_file():q.write_uniform_profile(profile)
-    return trunk,pack,profile
+
+    if marker.is_file():
+        known=json.loads(marker.read_text(encoding='utf-8'))
+        if known!={'input':model['files'][0]['sha256'],'outputs':outputs()}:raise ValueError('Prepared model cache changed; select a clean cache and re-prepare.')
+    elif adopt:
+        # Never adopt unknown files on a normal launch.
+        publish_marker()
+    else:
+        if trunk.exists() or pack.exists():raise ValueError('Incomplete model cache: choose a clean cache before retrying')
+        if shutil.disk_usage(cache).free < int(q.GGUF_QUANTS[build]['extra_gb']*1e9):raise ValueError('Not enough space to prepare the Qwen4 GGUF')
+        with tempfile.TemporaryDirectory(prefix='.prepare-',dir=cache) as t:
+            temp=Path(t); tpack=temp/'pack'
+            out=prepare_qwen4_local(temp,first,tpack,trunk.name)
+            # Keep the staging directory until the marker commits. Move back
+            # only files published by this attempt, under the same writer lock.
+            published = []
+            try:
+                for staged, dest in ((out, trunk), (tpack, pack)):
+                    staged.rename(dest)
+                    published.append((staged, dest))
+                publish_marker()
+            except BaseException:
+                if not marker.exists():
+                    for staged, dest in reversed(published):
+                        dest.rename(staged)
+                raise
+    return trunk,pack,_expert_profile(cache, q)
+
 
 def local_qwen4_sidecars(a,d,model):
     from strata_control import qwen4_family as q
@@ -155,7 +238,7 @@ def configure(a):
         path=member(d,primary); current=stamp(path)
         for spec in (primary,previous):
             receipt=cache_root/('qwen4-'+spec['sha256'][:16])/'inputs.json'
-            if receipt.is_file() and json.loads(receipt.read_bytes()).get(spec['sha256'])==current:
+            if _input_stamps(receipt).get(spec['sha256'])==current:
                 model['files']=[spec,*model['files'][1:]]
                 break
         else:

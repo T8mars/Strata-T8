@@ -1,3 +1,22 @@
+## Strata-T8 0.2.31-t8.4
+
+### 视频、聊天和模型设置修复
+
+- **视频分析**：修复分段交界处重复取帧、带起始时间偏移的视频时间轴不准等问题。改进任务中断后的恢复和异常提示。
+- **语音转录**：修正转录时间与视频片段的对齐，处理取消、超时和媒体读取异常。
+- **聊天**：修复流式回复、对话分支和历史记录恢复中的异常，改进浏览器存储空间不足时的提示。
+- **模型设置**：修复部分 Qwen4 模型无法恢复纯文本或视觉模式、切换模型时手动填写的上下文被覆盖的问题。加强 DeepSeek 1214 档位校验，避免冲突配置误显示为完整质量。
+- **启动与更新**：改进启动就绪检测和更新组件检查。已有模型可以继续使用，无需重新下载。
+
+### 下载与升级
+
+- **已有用户**：在模型设置页点击「检查更新 → 一键更新」。建议先结束正在生成的对话。
+- **新安装**：只选一种 Windows x64 整合包。下载同名前缀的 7 个文件（.zip.001、.zip.002、.zip.003、.zip.parts.json、.zip.sha256、-ASSEMBLE.bat 和 -ASSEMBLE.ps1）到同一目录。运行 -ASSEMBLE.bat，解压合并后的 ZIP，双击 Strata-T8.exe。组件 ZIP 供自动更新使用，无需另下。
+- **Portable-NoModels**：含 EXE、Python、引擎和运行依赖，不含模型权重。已有模型的用户选这个即可。
+- **VisionReady-NoMainModel**：仅额外附带 Qwen3.8 视觉投影器，不含主模型、语音模型或 Qwen4、DeepSeek 的视觉权重。
+
+[安装指南](https://github.com/T8mars/Strata-T8/blob/v0.2.31-t8.4/README-PORTABLE.zh-CN.md) · [DeepSeek 设置](https://github.com/T8mars/Strata-T8/blob/v0.2.31-t8.4/docs/DEEPSEEK-T8.zh-CN.md) · [本次变更](https://github.com/T8mars/Strata-T8/compare/v0.2.31-t8.3...v0.2.31-t8.4)
+
 ## Strata-T8 0.2.31-t8.3
 
 ### DeepSeek 1214：移除 2 专家，新增均衡、轻量档

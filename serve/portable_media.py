@@ -105,7 +105,10 @@ def media_post(self, path, req, svc, ROOT, video_store, RequestCancelled):
         origin = speech_contract.number(req.get('origin_s',0),'subtitle origin')
         if text.startswith('{'):
             value = json.loads(text)
-            result = speech_contract.transcript(value) if 'cues' in value else speech_contract.from_confucius(value,origin_s=origin,timeline=timeline)
+            if 'cues' in value:
+                result = speech_contract.shift_timeline(speech_contract.transcript(value), origin)
+            else:
+                result = speech_contract.from_confucius(value,origin_s=origin,timeline=timeline)
         else:
             result = speech_contract.subtitle_text(text,offset_s=origin,timeline=timeline)
         self._json(200,result)
@@ -124,7 +127,7 @@ def media_post(self, path, req, svc, ROOT, video_store, RequestCancelled):
                     result = sample_video(source,video_api.sampling_options(req),cancel=self.cancel)
             else:
                 result = video_api.sample_upload_isolated(req, cancel=self.cancel)
-        except video_api.VideoCancelled:
+        except (video_api.VideoCancelled, InterruptedError):
             raise RequestCancelled()
         except TimeoutError as error:
             raise ValueError(str(error)) from error

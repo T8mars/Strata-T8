@@ -44,7 +44,7 @@
   function plan(manifest, options) {
     const duration = manifest?.source?.duration_s;
     if (!Number.isFinite(duration) || duration <= 0) throw new Error('无法确认视频总时长，请先转换为包含时长信息的 MP4。');
-    const start = options.start_s || 0, end = Math.min(options.end_s ?? duration, duration);
+    const start = options.start_s ?? 0, end = Math.min(options.end_s ?? duration, duration);
     const fps = options.sampling_fps, frames = options.max_frames;
     if (!Number.isFinite(start) || start < 0 || !Number.isFinite(end) || end <= start || end - start > 3600 ||
         !Number.isFinite(fps) || fps <= 0 || fps > 120 || !Number.isInteger(frames) || frames < 2 || frames > 64) {
@@ -61,15 +61,16 @@
         sampling_fps:fps,max_frames:frames,sampling_strategy:'source'}));
       return {start_s:start,end_s:end,sampling_fps:fps,source_rate:true,estimated_frames:n,segments};
     }
-    const count = Math.ceil((end - start) * fps / frames - 1e-9);
+    const count = Math.max(1, Math.ceil((end - start) * fps / frames - 1e-9));
     if (count > MAX_SEGMENTS) throw new Error(`本次需要 ${count} 段，超过 ${MAX_SEGMENTS} 段；请缩短时间范围或降低 FPS。`);
-    const segments = Array.from({length: Math.max(1, count)}, (_, index) => ({
+    const segments = Array.from({length: count}, (_, index) => ({
       index, start_s: start + index * frames / fps,
-      end_s: Math.min(end, start + (index + 1) * frames / fps),
+      // A stored plan must end at the exact requested bound, not one ULP short.
+      end_s: index === count - 1 ? end : start + (index + 1) * frames / fps,
       sampling_fps: fps, max_frames: frames,
     }));
     return {start_s: start, end_s: end, sampling_fps: fps,
-      estimated_frames: Math.ceil((end - start) * fps - 1e-9), segments};
+      estimated_frames: Math.max(1, Math.ceil((end - start) * fps - 1e-9)), segments};
   }
   function coverage(times, p, completed, emptySegments = 0) {
     const sorted = [...times].sort((a, b) => a - b), unique = [];
@@ -97,9 +98,12 @@
         else group.push(text);
       }
       // Two valid 3000-character summaries plus a separator may not fit.
-      // If none can be paired, shorten only the merge excerpts, not the
-      // saved per-window evidence, so each subsequent round still progresses.
-      if (groups.length === records.length && records.length > 1) {
+      // One small group can otherwise make a 512-window run shrink by only
+      // one record per pass. Keep old partial rounds on their original layout;
+      // only shorten excerpts after the first pass unless no pair fits at all.
+      const legacyPartial = savedNext.length && !resumed?.paired;
+      const paired = round > 0 && groups.length > Math.ceil(records.length / 2) && !legacyPartial;
+      if (paired || (groups.length === records.length && records.length > 1)) {
         const mark = '\n[… 过长记录只保留首尾，请勿推断省略部分 …]\n';
         const limit = Math.floor((MERGE_CHARS - 2) / 2);
         const part = Math.floor((limit - mark.length) / 2);
@@ -116,10 +120,16 @@
         check(signal);
         if (typeof text !== 'string' || !text.trim() || text.length > 3000) throw new Error('分段汇总为空或超出文字预算。');
         next.push(text);
-        if(checkpoint)await checkpoint({round,records,next:[...next]});
+        if(checkpoint) {
+          await checkpoint({round,records,next:[...next],...(paired?{paired:true}:{})});
+          check(signal);
+        }
       }
       records = next;
-      if(checkpoint)await checkpoint({round:round+1,records,next:[]});
+      if(checkpoint) {
+        await checkpoint({round:round+1,records,next:[]});
+        check(signal);
+      }
     }
     return records.join('\n\n');
   }
@@ -137,9 +147,17 @@
         throw new Error('保存的帧时间戳不属于对应视频分段。');
       offset = end;
     }
-    const save=async(phase,evidence)=>{if(checkpoint)await checkpoint({notes:structuredClone(notes),times:[...times],empty_segments:emptySegments,phase,...(evidence?{evidence}:{})});};
+    const save=async(phase,evidence)=>{
+      check(signal);
+      if(checkpoint) {
+        await checkpoint({notes:structuredClone(notes),times:[...times],empty_segments:emptySegments,phase,...(evidence?{evidence}:{})});
+        check(signal);
+      }
+    };
     const notify = (extra) => progress({...extra, completed: notes.length, total: p.segments.length,
       coverage: coverage(times, p, notes.length, emptySegments), notes});
+    const matchesWindow = (sampling, segment) => Number.isFinite(sampling?.start_s) && Number.isFinite(sampling?.end_s) &&
+      Math.abs(sampling.start_s - segment.start_s) <= 1e-6 && Math.abs(sampling.end_s - segment.end_s) <= 1e-6;
     const expected = segment => Math.min(segment.max_frames, p.estimated_frames - segment.index * segment.max_frames);
     if(p.source_rate && (notes.some((n,i)=>n.frames!==expected(p.segments[i])) ||
         times.some((t,i)=>!Number.isFinite(t)||(i>0 && t<=times[i-1]))))
@@ -155,8 +173,7 @@
         throw new Error('原始帧数量与时间索引不一致；未对缺失帧作推断。');
       if (sampled?.empty_segment === true && sampled.part === null &&
           sampled.manifest?.frames?.length === 0 && sampled.manifest?.coverage?.sample_count === 0 &&
-          sampling && Math.abs(sampling.start_s - segment.start_s) <= 1e-6 &&
-          Math.abs(sampling.end_s - segment.end_s) <= 1e-6) {
+          matchesWindow(sampling, segment)) {
         emptySegments++;
         notes.push({start_s:segment.start_s, end_s:segment.end_s, frames:0,
           text:'该时间窗口没有源视频画面帧；不能推断画面或动作。对应对白另行保留在整片汇总中。'});
@@ -165,19 +182,26 @@
         previousFrame=null;
         continue;
       }
-      if (!frames?.length || frames.length > segment.max_frames || !sampling ||
-          Math.abs(sampling.start_s - segment.start_s) > 1e-6 || Math.abs(sampling.end_s - segment.end_s) > 1e-6) {
+      if (!Array.isArray(frames) || !frames.length || frames.length > segment.max_frames || !matchesWindow(sampling, segment)) {
         throw new Error('返回的视频采样与分段计划不一致。');
       }
-      const origin = sampled.manifest.source.time_origin_s;
+      const origin = sampled.manifest.source?.time_origin_s;
+      if (!Number.isFinite(origin) || frames.some(f => !Number.isFinite(f?.source_timestamp_s)))
+        throw new Error('分段帧时间戳无效。');
       const newTimes = frames.map(f=>f.source_timestamp_s-origin);
       if (newTimes.some((time,i)=>!Number.isFinite(time) || time<segment.start_s-1e-6 || time>=segment.end_s+1e-6 ||
           (p.source_rate && time<=(i ? newTimes[i-1] : times.at(-1) ?? -Infinity))))
         throw new Error('分段帧时间戳无效。');
       if(continuity && segment.index===resumedWindows && resumedWindows>0 && notes.at(-1).frames>0) {
-        const previousSample=await sample(p.segments[segment.index-1]);
-        previousFrame=previousSample?.part?.frames?.at(-1)||null;
+        const prior = p.segments[segment.index - 1];
+        const previousSample = await sample(prior);
         check(signal);
+        previousFrame = previousSample?.part?.frames?.at(-1);
+        const priorOrigin = previousSample?.manifest?.source?.time_origin_s;
+        if (!matchesWindow(previousSample?.manifest?.sampling, prior) || !Number.isFinite(priorOrigin) ||
+            !Number.isFinite(previousFrame?.source_timestamp_s) ||
+            Math.abs(previousFrame.source_timestamp_s - priorOrigin - times.at(-1)) > 1e-6)
+          throw new Error('恢复时的衔接帧与已保存的时间戳不一致。');
       }
       notify({phase: 'observe', segment});
       sampled.pixel_measurements = await measureFrames(sampled, signal);
@@ -195,10 +219,14 @@
       notify({phase: 'observed', segment});
       await save('observe');
     }
-    const evidence = resume?.evidence || await compact(notes, merge, signal, notify,resume?.merge_state,
+    // A partial checkpoint's summary predates the remaining windows.
+    // Older full-window records can omit phase altogether.
+    const reusable = resumedWindows === p.segments.length && !!resume &&
+      (resume.phase === undefined || ['merge','fusion','complete'].includes(resume.phase));
+    const evidence = (reusable && resume.evidence) || await compact(notes, merge, signal, notify,reusable ? resume.merge_state : null,
       checkpoint?async merge_state=>checkpoint({notes:structuredClone(notes),times:[...times],empty_segments:emptySegments,phase:'merge',merge_state}):null);
     check(signal);
-    if(resume?.phase!=='fusion' || !resume.evidence)await save('merge',evidence);
+    if(!reusable || resume.phase!=='fusion' || !resume.evidence)await save('merge',evidence);
     return {notes, evidence, coverage: coverage(times, p, notes.length, emptySegments)};
   }
   const api = {plan, run, coverage, pixelMeasurements};

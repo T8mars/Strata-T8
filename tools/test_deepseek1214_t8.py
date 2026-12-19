@@ -129,6 +129,32 @@ class Pack(unittest.TestCase):
                     dict(args=cfg['args']*2),dict(arch='qwen')):
             self.assertFalse(ds.matches_config(m,{**cfg,**bad}),bad)
 
+    def test_vision_defaults_match_reimport_with_mixed_flag_spellings(self):
+        import portable
+        from serve import portable_ui as ui
+        self.issue()
+        app = self.d/'app'
+        (app/'engine-dsv41').mkdir(parents=True)
+        (app/'engine-dsv41/strata-dsv41.exe').touch()
+        (app/'meta.json').write_text('{"version":"fixture"}')
+        model = dict(ds.inspect_pack(self.d), vision_available=True)
+        with (patch.object(portable, 'ROOT', app), patch.object(portable, 'STATE', app/'portable-settings.json'),
+              patch.object(ds, 'check_hardware'), patch.object(ds, 'inspect_pack', return_value=model)):
+            setup = ui.ModelSetup(app)
+            setup.model = model
+            setup.backend_port = 8182
+            path, base = ds.build_config(portable, self.d, 8192, vision='no')
+            self.assertEqual(path.name, ds.profile_name(self.d, '1214', model['model_name']))
+            setup.current_config = path
+            for args, expected in [(['--vision=on'], 'on'), (['--vision','on','--vision=off'], 'off'),
+                                   (['--vision=off','--vision','on'], 'on'), ([], 'off')]:
+                with self.subTest(args=args):
+                    portable.save_json(path, dict(base, args=args))
+                    self.assertEqual(setup.defaults()['vision'], 'gpu' if expected == 'on' else 'no')
+                    _, updated = ds.build_config(portable, self.d, 8192)
+                    self.assertEqual(ds._option(updated['args'], '--vision'), expected)
+                    self.assertEqual(sum(a.partition('=')[0]=='--vision' for a in updated['args']), 1)
+
     def test_light3_preload_is_opt_in_reversible_and_specific_to_this_pack(self):
         import portable
         from serve import portable_ui as ui
@@ -233,6 +259,9 @@ class Pack(unittest.TestCase):
                     ds.check_saved_speed(portable,saved)
                     portable.save_json(path,saved)
                 for bad in [dict(exe=str(app/ds.SPRINT_ENGINE)),dict(args=a+['--experts='+k]),
+                            dict(args=a+['--experts=5']), dict(args=a+['--dspark=none']),
+                            dict(args=a+['--expert-profile=mine.bin']),
+                            dict(args=['--expert-profile='+ds.QUALITY_PROFILE, '--dspark=none']),
                             dict(args=[v for v in a if v != '--profile-readonly'])]:
                     self.assertFalse(ds.matches_config(m,{**cfg,**bad}))
                     with self.assertRaises(RuntimeError):ds.check_saved_speed(portable,{**cfg,**bad})

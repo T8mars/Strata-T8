@@ -13,6 +13,24 @@ ROOT=Path(__file__).resolve().parents[1]
 
 
 class VendorTest(unittest.TestCase):
+    def test_standalone_sync_verifies_feed_without_pythonpath(self):
+        # Isolated execution must not inherit the test runner's repo imports.
+        probe = """
+import runpy, sys
+from pathlib import Path
+entry = Path(sys.argv[1]).resolve()
+runpy.run_path(str(entry))
+from portable_feed_catalog import frozen
+catalog = frozen()
+from strata_control import signing
+assert Path(signing.__file__).resolve() == entry.parents[1] / 'strata_control' / 'signing.py'
+assert ('q4_lite', 'cuda', 'cuda13') in catalog
+"""
+        with tempfile.TemporaryDirectory() as work:
+            result = subprocess.run([sys.executable, '-I', '-B', '-c', probe, ROOT/'tools/sync_upstream.py'],
+                                    cwd=work, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_video_changes_survive_sync_and_conflicts_fail_closed(self):
         with tempfile.TemporaryDirectory() as work:
             p=Path(work)

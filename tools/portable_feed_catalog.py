@@ -16,6 +16,32 @@ IDENTITY = {'engine': 'strata-engine', 'dsv41': 'strata-dsv41', 'q4_lite': 'stra
             'ling32': 'strata-ling32', 'inkling2': 'strata-inkling', 'hy4': 'strata-hy4'}
 
 
+# From v0.2.34 the signed feed carries two generations of some Q4 builds.
+# For a mixed feed keep the exact archive reviewed for T8, independent of
+# feed order. A higher Control floor alone does not certify SQV1 support.
+_REVIEWED_Q4 = {
+    ('q4_lite', 'cuda', 'cuda12'): '54c7c99d548f90021e8a748838bc98f1cebdd483348ece4e32679f1a0b9915d5',
+    ('q4_lite', 'cuda', 'cuda13'): 'b0c3e95ac45bc3dd25aa7139e426fb53cc9fbbe9b3ca7d05f73c95d927d90425',
+    ('q4_lite', 'sycl', ''): 'b823e518d0bb9fc8d43ddf9e453036146b7aa3ef18205f92ab420661237b563a',
+}
+
+
+def _one_package(key, items):
+    if len(items) == 1:
+        return items[0]
+    if len(items) == 2 and key in _REVIEWED_Q4:
+        def version(row):
+            parts = tuple(map(int, row['version'].split('.')))
+            return parts + (0,) * (4 - len(parts))
+        older, newer = sorted(items, key=version)
+        floor = newer.get('min_runtime')
+        if (older['sha256'] == _REVIEWED_Q4[key] and older.get('min_runtime') is None
+                and newer['sha256'] != older['sha256'] and version(newer) > version(older)
+                and isinstance(floor, str) and VERSION.fullmatch(floor)):
+            return older
+    raise ValueError('Ambiguous engine '+str(key))
+
+
 def load_verified(raw, sig, tag, *, minimum_sequence=0, now=None):
     from strata_control import signing
     if len(raw)>4*1024**2 or len(sig)>4096:
@@ -53,9 +79,9 @@ def load_verified(raw, sig, tag, *, minimum_sequence=0, now=None):
                     or any(type(item[k]) is not int or item[k]<=0 for k in ('size','installed_bytes'))):
                 raise ValueError('Invalid signed package metadata')
             key=(shape,backend,variant)
-            if key in catalog: raise ValueError('Ambiguous engine '+str(key))
-            catalog[key]={**item,'url':url,'shape':shape,'name':basename,'source_tag':urlsplit(url).path.split('/')[-2]}
-    return catalog
+            row={**item,'url':url,'shape':shape,'name':basename,'source_tag':urlsplit(url).path.split('/')[-2]}
+            catalog.setdefault(key, []).append(row)
+    return {k: _one_package(k, rows) for k, rows in catalog.items()}
 
 
 def frozen(root=ROOT):

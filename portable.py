@@ -87,16 +87,18 @@ def config_path(state):
 
 
 def runtime_dependency_version(name):
-    version = importlib.metadata.version(name)
-    if isinstance(version, str) and version.strip():
-        return version
+    # Validate the name and version from the same record, in sys.path order.
+    # A version alone can come from a stale or misnamed directory.
     # Published older executors remove managed files but leave empty dist-info
     # directories. importlib may select that empty directory before the new one.
     from pip._vendor.packaging.utils import canonicalize_name
     wanted = canonicalize_name(name)
     for distribution in importlib.metadata.distributions(name=name):
-        declared = distribution.metadata.get('Name')
-        version = distribution.version
+        metadata = distribution.metadata
+        if metadata is None:
+            continue
+        declared = metadata.get('Name')
+        version = metadata.get('Version')
         if (isinstance(declared, str) and canonicalize_name(declared) == wanted
                 and isinstance(version, str) and version.strip()):
             return version
@@ -410,6 +412,13 @@ def set_native_video(config, enabled):
     return config
 
 
+def legacy_profile_paths(family, quantization):
+    tag = upstream.FAMILIES[family]['tag'] + quantization
+    config = config_path({'portable_config': f'strata-{tag.lower()}.json'})
+    script = ROOT/f'run-{tag.lower()}{".bat" if upstream.WIN else ".sh"}'
+    return tag, config, script
+
+
 def configure(data, context=None, backend=None, vision=None, vision_tokens=None, port=None, native_video=None, speed=None, runtime_lane=None, q4_sidecars=None):
     model = model_delivery(data)
     if q4_sidecars and model.get('shape')!='q4_lite':
@@ -424,9 +433,7 @@ def configure(data, context=None, backend=None, vision=None, vision_tokens=None,
         return configure_deepseek(sys.modules[__name__],data,context,backend,vision,port,native_video,speed)
     if speed is not None:
         raise RuntimeError('Full/Faster is a DeepSeek setting; it does not apply to Qwen')
-    tag = upstream.FAMILIES[model['family']]['tag'] + model['model']
-    cfg_path = ROOT/f'strata-{tag.lower()}.json'
-    script = ROOT/f'run-{tag.lower()}{".bat" if upstream.WIN else ".sh"}'
+    tag, cfg_path, script = legacy_profile_paths(model['family'], model['model'])
     if any(path.is_symlink() or not path.resolve().is_relative_to(ROOT.resolve()) for path in (cfg_path, script)):
         raise RuntimeError('Linked configuration path; use a regular file in the application folder')
     previous = {path: path.read_bytes() if path.exists() else None for path in (cfg_path, STATE, script)}
@@ -596,6 +603,19 @@ def main():
         vision = args.vision
         if not deepseek and vision is None and (ROOT/'vision/catalog.json').is_file() and (ROOT/'vision/weights'/read_json(ROOT/'vision/catalog.json')['file']).is_file():
             vision = 'auto'
+            # Preserve the same pack's text-only choice, not the defaults of a different delivery.
+            if (isinstance(delivery, dict) and not args.native_video and not args.vision_tokens
+                    and cfg.is_file() and same_machine(previous, current)
+                    and previous.get('edition') == current.get('edition')):
+                if delivery.get('shape') == 'q4_lite':
+                    from tools.portable_shape_launch import saved_qwen4_options
+                    prefs = saved_qwen4_options(data, delivery, read_config(cfg))
+                    if prefs.get('qwen4_saved_mode') == 'text':
+                        vision = 'no'
+                elif delivery.get('family') == 'qwen':
+                    saved = read_config(cfg)
+                    if not saved.get('vision') and saved.get('model_name') == model_api_id(delivery):
+                        vision = 'no'
         if args.qwen4_mtp or args.qwen4_loop:
             sidecars={k:v for k,v in [('mtp',args.qwen4_mtp),('loop',args.qwen4_loop)] if v}
             result,cfg=configure(data,args.context,args.backend,vision,args.vision_tokens,args.port,native_video=args.native_video,speed=args.speed,runtime_lane=args.runtime_lane,q4_sidecars=sidecars)
@@ -625,12 +645,14 @@ def main():
     # DeepSeek owns its picture tower and valued --vision flag; do not attach the Qwen reader.
     legacy_qwen = not deepseek and config.get('t8_runtime') != 'strata-0.2.26'
     if legacy_qwen and (args.vision is not None or args.vision_tokens is not None):
-        if args.vision == 'no':
+        mode = args.vision or ('gpu' if (config.get('vision') or {}).get('gpu') else 'cpu')
+        if mode == 'auto':
+            mode = automatic_vision_mode(config, delivery, config, current)
+        if mode == 'no':
             config.pop('vision', None)
             config['args'] = [arg for arg in config['args'] if arg not in ('--vision', '--native-video')]
         else:
-            mode = args.vision or ('gpu' if (config.get('vision') or {}).get('gpu') else 'cpu')
-            config = attach_vision(config, model_delivery(data), mode, args.vision_tokens)
+            config = attach_vision(config, delivery, mode, args.vision_tokens)
     if legacy_qwen and args.native_video is not None:
         config = set_native_video(config, args.native_video)
     if legacy_qwen and (args.vision is not None or args.vision_tokens is not None or args.native_video is not None):

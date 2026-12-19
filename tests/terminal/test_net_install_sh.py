@@ -86,7 +86,8 @@ class DocumentedLines(unittest.TestCase):
                 continue
             if rel.startswith(("node_modules/", ".git/", "history/")) or "/node_modules/" in rel or "release-notes-" in p.name:
                 continue
-            if p.resolve() == Path(__file__).resolve():
+            # Both copies of this test contain the exact prohibited literals.
+            if p.resolve() == Path(__file__).resolve() or rel == "vendor/strata/terminal/tests/terminal/test_net_install_sh.py":
                 continue
             yield rel, p
 

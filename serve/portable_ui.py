@@ -37,6 +37,15 @@ class SetupError(ValueError):
     pass
 
 
+class _PortInUse(SetupError):
+    pass
+
+
+# Browser launches must apply the same model options as headless launches.
+_MODEL_OPTIONS = ('data_dir', 'context', 'backend', 'vision', 'native_video', 'speed',
+                  'runtime_lane', 'qwen4_mtp', 'qwen4_loop')
+
+
 def wait_update_helper(process, receipt, nonce, root):
     """A spawned PowerShell process is not proof that its script loaded successfully."""
     deadline = time.monotonic() + UPDATE_READY_SECONDS
@@ -109,29 +118,39 @@ def _regular(path, root):
 def _q4_preferences(portable, path, model):
     # Only restore choices for this exact model and folder; never inherit
     # another model's native opt-in, or reveal any of its settings to the UI.
+    # A discovery-only adapter can inspect weights without a settings store.
+    if not all(callable(getattr(portable, key, None)) for key in ('config_path', 'read_config')):
+        return {}
     name = model['model_name']
     try:
         cfg_file = portable.config_path({'portable_config': 'strata-' + name + '.json'})
         if not cfg_file.is_file():
             return {}
         cfg = portable.read_config(cfg_file)
-        args = cfg.get('args', [])
-        if cfg.get('model_name') != name or '--ple-gguf' not in args:
-            return {}
-        if Path(args[args.index('--ple-gguf') + 1]).parent != path:
-            return {}
-        prefs = {}
-        if '--max-context' in args:
-            value = int(args[args.index('--max-context') + 1])
-            if 512 <= value <= 131072:
-                prefs['qwen4_saved_context'] = value
-        vision = cfg.get('vision') or {}
-        if not vision:
-            prefs['qwen4_saved_mode'] = 'text'
-        elif Path(vision.get('mmproj', '')).parent == path:
-            prefs['qwen4_saved_mode'] = 'native' if vision.get('qwen4_temporal') and '--qwen4-video' in args else 'frames'
-        return prefs
+        from tools.portable_shape_launch import saved_qwen4_options
+        return saved_qwen4_options(path, model, cfg)
     except (OSError, ValueError, KeyError, TypeError, IndexError, RuntimeError):
+        return {}
+
+
+def _deepseek_preferences(portable, path, model):
+    """Only expose choices from the selected pack's own validated profile."""
+    if not model.get('pack_dir') or not model.get('model_name'):
+        return {}
+    try:
+        name = deepseek.profile_name(path, model.get('ds_release'), model['model_name'])
+        profile = portable.config_path({'portable_config': name})
+        if not profile.is_file():
+            return {}
+        config = portable.read_config(profile)
+        if not deepseek.matches_config(model, config):
+            return {}
+        args = config.get('args', [])
+        context = int(deepseek._option(args, '--max-context') or 8192)
+        return {'context': context if 512 <= context <= 8192 else 8192,
+                'vision': 'gpu' if deepseek.vision_enabled(args) else 'no',
+                'speed': deepseek.saved_speed(args)}
+    except (AttributeError, OSError, ValueError, KeyError, TypeError, RuntimeError):
         return {}
 
 
@@ -164,6 +183,7 @@ def model_summary(data, portable):
             'label': label, 'api_model_id': portable.model_api_id(model), 'shape_engine': bool(model.get('t8_shape_engine')),
             'bytes': sum(e['size'] for e in model.get('files', [])), 'complete': True,
             **({'local_weights':bool(model.get('local_weights')), 'dspark_available':bool(model.get('dspark_available')),'ds_release':model.get('ds_release','1017'),
+                'deepseek_saved':_deepseek_preferences(portable, path, model),
                 'turbo_available':deepseek.turbo_capable(model),
                 'quality_available':(deepseek.turbo_capable(model) and (portable.ROOT/deepseek.SPRINT_ENGINE).is_file()
                                      and (portable.ROOT/deepseek.QUALITY_PROFILE).is_file())}
@@ -172,7 +192,7 @@ def model_summary(data, portable):
             **({'vision_issue': model['vision_issue']} if model.get('vision_issue') else {}),
             'qwen4_temporal': model.get('model_name') in NATIVE_MODELS and bool(model.get('vision_available')),
             **(_q4_preferences(portable, path, model)
-               if model.get('model_name') in NATIVE_MODELS and model.get('vision_available') else {}),
+               if model.get('family') == 'qwen4-35b-a3b' and model.get('model_name') else {}),
             'qwen4_sidecars': model.get('qwen4_sidecars', False)}
 
 
@@ -267,13 +287,17 @@ class ModelSetup:
             pass
         self.requested = getattr(options, 'data_dir', None)
         self.current_config = None
+        self.saved_folder = None
         self.prepared_model = None
         self.job_log = None
         try:
             state = portable.read_state()
             cfg = portable.config_path(state)
-            if cfg.is_file():
+            if cfg.is_file() or self.requested:
                 self.model = model_summary(portable.data_path(self.requested), portable)
+            if cfg.is_file():
+                if state.get('portable_data_dir'):
+                    self.saved_folder = (self.root / state['portable_data_dir']).resolve()
                 portable.read_config(cfg)
                 self.current_config = cfg
         except (OSError, ValueError, RuntimeError) as error:
@@ -283,12 +307,23 @@ class ModelSetup:
         with self.lock:
             self.job = {'state': state, 'message': message, 'error': error}
 
+    def _job_failed(self, message, detail, backend):
+        # Failing to schedule work or install an engine does not stop the
+        # current service. Keep its chat/API links, alongside the warning.
+        with self.lock:
+            if (backend is not None and self.process is backend and backend.poll() is None
+                    and self.backend_port and self.backend_model_id and not self.closed.is_set()):
+                self.set_job('ready', message + ' 原服务仍可使用。', detail)
+            else:
+                self.set_job('error', message, detail)
+
     def _start_job(self, target, args=()):
+        backend = self.process
         try:
             threading.Thread(target=target, args=args, daemon=True).start()
         except (OSError, RuntimeError, MemoryError) as error:
             message = '无法启动后台任务，请释放系统资源后重试。'
-            self.set_job('error', message, str(error))
+            self._job_failed(message, str(error), backend)
             raise SetupError(message) from error
 
     def _options(self, data):
@@ -379,6 +414,14 @@ class ModelSetup:
                 cfg = self.portable.read_config(self.current_config)
             except (OSError, ValueError, RuntimeError):
                 pass
+        model = self.model or {}
+        q4 = model.get('family') == 'qwen4-35b-a3b'
+        # An explicit --data-dir switch can still have the previous folder's
+        # config. Keep service settings, not another model's opt-ins.
+        switching = self.requested and model.get('path') and (
+            self.saved_folder != Path(model['path']) or cfg.get('model_name') != model.get('api_model_id'))
+        new_q4 = q4 and switching
+        new_ds = model.get('family') == 'deepseek41' and switching
         preferred = getattr(self.options, 'port', None) or cfg.get('port', 8080)
         try:
             port = self.backend_port or free_port(preferred, exclude=[self.http.server_port] if self.http else [])
@@ -398,7 +441,12 @@ class ModelSetup:
         vision = getattr(self.options, 'vision', None)
         if vision is None:
             vision = ('gpu' if cfg['vision'].get('gpu', True) else 'cpu') if cfg.get('vision') else ('auto' if self.vision_available() else 'no')
-            if cfg and not cfg.get('vision') and cfg.get('t8_shape') == 'q4_lite':
+            # Changing context alone must not enable the bundled reader for a saved text-only model.
+            saved_qwen = (model.get('family') == 'qwen' and not switching and cfg.get('model_name')
+                          and cfg['model_name'] == model.get('api_model_id')
+                          and not getattr(self.options, 'native_video', None)
+                          and not getattr(self.options, 'vision_tokens', None))
+            if cfg and not cfg.get('vision') and (cfg.get('t8_shape') == 'q4_lite' or saved_qwen):
                 vision = 'no'
         native_arg = getattr(self.options, 'native_video', None)
         from tools.portable_qwen4_temporal_runtime import NATIVE_MODELS
@@ -411,26 +459,64 @@ class ModelSetup:
             # A newly selected pack can still have the previous Qwen config.
             # Adapt inherited defaults; explicit incompatible choices must fail.
             if getattr(self.options, 'vision', None) is None:
-                vision = 'gpu' if cfg.get('arch') == 'deepseek41' and any(
-                    arg == '--vision' and i+1 < len(args) and args[i+1] == 'on'
-                    for i, arg in enumerate(args)) else 'no'
+                vision = 'gpu' if cfg.get('arch') == 'deepseek41' and deepseek.vision_enabled(args) else 'no'
             if native_arg is None:
                 native = False
             if getattr(self.options, 'backend', None) is None:
                 backend = 'cuda'
             if getattr(self.options, 'context', None) is None:
                 context = min(context, 8192)
+        if new_q4:
+            mode = model.get('qwen4_saved_mode', 'frames')
+            native = mode == 'native' and bool(model.get('qwen4_temporal'))
+            if getattr(self.options, 'vision', None) is None:
+                vision = 'cpu' if model.get('vision_available') and mode != 'text' else 'no'
+            if getattr(self.options, 'context', None) is None:
+                context = model.get('qwen4_saved_context', 32768)
+            if getattr(self.options, 'backend', None) is None:
+                backend = 'auto'
+        # Only inherit settings the new family/backend can use. Explicit
+        # incompatible flags must still be reported by _options.
+        if getattr(self.options, 'vision', None) is None and model:
+            if model.get('shape_engine') and not q4:
+                if vision in ('gpu', 'cpu'):
+                    vision = 'cpu' if model.get('vision_available') else 'no'
+            elif model.get('family') == 'qwen36' or (model.get('family') == 'qwen' and backend == 'hip'):
+                vision = 'no'
+        extras = {}
+        if q4:
+            from tools.portable_shape_launch import qwen4_sidecar_options
+            keys = ('mtp', 'loop')
+            saved = {k: model.get('qwen4_saved_' + k) if new_q4 else cfg.get('qwen4_' + k) for k in keys}
+            explicit = {k: getattr(self.options, 'qwen4_' + k, None) for k in keys}
+            for key, value in qwen4_sidecar_options(saved, explicit).items():
+                extras['qwen4_' + key] = value
+        if not model.get('shape_engine') and model.get('family') in ('qwen','qwen36'):
+            extras['runtime_lane'] = 'standard' if cfg.get('t8_legacy_delivery') else 'compat'
+        # Forward explicit choices even on incompatible models so _options
+        # reports the mismatch rather than silently accepting a different mode.
+        for key in ('runtime_lane', 'qwen4_mtp', 'qwen4_loop'):
+            value = getattr(self.options, key, None)
+            if value is not None:
+                extras[key] = value
+        if native_arg is None and (vision == 'no' or backend == 'hip' or extras.get('runtime_lane') == 'standard'
+                or (model and model.get('family') != 'qwen' and not model.get('qwen4_temporal'))):
+            native = False
         speed = deepseek.saved_speed(args)
+        if new_ds:
+            saved = model.get('deepseek_saved', {})
+            speed = saved.get('speed', 'full')
+            if getattr(self.options, 'context', None) is None:
+                context = saved.get('context', 8192)
+            if getattr(self.options, 'vision', None) is None:
+                vision = saved.get('vision', 'no')
         if getattr(self.options, 'speed', None) in deepseek.SPEEDS:
             speed = self.options.speed
         return {'path': self.requested or (self.model or {}).get('path', ''), 'port': port,
                 'context': context, 'vision': vision, 'native_video': native,
                 **({'speed':speed} if (self.model or {}).get('family') == 'deepseek41'
                    or getattr(self.options, 'speed', None) is not None else {}),
-                **({k:'on' if cfg.get(k) else 'off' for k in ('qwen4_loop','qwen4_mtp')}
-                   if (self.model or {}).get('family')=='qwen4-35b-a3b' else {}),
-                **({'runtime_lane': 'standard' if cfg.get('t8_legacy_delivery') else 'compat'}
-                   if not (self.model or {}).get('shape_engine') and (self.model or {}).get('family') in ('qwen','qwen36') else {}),
+                **extras,
                 'backend': backend,
                 **({'native_video': native_arg} if native_arg is not None else {})}
 
@@ -468,6 +554,7 @@ class ModelSetup:
                     'job': dict(self.job), 'model': self.model,
                     'configured': self.current_config is not None, 'running': running,
                     'chat_url': f'http://127.0.0.1:{self.backend_port}/' if running and self.job['state'] == 'ready' else None,
+                    'context_explicit': getattr(self.options, 'context', None) is not None,
                     'defaults': self.defaults(), 'vision_available': self.vision_available(),
                     'folder_picker': os.name == 'nt', 'configuration_error': self.current_error or network_error,
                     'prepared_model': self.prepared_model,
@@ -502,6 +589,32 @@ class ModelSetup:
             config = self.portable.read_config(self.current_config) if self.current_config else {}
             return api_access.load(self.portable,config)
 
+    def _snapshots(self, *files):
+        snapshots = []
+        for file in dict.fromkeys(files):
+            if file is None:
+                continue
+            path = _regular(file, self.root)
+            if path.exists():
+                snapshots.append((path, path.read_bytes(), path.stat().st_mode))
+            else:
+                snapshots.append((path, None, None))
+        return snapshots
+
+    def _switch_snapshots(self, summary):
+        # The importer can finish and overwrite B before B's health check fails.
+        # Snapshot both profiles (and the legacy run script), not just active A.
+        if summary.get('shape_engine'):
+            name = 'strata-' + summary['api_model_id'] + '.json'
+            targets = [self.portable.config_path({'portable_config': name})]
+        elif summary['family'] == 'deepseek41':
+            name = deepseek.profile_name(summary['path'], summary.get('ds_release'), summary['api_model_id'])
+            targets = [self.portable.config_path({'portable_config': name})]
+        else:
+            _, config, script = self.portable.legacy_profile_paths(summary['family'], summary['quantization'])
+            targets = [config, script]
+        return self._snapshots(self.current_config, self.portable.STATE, *targets)
+
     def _recover_service_change(self, original, snapshots, error, *, subject):
         still_running = original is not None and self.process is original and original.poll() is None
         stop_error = None
@@ -512,12 +625,15 @@ class ModelSetup:
                 stop_error = str(failed)
         try:
             with self.lock:
-                for path, previous in snapshots:
+                for path, previous, mode in snapshots:
+                    _regular(path, self.root)
                     if previous is None:
                         path.unlink(missing_ok=True)
                     elif not path.exists() or path.read_bytes() != previous:
                         self.portable.atomic_bytes(path, previous)
-        except OSError as failed:
+                    if mode is not None and os.name != 'nt' and path.stat().st_mode != mode:
+                        path.chmod(mode)
+        except (OSError, SetupError) as failed:
             self.set_job('error', f'{subject}失败，请检查配置文件。', f'{error}\n配置恢复失败：{failed}')
             return
         if stop_error is not None:
@@ -551,8 +667,7 @@ class ModelSetup:
             original = self.process if self.process is not None and self.process.poll() is None else None
             state_path = self.portable.STATE
             path = self.current_config
-            snapshots = [(file, file.read_bytes() if file.exists() else None)
-                         for file in (state_path, path) if file is not None]
+            snapshots = self._snapshots(state_path, path)
             self.job={'state':'configuring','message':'正在保存 API 访问设置；已运行的服务将自动重启…','error':None}
         def work():
             try:
@@ -602,8 +717,7 @@ class ModelSetup:
                 keep_serving = active and summary.get('api_model_id') in NATIVE_MODELS
                 if active:
                     protected_backend = self.process
-                    snapshots = [(file, file.read_bytes() if file.exists() else None)
-                                 for file in (self.portable.STATE, self.current_config) if file is not None]
+                    snapshots = self._switch_snapshots(summary)
                     previous_profile = (self.current_config, self.model, self.current_error, self.requested, self.options)
                 if keep_serving:
                     # Pinned models prepare offline. Other importers still get
@@ -617,7 +731,10 @@ class ModelSetup:
                 command = [sys.executable, '-X', 'utf8', '-u', str(self.root/'portable.py'), 'import',
                            '--data-dir', data['path'], '--port', str(port), '--context', str(data['context']),
                            '--native-video' if data['native_video'] else '--no-native-video']
-                if data['vision'] != 'auto' or summary.get('shape_engine'):
+                # A form selection of "auto" is explicit, unlike an omitted CLI
+                # flag which preserves this model's previous text-only setting.
+                if (data['vision'] != 'auto' or summary.get('shape_engine')
+                        or (summary.get('family') == 'qwen' and self.vision_available())):
                     command += ['--vision', data['vision']]
                 if data['backend'] != 'auto':
                     command += ['--backend', data['backend']]
@@ -654,7 +771,7 @@ class ModelSetup:
                     # A saved web form supersedes initial model/port flags.
                     # Keep unrelated launcher controls and hidden token budgets.
                     options = copy.copy(self.options)
-                    for name in ('data_dir', 'port', 'context', 'backend', 'vision', 'native_video', 'speed'):
+                    for name in (*_MODEL_OPTIONS, 'port'):
                         setattr(options, name, None)
                     self.options = options
             if self.closed.is_set():
@@ -722,6 +839,7 @@ class ModelSetup:
             self._start_job(self._install_engine,(args,))
 
     def _install_engine(self,args):
+        backend = self.process
         try:
             logpath=self._log_path('component.log')
             self.job_log=logpath
@@ -736,7 +854,7 @@ class ModelSetup:
             if code:raise SetupError('请查看 logs/component.log；可重试或导入同一版本的离线引擎包。')
             self.set_job('ready' if self.process and self.process.poll() is None else 'prepared','引擎已校验。保存所选模型即可启动或切换。')
         except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as e:
-            self.set_job('error','引擎安装未完成。',str(e))
+            self._job_failed('引擎安装未完成。', str(e), backend)
 
     def prepare(self, data):
         if (not isinstance(data, dict) or set(data) != {'path', 'accept_download'}
@@ -837,16 +955,32 @@ class ModelSetup:
         settings = self.network_settings()
         host = '0.0.0.0' if settings['scope']=='lan' else '127.0.0.1'
         preferred = getattr(self.options, 'port', None) or config.get('port', 8080)
-        self.backend_port = free_port(preferred, strict=getattr(self.options, 'port', None) is not None,
-                                      exclude=[self.http.server_port])
-        if self.backend_port != config.get('port', 8080):
-            config['port'] = self.backend_port
-            with self.lock:self.portable.save_json(self.current_config, config)
-        if 'portable_api' in self.portable.read_state():
-            config = api_access.apply(config,settings)
-            with self.lock:self.portable.save_json(self.current_config,config)
+        strict = getattr(self.options, 'port', None) is not None
+        exclude = [self.http.server_port]
+        if 'portable_api' in state:
+            config = api_access.apply(config, settings)
         if host != '127.0.0.1' and not config.get('api_key'):
             raise SetupError('局域网服务必须设置 API Key。')
+        # A successful probe does not reserve the socket until the child binds.
+        # Retry once on a confirmed collision only, never on an explicit port.
+        for attempt in range(2):
+            self.backend_port = free_port(preferred, strict=strict, exclude=exclude)
+            if self.backend_port != config.get('port', 8080) or 'portable_api' in state:
+                config['port'] = self.backend_port
+                with self.lock:
+                    self.portable.save_json(self.current_config, config)
+            notice = ready_notice
+            if not notice and self.backend_port != preferred:
+                notice = (f'服务已就绪。原端口 {preferred} 暂不可用，已切换到 {self.backend_port}；外部客户端请使用下方最新 API 地址。', None)
+            try:
+                return self._launch_backend(config, state, host, notice)
+            except _PortInUse:
+                if strict or attempt or self.closed.is_set():
+                    raise
+                exclude.append(self.backend_port)
+                self.stop_backend()
+
+    def _launch_backend(self, config, state, host, ready_notice):
         self.backend_config = config
         self.backend_api_key_required = None
         self.backend_model_id = None
@@ -875,7 +1009,12 @@ class ModelSetup:
         deadline = time.monotonic()+90
         while not self.closed.is_set() and time.monotonic() < deadline:
             if process.poll() is not None:
-                raise SetupError('服务未能启动。\n'+self._tail(self._log_path('server.log')))
+                tail = self._tail(self._log_path('server.log'))
+                if (f'port {self.backend_port} is already in use -' in tail or
+                        ('server_bind' in tail and any(code in tail for code in
+                            ('[WinError 10048]', '[Errno 98]', '[Errno 48]')))):
+                    raise _PortInUse('服务端口已被占用。\n' + tail)
+                raise SetupError('服务未能启动。\n' + tail)
             try:
                 status = json_reply(self.backend_port, '/health')
                 if status.get('service') == 'strata' and status.get('portable_launcher_instance') == self.backend_id:
@@ -886,7 +1025,8 @@ class ModelSetup:
                         self.backend_model_id = name
                     self.set_job('ready', *(ready_notice or ('服务已就绪，可以进入聊天。', None)))
                     return
-            except (OSError, ValueError, RuntimeError):
+            except (OSError, HTTPException, ValueError, RuntimeError):
+                # A truncated HTTP response during startup is not a ready peer.
                 pass
             self.closed.wait(.2)
         if not self.closed.is_set():
@@ -946,9 +1086,12 @@ class ModelSetup:
                     raise SetupError('无效的回退版本。')
             elif self.update['state'] != 'ready' or not self.update['available']:
                 raise SetupError('请先检查更新，确认有可用的新版本。')
+            original = self.process if self.job['state'] == 'ready' else None
             self.job = {'state': 'updating', 'message': '正在启动更新程序，确认就绪后才停止当前服务…', 'error': None}
         def work():
             helper_process = None
+            # After a stop attempt, a live process alone no longer proves readiness.
+            untouched = original
             try:
                 if restore_id is not None:
                     from tools.portable_restore import read_receipt
@@ -984,6 +1127,7 @@ class ModelSetup:
                     cwd=temporary, env=quiet_crash_env(dict(os.environ)), creationflags=getattr(subprocess,'CREATE_NEW_CONSOLE',0))
                 wait_update_helper(helper_process, receipt, nonce, self.root)
                 self.set_job('updating', '更新程序已就绪，正在停止当前服务；下载进度见更新窗口和 logs/update-helper.log。')
+                untouched = None
                 self.stop_backend()
                 self.closed.set()
             except Exception as error:
@@ -993,7 +1137,8 @@ class ModelSetup:
                         helper_process.wait(timeout=3)
                     except (OSError, subprocess.SubprocessError):
                         pass
-                self.set_job('error', '更新未启动，请重试或运行 UPDATE-PORTABLE.bat。', str(error))
+                message = '回退未启动，请检查备份后重试。' if restore_id is not None else '更新未启动，请重试或运行 UPDATE-PORTABLE.bat。'
+                self._job_failed(message, str(error), untouched)
         self._start_job(work)
 
     def stop_backend(self):
@@ -1298,7 +1443,7 @@ def run(options):
     app = ModelSetup(options=options)
     requested = getattr(options, 'ui_port', None)
     explicit = any(getattr(options, name, None) is not None for name in
-                   ('data_dir', 'context', 'backend', 'vision', 'vision_tokens', 'native_video', 'speed'))
+                   (*_MODEL_OPTIONS, 'vision_tokens'))
     http = None
     for port in ([requested] if requested else UI_PORTS):
         try:
@@ -1331,9 +1476,9 @@ def run(options):
     app.check_updates()
     print(f'模型设置：{app.url}', flush=True)
     print('在网页中选择模型并启动。关闭此窗口会停止本启动器的服务。', flush=True)
-    if not options.no_browser:
-        webbrowser.open(app.url+('?enter=1' if options.action == 'start' else ''))
-    if options.action == 'start' and app.current_config is not None:
+    # Queue the requested configuration before ?enter=1 can ask to start the
+    # previously saved profile. A first launch can also supply its own folder.
+    if options.action == 'start' and (app.current_config is not None or (app.requested and app.model)):
         try:
             if explicit:
                 app.begin(app.defaults(), launch=True)
@@ -1341,6 +1486,8 @@ def run(options):
                 app.begin(existing=True)
         except (OSError, ValueError, RuntimeError) as error:
             app.set_job('error', '请重新保存模型设置。', str(error))
+    if not options.no_browser:
+        webbrowser.open(app.url+('?enter=1' if options.action == 'start' else ''))
     def stop_signal(signum, frame):
         raise KeyboardInterrupt
     try:

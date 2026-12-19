@@ -11,8 +11,27 @@ from tools.portable_qwen4_temporal_runtime import MODEL as TEMPORAL_MODEL, NATIV
 
 RUNTIME='strata-0.2.26'
 
+def _check_temporal_route(cfg):
+    vision = cfg.get('vision') if isinstance(cfg.get('vision'), dict) else {}
+    args = cfg.get('args') or []
+    reader = vision.get('qwen4_temporal') is True
+    engine = '--qwen4-video' in args
+    if not (reader or engine):
+        return
+    # The modern server also takes parallel slots from saved settings and
+    # from --slots / --parallel. SQV1 has no batched engine protocol.
+    flags = {arg.partition('=')[0] for arg in args if isinstance(arg, str)}
+    parallel = cfg.get('parallel')
+    if (not reader or not engine or cfg.get('t8_runtime') != RUNTIME
+            or '--vision' not in args or flags.intersection({'--native-video', '--batch', '--slots', '--parallel'})
+            or (parallel is not None and (type(parallel) is not int or parallel != 1))
+            or vision.get('gpu') or vision.get('native_video')):
+        raise ValueError('Qwen4 SQV1 引擎和视觉组件配置不一致。请在模型设置中重新选择原生视频并保存。')
+
+
 def server_entry(root,cfg):
     root=Path(root)
+    _check_temporal_route(cfg)
     if 't8_runtime' not in cfg:
         return root/'serve/server.py'
     if cfg['t8_runtime'] != RUNTIME:
@@ -35,6 +54,63 @@ def hardware(backend,model,system,catalog):
             if key[:2]==(model['shape'],backend) and arch in item['archs']:return item,g,arch
     if backend=='sycl' and not model.get('allowed_components'):return select(catalog,model['shape'],'sycl'),{},None
     raise RuntimeError('No matching engine for this model / GPU / driver; check the signed component list.')
+
+def saved_qwen4_options(data, model, cfg):
+    """Only reuse opt-ins bound to this model and its resolved folder."""
+    if cfg.get('model_name') != model.get('model_name'):
+        return {}
+    args = cfg.get('args', [])
+    prefs = {}
+    if model.get('format') == 'gguf' or '--ple-gguf' in args:
+        if '--ple-gguf' not in args:
+            return {}
+        i = args.index('--ple-gguf') + 1
+        if i >= len(args) or Path(args[i]).parent != data:
+            return {}
+    for key in ('mtp', 'loop'):
+        path = cfg.get('qwen4_' + key)
+        if isinstance(path, str) and path and Path(path).parent == data:
+            prefs['qwen4_saved_' + key] = True
+    if '--ple-gguf' not in args:
+        return prefs
+    # Match the launcher's argument order and both spellings of --max-context.
+    for i, arg in enumerate(args):
+        if arg == '--max-context' and i + 1 < len(args):
+            raw = args[i+1]
+        elif isinstance(arg, str) and arg.startswith('--max-context='):
+            raw = arg.partition('=')[2]
+        else:
+            continue
+        try:
+            value = int(raw)
+        except (ValueError, TypeError, OverflowError):
+            continue
+        if 512 <= value <= 131072:
+            prefs['qwen4_saved_context'] = value
+    # Ordinary Qwen4 GGUF packs also remember text vs. frames. Only the
+    # temporal option is restricted to the native model allowlist.
+    vision = cfg.get('vision') or {}
+    if not isinstance(vision, dict):
+        return prefs
+    if not vision:
+        prefs['qwen4_saved_mode'] = 'text'
+    elif isinstance(vision.get('mmproj'), str) and Path(vision['mmproj']).parent == data:
+        native = (model.get('model_name') in NATIVE_MODELS
+                  and vision.get('qwen4_temporal') is True and '--qwen4-video' in args)
+        prefs['qwen4_saved_mode'] = 'native' if native else 'frames'
+    return prefs
+
+
+def qwen4_sidecar_options(saved, explicit):
+    """A single explicit opt-in supersedes the other stored opt-in, not another explicit flag."""
+    choices = {}
+    for key, other in (('mtp', 'loop'), ('loop', 'mtp')):
+        choice = explicit.get(key)
+        if choice is None:
+            choice = 'on' if saved.get(key) and explicit.get(other) != 'on' else 'off'
+        choices[key] = choice
+    return choices
+
 
 def temporal_settings(model, old, vision, requested):
     if model.get('model_name') in NATIVE_MODELS:
@@ -93,7 +169,15 @@ def build_shape_config(portable,data,model,context,backend,vision,port,native_vi
     if vision=='gpu':raise ValueError('Use the model-specific CPU reader for this shape; GPU vision is not verified')
     root=portable.ROOT; data=Path(data).resolve()
     old = old or {}
-    vision,q4_temporal=temporal_settings(model,old,vision,native_video)
+    saved = saved_qwen4_options(data, model, old) if model['shape'] == 'q4_lite' else {}
+    if context is None:
+        context = saved.get('qwen4_saved_context')
+    # Changing only context/sidecars must not turn off the saved CPU reader.
+    mode = saved.get('qwen4_saved_mode')
+    if vision is None and mode in ('frames', 'native') and model.get('vision_available'):
+        vision = 'cpu'
+    prior = old if mode == 'native' else {}
+    vision,q4_temporal=temporal_settings(model,prior,vision,native_video)
     if system is None:system=portable.fingerprint(data)
     item,card,arch=hardware(backend,model,system,frozen(root))
     with tempfile.TemporaryDirectory(prefix='.shape-config-',dir=root) as tmp:
@@ -102,8 +186,8 @@ def build_shape_config(portable,data,model,context,backend,vision,port,native_vi
              '--output',str(out),'--backend',item['backend'],'--variant',item.get('variant') or '',
              '--context',str(context or (32768 if model['shape']=='q4_lite' else 4096)),'--port',str(port or old.get('port',8080)),'--ram-gib',str(system['ram'])]
         if model['shape']=='q4_lite':
-            for key,field in [('mtp','qwen4_mtp'),('loop','qwen4_loop')]:
-                choice=(q4_sidecars or {}).get(key,'on' if old.get(field) else 'off')
+            previous = {key: saved.get('qwen4_saved_' + key) for key in ('mtp', 'loop')}
+            for key, choice in qwen4_sidecar_options(previous, q4_sidecars or {}).items():
                 cmd+=['--qwen4-'+key,choice]
         cache = saved_qwen4_cache(data, model, old)
         if cache is not None:cmd+=['--cache',str(cache)]
@@ -161,6 +245,7 @@ def standard_qwen(root, cfg, system, backend):
 
 
 def verify_saved_runtime(root, cfg, system):
+    _check_temporal_route(cfg)
     root=Path(root).resolve()
     shape, backend=cfg.get('t8_shape'), cfg.get('backend')
     pin=cfg.get('t8_component_sha256')

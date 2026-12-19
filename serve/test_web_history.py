@@ -53,7 +53,9 @@ class OffIsThePageFromBefore(unittest.TestCase):
         self.assertIn("if (settings.chatList) await setChatList(true, false);", self.app)
 
     def test_with_the_list_off_one_chat_is_kept_as_before(self):
-        self.assertIn('if (!listOn) { store.set("chat", H.cleanMessages(messages)); return; }', self.ui)
+        self.assertIn('if (!listOn) { saveSingleChat(); return; }', self.ui)
+        self.assertIn('if (store.set("chat", H.cleanMessages(messages)) !== false)', self.ui)
+        self.assertIn('if (!on && !saveSingleChat(true)) return false;', self.ui)
         self.assertIn('$("new-btn").hidden = on;', self.ui)                  # only the list's own New chat shows while it is on
 
     def test_pictures_and_files_are_kept_as_names_only(self):
@@ -74,8 +76,10 @@ class OffIsThePageFromBefore(unittest.TestCase):
         self.assertIn("if (cut) m.interrupted = true;", self.app)
         self.assertIn("busy.cutAfterTool = true; return; }   // let the tool finish", self.app)
         # Video failures keep partial observations in the reply and clear m.error.
-        # They must not count as completed answers for the queued message.
-        self.assertIn("settlePending(cut, !m.stopped && !m.error && !videoAnswerFailed);", self.app)
+        # Neither those nor partial text from a disconnected stream should
+        # count as completed answers for the queued message.
+        self.assertIn("if (!denseVideo && !streamDone && !finishReason) m.incomplete = true;", self.app)
+        self.assertIn("settlePending(cut, !m.stopped && !m.error && !m.incomplete && !videoAnswerFailed);", self.app)
 
     def test_sending_while_busy_parks_nothing_unless_asked(self):
         self.assertIn('const parksWhileBusy = () => settings.whileBusy === "queue" || settings.whileBusy === "interject";', self.app)

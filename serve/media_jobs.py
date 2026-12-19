@@ -71,6 +71,8 @@ def _write_source(source, target, limit, cancel):
                 if size > limit:
                     raise ValueError('Media source exceeds its input byte limit')
                 output.write(block)
+    except InterruptedError:
+        raise  # Cancellation is not a local file read failure.
     except OSError:
         raise ValueError('The local media source could not be read') from None
 

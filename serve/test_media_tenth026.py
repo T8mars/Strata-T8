@@ -17,10 +17,10 @@ class CacheRecovery(unittest.TestCase):
         from serve.asr import manager
         self.complete_worker()
         original = manager.atomic_json
-        def deny(path, data):
+        def deny(path, data, **kwargs):
             if path.parent.name == '.asr-cache':
                 raise PermissionError('cache temporarily locked')
-            return original(path, data)
+            return original(path, data, **kwargs)
         with mock.patch.object(manager, 'atomic_json', side_effect=deny):
             result = self.manager.transcribe(io.BytesIO(b'cache-test'))
         self.assertEqual(result['cues'][0]['text'], 'hello')
@@ -47,6 +47,21 @@ class SubtitleWindowHTTP(unittest.TestCase):
     tearDown = SpeechHTTP.tearDown
     request = SpeechHTTP.request
 
+    def test_json_subtitles_shift_once_and_keep_their_timeline(self):
+        import json
+        text = json.dumps(dict(contract_version=1, status='complete', timeline='selected_window',
+                               cues=[dict(id='one', start_s=1, end_s=2, text='hello')]))
+        for offset, expected in ((0,(1,2)), (10,(11,12)), (-1.5,(0,.5))):
+            with self.subTest(offset=offset):
+                result = self.request('/v1/asr/transcript/parse', {'text':text,'origin_s':offset})
+                self.assertEqual(result['timeline'], 'selected_window')
+                self.assertEqual([(c['start_s'], c['end_s']) for c in result['cues']], [expected])
+                if offset < 0:
+                    self.assertEqual(result['time_correction'], {'clipped_cues':1, 'dropped_cues':0})
+                    self.assertTrue(result['requires_review'])
+                else:
+                    self.assertNotIn('time_correction', result)
+
     def test_positive_subtitle_offset_keeps_earlier_cues_and_clips_last_cue(self):
         body = {'text': '1\n00:00:00,000 --> 00:00:01,000\nfirst\n\n'
                '2\n23:59:58,500 --> 23:59:59,800\ncrosses\n\n'
@@ -71,6 +86,29 @@ class SubtitleWindowHTTP(unittest.TestCase):
                          [('speech-2',0,.5),('speech-3',.5,1.5)])
         self.assertEqual(result['time_correction'], {'clipped_cues':1,'dropped_cues':1})
         self.assertTrue(result['requires_review'])
+
+    def test_offset_drops_all_dialogue_consistently(self):
+        text = '1\n00:00:00,000 --> 00:00:01,000\nhello'
+        original = contract.subtitle_text(text)
+        shifted = contract.shift_timeline(original, -2)
+        self.assertEqual(shifted['status'], 'no_speech')
+        self.assertEqual(shifted['status'], contract.subtitle_text(text, offset_s=-2)['status'])
+        self.assertEqual(shifted['time_correction']['dropped_cues'], 1)
+        self.assertTrue(shifted['requires_review'])
+        self.assertEqual(original['status'], 'complete')
+        self.assertEqual(contract.shift_timeline(dict(original, status='partial'), -2)['status'], 'partial')
+
+    def test_subtitle_cues_require_separator_without_rejecting_literal_arrows(self):
+        for first, second in (
+                ('1\n00:00:01,000 --> 00:00:02,000', '2\n00:00:04,000 --> 00:00:05,000'),
+                ('WEBVTT\n\n00:01.000 --> 00:02.000', '00:04.000 --> 00:05.000 align:start')):
+            with self.subTest(second=second):
+                text = first + '\nA --> B\n' + second + '\nsecond'
+                with self.assertRaisesRegex(ValueError, 'blank line'):
+                    contract.subtitle_text(text)
+                result = contract.subtitle_text(text.replace(second, '\n' + second))
+                self.assertEqual([(c['start_s'], c['text']) for c in result['cues']],
+                                 [(1, 'A --> B'), (4, 'second')])
 
     def test_offset_does_not_hide_reversed_subtitle_timestamps(self):
         reversed_cue = '00:00:02,000 --> 00:00:01,000\nreversed'

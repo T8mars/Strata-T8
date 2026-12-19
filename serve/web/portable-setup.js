@@ -6,6 +6,7 @@ let updateStartedAt = 0, statusRevision = 0, updatePosting = false;
 let networkPosting = false, networkApplying = false;
 let modelHasVision = false;
 let selectedFamily = null, qwenSettings = null, shapeSelected = false, q4Temporal = false, previousModelId = null;
+let editedContext = null;
 let confirmedPort = null, confirmedScope = 'local';
 let checkedModelPath = null, modelCheckSerial = 0, scanSerial = 0, backupListSerial = 0;
 async function api(path, body) {
@@ -24,6 +25,7 @@ async function api(path, body) {
 }
 function fail(error, before = 'log-box') {
   const box = $('error-box');
+  delete box.dataset.pollError;
   if (box.nextElementSibling !== $(before)) $(before).before?.(box);
   const raw = error.message || String(error);
   const trace = $('error-trace');
@@ -200,6 +202,7 @@ function render(current) {
   }
   for (const id of ['api-scope','network-key','generate-network-key','copy-network-key','clear-network-key','save-network']) $(id).disabled = blocked;
   $('clear-network-key').disabled = blocked || $('api-scope').value === 'lan';
+  if ($('api-scope').value === 'lan') $('clear-network-key').checked = false;
   $('network-key-status').textContent = current.network?.api_key_configured ? '已有密钥；页面不回显。留空保留，填写新值则替换。' : '尚未设置密钥。局域网模式必须先设置。';
   for (const id of ["model-path", "browse", "check", "scan", "port", "context", "backend", "vision", "native-video", "deepseek-speed", "save"]) $(id).disabled = blocked;
   for (const id of ['runtime-lane', 'q4-mtp', 'q4-loop', 'shape-archive', 'browse-deepseek']) if ($(id)) $(id).disabled = blocked;
@@ -215,6 +218,7 @@ function render(current) {
   const badges = {idle: "待设置", preparing: "准备模型", prepared: "模型已准备", configuring: "保存配置", starting: "正在启动", stopping: "正在停止", updating: "正在更新", ready: "已就绪", error: "需要处理"};
   $("status-badge").textContent = badges[current.job.state] || "待设置"; $("status-badge").dataset.state = current.job.state;
   $("status-message").textContent = current.job.message;
+  if (current.statusLost && current.job.state !== 'updating') showDisconnectedStatus();
   const update = current.update;
   $("update-message").textContent = current.job.state === 'updating' ? current.job.message :
     update ? update.message + (!update.supported ? ' 源码仓库请使用 Git 更新。' : '') : '重启此启动器后可检查版本更新。';
@@ -243,7 +247,7 @@ function render(current) {
   }
   if (first) previewContext(current);
   if (first && redirect && current.configured && !current.running && current.job.state === "idle") {
-    api("/api/start", {}).catch(e => { redirect = false; fail(e); });
+    $("start").onclick();
   }
   if (chat && redirect && !choosing && !current.job.error) { redirect = false; window.location.assign(chat); }
 }
@@ -258,25 +262,41 @@ function previewContext(current) {
   if (n > limit || !prompt) return;
   const original = current.model.path;
   const old = current.defaults.context;
-  $('context').value = String(n);
   $('runtime-settings').open = true;
   $('context-preview-text').textContent = current.model.label + ' · 上下文：' + old + ' → ' + n +
     ' tokens。保存后服务将重启，正在生成的回答会中断。更长的上下文需要更多内存。';
   prompt.hidden = false;
   $('context-cancel').onclick = () => {
-    $('context').value = String(old); prompt.hidden = true;
+    prompt.hidden = true;
     history.replaceState(null, '', location.pathname);
   };
   $('context-apply').onclick = async () => {
-    if (state?.job.state !== 'ready' || state.model?.path !== original || $('model-path').value !== original ||
-        Number($('context').value) !== n || state.defaults?.context !== old) {
+    if (choosing || networkPosting || updatePosting || state?.statusLost || !state?.running ||
+        state.job.state !== 'ready' || state.model?.path !== original || $('model-path').value !== original ||
+        Number($('context').value) !== old || state.defaults?.context !== old) {
       fail('模型或设置已改变，请刷新后重新选择。', 'context-preview'); return;
     }
+    $('context').value = String(n);
+    editedContext = $('context').value;
     prompt.hidden = true;
     history.replaceState(null, '', location.pathname);
     await importSelectedModel();
   };
   requestAnimationFrame(() => prompt.scrollIntoView({block:'center'}));
+}
+function showDisconnectedStatus() {
+  $('status-badge').textContent = '连接中断';
+  $('status-badge').dataset.state = 'error';
+  $('status-message').textContent = '无法确认服务状态，正在重试连接。';
+}
+function invalidateStatus() {
+  // Only a fresh status can confirm that the service still owns its port.
+  if (!state) return;
+  state = {...state, statusLost:true, chat_url:null, api_connection:null};
+  renderChatLinks(null);
+  renderApiConnection(state, null);
+  renderModelIds();
+  if (state.job.state !== 'updating') showDisconnectedStatus();
 }
 async function poll() {
   if (polling) return;
@@ -286,12 +306,21 @@ async function poll() {
   const pending = () => updatePosting || networkPosting || choosing;
   const duringPost = pending();
   const fresh = () => !duringPost && !pending() && serial === statusRevision;
-  try { const current = await api("/api/status"); if (fresh()) render(current); }
+  try {
+    const current = await api("/api/status");
+    if (fresh()) {
+      if ($('error-box').dataset.pollError) clearError();
+      render(current);
+    }
+  }
   catch (e) {
     if (fresh()) {
-      renderChatLinks(null);
+      invalidateStatus();
       if (state?.job.state === 'updating') await reconnectAfterUpdate();
-      else fail(e);
+      else {
+        fail(e);
+        $('error-box').dataset.pollError = 'true';
+      }
     }
   }
   finally { polling = false; }
@@ -527,6 +556,11 @@ $('deepseek-speed').onchange = () => {
   updateDeepSeekHint();
 };
 function applyModelCapabilities(model) {
+  // The API ID alone is shared by copies in different folders. Paths come
+  // from the launcher's resolved model summary, not from the editable field.
+  const modelId = JSON.stringify([model.api_model_id || model.model_name || '', model.path || '']);
+  const changed = previousModelId && previousModelId !== modelId;
+  const firstPick = !previousModelId && !state?.model;
   modelHasVision = !!model.vision_available;
   $('deepseek-options').hidden = model.family !== 'deepseek41';
   const parts = $('ds-components');
@@ -537,6 +571,11 @@ function applyModelCapabilities(model) {
       (model.dspark_available ? '可用' : '未安装（可选，放入 draft/dspark.bin 后重新检查）') : '';
   }
   if (model.family === 'deepseek41') {
+    const saved = (firstPick || (changed && initialized)) && model.deepseek_saved;
+    if (saved) {
+      const cli = firstPick ? state?.defaults : null;
+      $('deepseek-speed').value = cli?.speed || saved.speed || 'full';
+    }
     if ($('dspark-mode')) $('dspark-mode').disabled = !model.dspark_available;
     const turbo = !!(model.dspark_available && model.turbo_available);
     for (const mode of ['balance4', 'light3']) {
@@ -549,15 +588,22 @@ function applyModelCapabilities(model) {
     if (!quality && $('deepseek-speed').value === 'quality') $('deepseek-speed').value = 'full';
     if (!model.dspark_available && $('deepseek-speed').value === 'dspark') $('deepseek-speed').value = 'full';
     if (selectedFamily && selectedFamily !== 'deepseek41') {
-      qwenSettings = {context:$('context').value, vision:$('vision').value, native:$('native-video').checked, backend:$('backend').value};
+      qwenSettings = {modelId:previousModelId, context:$('context').value, vision:$('vision').value, native:$('native-video').checked, backend:$('backend').value};
     }
+    if (saved && editedContext === null && !state?.context_explicit) $('context').value = String(saved.context || 8192);
     $('context').value = String(Math.min(Number($('context').value) || 8192, 8192));
-    // Preserve an existing DeepSeek GPU tower, but never inherit Qwen's reader on a switch.
-    if (!modelHasVision || (initialized && selectedFamily !== 'deepseek41') || $('vision').value !== 'gpu') $('vision').value = 'no';
+    // Never carry a different pack's GPU opt-in or speed mode into this one.
+    if (saved) $('vision').value = modelHasVision && saved.vision === 'gpu' ? 'gpu' : 'no';
+    else if (!modelHasVision || (initialized && selectedFamily !== 'deepseek41') || $('vision').value !== 'gpu') $('vision').value = 'no';
     $('native-video').checked = false; $('backend').value = 'cuda';
   } else if (selectedFamily === 'deepseek41') {
-    const saved = qwenSettings || {context:'32768', vision:state?.vision_available ? 'auto' : 'no', native:false, backend:'auto'};
-    $('context').value = saved.context; $('vision').value = saved.vision;
+    // Older launchers can omit identity; otherwise only restore the same pack.
+    const samePack = qwenSettings && (qwenSettings.modelId === modelId ||
+      (!model.path && !model.api_model_id && !model.model_name));
+    const saved = samePack ? qwenSettings : {context:'32768', vision:state?.vision_available ? 'auto' : 'no', native:false, backend:'auto'};
+    // DeepSeek caps the displayed value at 8K; keep the user's original request.
+    $('context').value = editedContext ?? (state?.context_explicit ? String(state.defaults.context) : saved.context);
+    $('vision').value = saved.vision;
     $('native-video').checked = saved.native; $('backend').value = saved.backend;
   }
   if ($('q4-sidecars')) $('q4-sidecars').hidden = model.family !== 'qwen4-35b-a3b' || model.qwen4_sidecars === false;
@@ -565,20 +611,35 @@ function applyModelCapabilities(model) {
   const wasQ4Temporal = q4Temporal;
   q4Temporal = model.qwen4_temporal === true;
   // The previously selected model's video checkbox must not follow a model switch.
-  const modelId = model.api_model_id || model.model_name || model.path;
-  if (q4Temporal && !previousModelId && !state?.model) selectMediaMode(model.qwen4_saved_mode || 'frames');
-  if (model.family === 'qwen4-35b-a3b' && previousModelId && previousModelId !== modelId &&
-      Number($('context').value) === state?.defaults?.context && Number($('context').value) < 32768) {
+  const newQ4 = model.family === 'qwen4-35b-a3b' && (changed || firstPick);
+  if (newQ4) {
+    // On an empty first launch only explicit CLI choices appear in defaults.
+    const initial = firstPick ? state?.defaults : null;
+    for (const key of ['mtp', 'loop']) {
+      const box = $('q4-' + key);
+      const explicit = initial?.['qwen4_' + key];
+      const other = key === 'mtp' ? 'loop' : 'mtp';
+      if (box) box.checked = model.qwen4_sidecars !== false && (explicit !== undefined
+        ? explicit === 'on' : initial?.['qwen4_' + other] !== 'on' && model['qwen4_saved_' + key] === true);
+    }
+  }
+  if (newQ4 && !q4Temporal && ['text','frames'].includes(model.qwen4_saved_mode)) {
+    $('vision').value = model.qwen4_saved_mode === 'frames' && modelHasVision ? 'cpu' : 'no';
+  }
+  if (q4Temporal && firstPick) selectMediaMode(model.qwen4_saved_mode || 'frames');
+  // A different pack may have its own context, even if the current one is
+  // already at 32K or above. Never reset a manual edit or a CLI override.
+  if (newQ4 && editedContext === null && !state?.context_explicit) {
     $('context').value = String(model.qwen4_saved_context || 32768);
   }
-  if (previousModelId && modelId && previousModelId !== modelId && (q4Temporal || wasQ4Temporal)) $('native-video').checked = false;
-  if (q4Temporal && modelId && previousModelId && previousModelId !== modelId) {
+  if (changed && (q4Temporal || wasQ4Temporal)) $('native-video').checked = false;
+  if (q4Temporal && changed) {
     // Fresh visual models start with frames; native encoding always needs an
     // explicit choice for this model. Never copy a text-only model's 'no'.
     const saved = model.qwen4_saved_mode;
     selectMediaMode(saved === 'native' || saved === 'text' ? saved : 'frames');
   }
-  previousModelId = modelId || null;
+  previousModelId = modelId;
   const hint = $('native-video-hint');
   if (hint) hint.textContent = q4Temporal
     ? 'Qwen4 专用时序编码。支持 CUDA 13 的 sm_89（RTX 40）和 sm_120（RTX 50，含 5090），视觉编码使用 CPU；默认关闭，启动后检查握手。'
@@ -597,6 +658,7 @@ function applyModelCapabilities(model) {
   syncVisionControls();
   refreshEngineControls();
 }
+$("context").oninput = () => { editedContext = $("context").value; };
 $("model-path").oninput = () => { resetModelCheck(); markSelectedModel(); };
 $("scan").onclick = scan; $("check").onclick = check;
 async function browseModel(gguf) {
@@ -628,6 +690,12 @@ async function importSelectedModel() {
   if (choosing || networkPosting || setupJobBusy(state) || !$("model-form").reportValidity()) return;
   modelCheckSerial++; statusRevision++;
   clearError(); redirect = false; choosing = true; if (state) render(state);
+  let awaitingStatus = false;
+  // A lost POST response can mean the switch is already running. A rejection is different.
+  async function change(path, body) {
+    try { await api(path, body); awaitingStatus = true; }
+    catch (error) { awaitingStatus = !error.responseReceived; throw error; }
+  }
   try {
     const checked = await api('/api/check', {path:$('model-path').value.trim()});
     applyModelCapabilities(checked.model);
@@ -639,12 +707,12 @@ async function importSelectedModel() {
     if (['qwen','qwen36'].includes(checked.model.family) && !checked.model.shape_engine && $('runtime-lane'))
       payload.runtime_lane = $('runtime-lane').value;
     if (checked.model.family === 'deepseek41') payload.speed = $('deepseek-speed').value;
-    try { await api("/api/import", payload); }
+    try { await change("/api/import", payload); }
     catch (error) {
       // Older local launchers validate the model, then require a separate stop.
       // Keep this transition automatic until that launcher is restarted.
       if (!String(error.message).includes('请先停止当前服务，再更换模型')) throw error;
-      await api('/api/stop', {});
+      await change('/api/stop', {});
       const deadline = Date.now() + 35000;
       let stopped = false;
       while (Date.now() < deadline) {
@@ -654,19 +722,60 @@ async function importSelectedModel() {
         await new Promise(resolve => setTimeout(resolve, 500));
       }
       if (!stopped) throw new Error('停止当前模型超时，请查看服务状态后重试。');
-      await api('/api/import', payload);
+      await change('/api/import', payload);
     }
     confirmedPort = payload.port;
     render(await api('/api/status'));
     redirect = !state.job.error;
-  } catch (error) { redirect = false; fail(error, 'candidates'); }
-  finally { choosing = false; if (state) render(state); }
+  } catch (error) {
+    redirect = false;
+    if (awaitingStatus) invalidateStatus();
+    fail(error, 'candidates');
+    if (awaitingStatus) $('error-box').dataset.pollError = 'true';
+  } finally { choosing = false; if (state) render(state); }
 }
 $("model-form").onsubmit = async e => { e.preventDefault(); await importSelectedModel(); };
-$("start").onclick = async () => { clearError(); redirect = true; try { await api("/api/start", {}); } catch (e) { redirect = false; fail(e); } };
-$("stop").onclick = async () => { clearError(); redirect = false; try { await api("/api/stop", {}); } catch (e) { fail(e); } };
-$("prepare").onclick = async () => { clearError(); redirect = false; try { await api("/api/prepare", {path: $("download-path").value.trim(), accept_download: $("download-consent").checked}); } catch (e) { fail(e); } };
-$("update-check").onclick = async () => { clearError(); try { await api('/api/update/check', {}); render(await api('/api/status')); } catch (e) { fail(e); } };
+// A 202 acknowledges a job, not its completion. Keep the controls locked
+// until a poll issued after the write confirms the resulting service state.
+async function serviceAction(path, body, phase, message) {
+  if (!state || choosing || networkPosting || updatePosting || setupJobBusy(state)) return;
+  choosing = true;
+  statusRevision++;
+  redirect = false;
+  clearError();
+  render(state);
+  try {
+    await api(path, body);
+    redirect = phase === 'starting';
+    render({...state, job:{state:phase, message}});
+    return true;
+  } catch (error) {
+    redirect = false;
+    if (!error.responseReceived) invalidateStatus();
+    fail(error);
+    if (!error.responseReceived) $('error-box').dataset.pollError = 'true';
+  } finally {
+    choosing = false;
+    render(state);
+  }
+}
+$("start").onclick = () => serviceAction("/api/start", {}, "starting", "正在启动模型服务…");
+$("stop").onclick = () => serviceAction("/api/stop", {}, "stopping", "正在停止模型服务…");
+$("prepare").onclick = () => serviceAction("/api/prepare", {
+  path: $("download-path").value.trim(), accept_download: $("download-consent").checked
+}, "preparing", "正在准备模型…");
+$("update-check").onclick = async () => {
+  if (choosing || networkPosting || updatePosting || setupJobBusy(state)) return;
+  const serial = ++statusRevision;
+  const fresh = () => serial === statusRevision && !choosing && !networkPosting && !updatePosting && !setupJobBusy(state);
+  clearError();
+  try {
+    await api('/api/update/check', {});
+    if (!fresh()) return;
+    const current = await api('/api/status');
+    if (fresh()) render(current);
+  } catch (error) { if (fresh()) fail(error); }
+};
 $("update-start").onclick = async () => {
   clearError(); redirect = false; $("update-start").disabled = true;
   await requestUpdate('/api/update/start', {}, '正在确认更新程序是否就绪，随后会自动停止服务。进度见更新窗口和 logs/update-helper.log。');
@@ -701,6 +810,12 @@ $('api-scope').onchange = () => {
   $('clear-network-key').disabled = $('api-scope').value === 'lan';
   if ($('api-scope').value === 'lan') $('clear-network-key').checked = false;
 };
+$('network-key').oninput = () => {
+  if ($('network-key').value) $('clear-network-key').checked = false;
+};
+$('clear-network-key').onchange = () => {
+  if ($('clear-network-key').checked) $('network-key').value = '';
+};
 $('generate-network-key').onclick = () => {
   const bytes = crypto.getRandomValues(new Uint8Array(24));
   $('network-key').value = 'strata_' + Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
@@ -715,14 +830,21 @@ $('network-form').onsubmit = async e => {
   render(state); clearError();
   $('network-save-status').textContent = '正在保存 API 访问设置…';
   try {
-    await api('/api/network',{scope:$('api-scope').value,api_key:$('network-key').value,clear_api_key:$('clear-network-key').checked});
+    const scope = $('api-scope').value, key = $('network-key').value;
+    const clear = scope === 'local' && !key && $('clear-network-key').checked;
+    await api('/api/network',{scope,api_key:key,clear_api_key:clear});
     $('network-key').value='';$('clear-network-key').checked=false;
     networkApplying = true;
     $('network-save-status').textContent='正在应用访问设置；已运行的模型服务会自动重启。';
     render({...state,job:{state:'configuring',message:'正在应用 API 访问设置…'}});
   } catch(e) {
-    $('network-save-status').textContent = 'API 设置未保存。';
+    if (!e.responseReceived) {
+      redirect = false;
+      invalidateStatus();
+    }
+    $('network-save-status').textContent = e.responseReceived ? 'API 设置未保存。' : '连接中断，无法确认是否已保存，请核对服务状态。';
     fail(e, 'network-save-status');
+    if (!e.responseReceived) $('error-box').dataset.pollError = 'true';
   } finally {
     networkPosting = false; render(state);
   }
@@ -781,11 +903,11 @@ $('asr-browse').onclick = async () => {
   finally { $('asr-browse').disabled=false; }
 };
 
-let plannedEngine = null, engineSelection = '', enginePlanSerial = 0, enginePosting = false;
+let plannedEngine = null, engineSelection = '', enginePlanSerial = 0;
 function engineInputs() {
   return {path:$('model-path').value.trim(),backend:$('backend').value};
 }
-function engineBlocked() { return choosing || networkPosting || setupJobBusy(state) || enginePosting; }
+function engineBlocked() { return choosing || networkPosting || setupJobBusy(state); }
 function refreshEngineControls() {
   if (!$('shape-plan') || !$('shape-install-go')) return;
   const {path,backend} = engineInputs();
@@ -822,16 +944,13 @@ if ($('shape-install-go')) $('shape-install-go').onclick = async () => {
     $('shape-info').textContent = '选择已变更，请重新检查。'; return;
   }
   const serial = enginePlanSerial;
-  enginePosting = true; refreshEngineControls(); clearError();
-  try {
-    await api('/api/engine/install',{...plannedEngine,accept:true,archive:$('shape-archive').value.trim()});
-    if (serial === enginePlanSerial) {
-      plannedEngine = null;
-      $('shape-info').textContent = '安装请求已接受，请查看服务状态。需要重试时请重新检查引擎。';
-    }
-  } catch(e) {
-    if (serial === enginePlanSerial) fail(e);
-  } finally { enginePosting = false; refreshEngineControls(); }
+  const accepted = await serviceAction('/api/engine/install',
+    {...plannedEngine,accept:true,archive:$('shape-archive').value.trim()}, 'preparing', '正在校验并安装引擎…');
+  if (accepted && serial === enginePlanSerial) {
+    plannedEngine = null;
+    $('shape-info').textContent = '安装请求已接受，请查看服务状态。需要重试时请重新检查引擎。';
+    refreshEngineControls();
+  }
 };
 
 if ($('runtime-lane')) $('runtime-lane').onchange = () => {

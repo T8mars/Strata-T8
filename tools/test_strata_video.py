@@ -122,6 +122,16 @@ class VideoSampling(unittest.TestCase):
         self.assertAlmostEqual(result.manifest['coverage']['max_sample_gap_s'], 1.2)
         self.assertNotEqual([f.timestamp_s for f in result.frames], [0, 1, 2, 3])
 
+    def test_shared_decimal_edge_is_owned_by_exactly_one_window(self):
+        path = self.directory / 'boundary.mp4'
+        write_video(path, [i/10 for i in range(26)], rate=10)
+        def frames(start, end):
+            result = V.sample_video(path, start_s=start, end_s=end, sampling_fps=20, max_frames=16)
+            return [round(f.source_timestamp_s, 7) for f in result.frames]
+        edge = .4 + 16/20
+        self.assertEqual(frames(.4, edge), [i/10 for i in range(4,12)])
+        self.assertEqual(frames(edge, 2), [i/10 for i in range(12,20)])
+
     def test_trim_preserves_source_clock(self):
         result = V.sample_video(self.cfr, start_s=1.25, end_s=2.75,
                                 sampling_fps=2, max_frames=8)

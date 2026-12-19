@@ -36,6 +36,47 @@ class VideoTasks(unittest.TestCase):
         return source,task
     def state(self):
         return {'notes':[{'start_s':0,'end_s':4,'frames':2,'text':'first window'}], 'times':[0,3], 'empty_segments':0,'phase':'observe'}
+    def test_observation_checkpoint_cannot_reuse_a_partial_summary(self):
+        _, task = self.create()
+        for stale in (dict(evidence='only the first window'), dict(fusion=['old notes'])):
+            for implicit in (True, False):
+                state = dict(self.state(), **stale)
+                if implicit:
+                    del state['phase']
+                with self.subTest(stale=stale, implicit=implicit), self.assertRaisesRegex(ValueError, 'Observation'):
+                    self.store.checkpoint(OWNER, task['id'], 0, state, 'engine-a')
+        legacy = dict(notes=[dict(start_s=i, end_s=i+4, frames=1, text='note') for i in (0,4,8)],
+                      times=[0,4,8], evidence='all windows')
+        validate_state(legacy, PLAN)
+        saved = self.store.checkpoint(OWNER, task['id'], 0, self.state(), 'engine-a')
+        self.assertEqual(saved['revision'], 1)
+
+    def test_merge_keeps_accepted_groups_and_only_advances_to_their_results(self):
+        _,task=self.create()
+        def commit(revision, state):
+            return self.store.checkpoint(OWNER,task['id'],revision,state,'engine-a')
+        base={'notes':[dict(start_s=i,end_s=i+4,frames=1,text='x'*3000) for i in (0,4,8)],
+              'times':[0,4,8],'phase':'merge'}
+        progress={'round':1,'records':['short','y'*3000,'z'*3000],'next':['first'],'paired':True}
+        commit(0,dict(base,merge_state=progress))
+        for change in [dict(records=[]),dict(records=['different']),dict(next=[]),dict(next=['changed']),
+                       dict(next=['one','two','three']),dict(round=3),dict(paired=False),
+                       dict(round=2,records=['first'],next=[])]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                commit(1,dict(base,merge_state={**progress,**change}))
+        for invalid in [dict(phase='observe'),dict(phase='complete',evidence='  '),{}]:
+            with self.assertRaises(ValueError):
+                commit(1,{**base,**invalid})
+        results=['first','second']
+        commit(1,dict(base,merge_state=dict(progress,next=results)))
+        final=dict(base,merge_state={'round':2,'records':results,'next':[]})
+        commit(2,final)
+        commit(3,dict(final,evidence='video evidence'))
+        with self.assertRaises(ValueError):
+            commit(4,dict(final,evidence='changed'))
+        commit(4,dict(base,phase='fusion',evidence='video evidence',fusion=['dialogue']))
+        commit(5,dict(base,phase='complete',evidence='video evidence + dialogue'))
+
     def test_thirteenth_create_does_not_shorten_shared_source_after_clock_rewind(self):
         source,_ = self.create()
         self.time[0] += 120

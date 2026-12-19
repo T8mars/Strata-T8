@@ -39,8 +39,22 @@ function setMessages(next) {
   messages = next;
   if (chat) chat.messages = next;
 }
+let singleSaveFailed = false;
+function saveSingleChat(leavingList = false) {
+  if (store.set("chat", H.cleanMessages(messages)) !== false) {
+    singleSaveFailed = false;
+    return true;
+  }
+  if (leavingList || !singleSaveFailed) {
+    toast("warn", t8Text("对话未保存", "Chat not saved"), leavingList
+      ? t8Text("浏览器未能保存当前对话，已保留对话列表。", "Could not save this chat. The chat list is still on.")
+      : t8Text("当前更改仅保留在本页，请在刷新前导出对话。", "Changes are only on this page. Export the chat before reloading."), 6000);
+  }
+  singleSaveFailed = true;
+  return false;
+}
 function saveChat() {
-  if (!listOn) { store.set("chat", H.cleanMessages(messages)); return; }   // off: one chat, as before
+  if (!listOn) { saveSingleChat(); return; }
   chat.time = Date.now();
   chatStore.put(H.cleanChat(chat));
   renderSidebar();
@@ -54,43 +68,80 @@ function stillWriting() { toast("warn", tr("busy.stillWriting", "Still writing")
 async function openChats(fromScreen) {
   await chatStore.start();
   const records = await chatStore.all();
-  if (fromScreen?.branchSource) {
-    if (historyLocked() || listOn || messages !== fromScreen.branchSource ||
-        messages.at(-1) !== fromScreen.last) return false;
-    // A single chat may be newer than pre-existing saved chats. Keep both.
-    chat = {...H.newChat(), messages};
-    chatId = chat.id;
-    chats = [...records, chat];
-    chatStore.put(H.cleanChat(chat));
-    return true;
-  }
-  chats = records;
-  if (!chats.length) {
-    const old = fromScreen ? messages : store.get("chat", []);
-    if (old.length) {
-      const c = {...H.newChat(), messages: old, time: old[old.length - 1].time || Date.now()};
-      chats = [c];
-      chatStore.put(H.cleanChat(c));                    // the migrated chat is a record like the others
-    }
-  }
-  chat = chats.find((c) => c.id === store.get("chatId", "")) || chats[0] || H.newChat();
-  if (!chats.includes(chat)) chats.push(chat);
-  chatId = chat.id;
-  setMessages(chat.messages);
+  if (fromScreen?.branchSource && (historyLocked() || listOn || messages !== fromScreen.branchSource ||
+      messages.at(-1) !== fromScreen.last)) return null;
+  return chatStore.usable ? records : chats.slice();
+}
+let chatListRequest = 0;
+// Expanding tool output is a display preference, not an edit to the conversation.
+function comparableMessages(items) {
+  return JSON.stringify(H.cleanMessages(items).map(m => Array.isArray(m.tools)
+    ? {...m, tools: m.tools.map(tool => {
+        const copy = {...tool};
+        delete copy.open;
+        return copy;
+      })}
+    : m));
 }
 async function setChatList(on, fromScreen) {
-  if (on && await openChats(fromScreen) === false) return false;
+  const request = ++chatListRequest;
+  // Don't detach the only live copy from its list if the single-chat write fails.
+  if (!on && !saveSingleChat(true)) return false;
+  if (on) {
+    const records = await openChats(fromScreen);
+    if (!records || request !== chatListRequest) return false;
+    // IndexedDB stores names only. Keep this tab's live attachments on an
+    // off/on toggle, but let other tabs' updates and deletions win.
+    if (fromScreen && chatStore.usable) {
+      const live = new Map(chats.map(c => [c.id, c]));
+      for (const record of records) {
+        const prior = live.get(record.id);
+        if (prior && prior.time === record.time &&
+            prior.messages.some(m => m.files?.length || m.images?.length || m.videos?.length) &&
+            comparableMessages(prior.messages) === comparableMessages(record.messages)) {
+          record.messages = prior.messages;
+        }
+      }
+    }
+    chats = records;
+    // localStorage is shared by tabs. Re-enable the list on this tab's own chat.
+    const activeId = fromScreen && chatId ? chatId : store.get("chatId", chatId);
+    const last = chats.find((c) => c.id === activeId);
+    if (fromScreen) {
+      // The single chat can have changed while the list was off. Preserve both
+      // versions, but do not make a duplicate on an unchanged off/on toggle.
+      const same = last && comparableMessages(last.messages) === comparableMessages(messages);
+      chat = same ? last : H.newChat();
+      chat.messages = messages;  // keep live attachments; the store only gets names
+    } else {
+      chat = last || chats[0] || H.newChat();
+      if (!chats.length && messages.length) {
+        chat.messages = messages;
+        chat.time = messages.at(-1).time || Date.now();
+      }
+    }
+    if (!chats.includes(chat)) {
+      chats.push(chat);
+      chatStore.put(H.cleanChat(chat)); // Even a new empty chat can be renamed before its first turn.
+    }
+    chatId = chat.id;
+    store.set("chatId", chatId);
+    setMessages(chat.messages);
+  }
   listOn = on;
   $("sidebar").hidden = !on;
   $("new-btn").hidden = on;                              // the list has its own New chat
   if (!on) {                                             // off writes the single chat, so a reload shows the chat you were in
-    if (chat) messages = chat.messages;
+    // New turns in single-chat mode must not mutate the old in-memory list.
+    if (chat) messages = chat.messages.slice();
     chat = null;
-    store.set("chat", H.cleanMessages(messages));
     renderChat();
-    return;
+    return true;
   }
-  renderChat();
+  // A send or edit can begin while IndexedDB is reading. Keep its live DOM node.
+  if (busy?.msg || panel) {
+    renderSidebar(); renderParent(); syncChatTools(); renderUndoBar();
+  } else renderChat();
   return true;
 }
 
@@ -128,29 +179,37 @@ function renderSidebar() {
   $("sidebar-foot").textContent = tr("sidebar.foot", {one: "{n} chat · kept in this browser", other: "{n} chats · kept in this browser"}, {n: chats.length});
 }
 
-function showChat(c) {
+// Merely opening a cached chat must not replace a newer record or undo a deletion in another tab.
+function showChat(c, persist = false) {
   clearUndo();
   chat = c; chatId = c.id; messages = c.messages;
   store.set("chatId", chatId);
-  chatStore.put(H.cleanChat(chat));       // renderChat renders the list, so the write here does not render it again
+  if (persist) chatStore.put(H.cleanChat(chat));
   renderChat();
 }
+function editorBlocksNavigation() {
+  if (panel?.kind !== "edit") return false;
+  toast("warn", tr("hist.finishFirst", "Finish what is open first"), tr("hist.finishFirstText", "Save it or press Cancel."));
+  return true;
+}
 function openChat(id) {
+  if (!listOn) return; // stale toast after the user hid the list
   if (busy) { stillWriting(); return; }
   const c = chats.find((x) => x.id === id);
-  if (!c || c === chat) return;
+  if (!c || c === chat || editorBlocksNavigation()) return;
   releasePending();
   closePanel();
   showChat(c);
 }
 function startChat() {
   if (busy) { stillWriting(); return; }
+  if (editorBlocksNavigation()) return;
   if (!messages.length && !chat.parent) { $("input").focus(); return; }          // already a fresh chat
   releasePending();
   closePanel();
   const prev = chatId, c = H.newChat();
   chats.push(c);
-  showChat(c);
+  showChat(c, true);
   $("input").focus();
   toast("info", tr("chat.newToast", "New chat"), tr("chat.newToastText", "The one you were in is in the list on the left."), 6000,
         {label: tr("undo", "Undo"), run: () => openChat(prev)});
@@ -164,14 +223,21 @@ function deleteChat(c) {
   if (wasOpen) {
     releasePending();
     closePanel();
-    const next = chats[0] || H.newChat();
-    if (!chats.includes(next)) chats.push(next);
-    showChat(next);
-  } else renderSidebar();
+    const fresh = !chats.length;
+    if (fresh) chats.push(H.newChat());
+    showChat(chats[0], fresh);
+  } else { renderSidebar(); renderParent(); }
+  const replacement = chat, lastMessage = messages.at(-1);
   toast("info", tr("chat.deleted", "Chat deleted"), H.chatTitle(c, untitled()), 6000, {label: tr("undo", "Undo"), run: () => {
-    if (chats.includes(c)) return;                  // already put back
-    chats.splice(Math.min(i, chats.length), 0, c);  // the display is sorted by time, so only the index matters
-    if (wasOpen) showChat(c); else { chatStore.put(H.cleanChat(c)); renderSidebar(); }
+    if (chats.some((item) => item.id === c.id)) return;
+    chats.splice(Math.min(i, chats.length), 0, c);
+    // Restore the record, never redirect an active reply to the deleted chat.
+    if (wasOpen && listOn && chat === replacement && messages.at(-1) === lastMessage && !historyLocked())
+      showChat(c, true);
+    else {
+      chatStore.put(H.cleanChat(c));
+      if (listOn) { renderSidebar(); renderParent(); }
+    }
   }});
 }
 // rename: the row turns into a field; Enter or a click outside keeps the name, Escape gives it up
@@ -186,7 +252,7 @@ function renameChat(row, c) {
   const finish = (keep) => {
     if (done) return;
     done = true;
-    if (keep) { c.title = input.value.trim(); chatStore.put(H.cleanChat(c)); }
+    if (keep) { c.title = input.value.trim(); chatStore.rename(c.id, c.title); }
     renderSidebar();
   };
   input.addEventListener("keydown", (e) => {
@@ -253,7 +319,9 @@ function undoHistory() {
   if (!settings.chatEdit || !undoState || historyLocked()) return false;
   const u = undoState;
   setMessages(u.messages);
-  if (u.inserted !== undefined && $("input").value === u.inserted && u.draftBefore) {   // the box still holds what the rewind put there
+  // Keep later edits, including an attachment-only change with identical text.
+  if (u.draftBefore && $("input").value === u.inserted &&
+      attachments.length === u.insertedFiles.length && attachments.every((a, i) => a === u.insertedFiles[i])) {
     $("input").value = u.draftBefore.text;
     attachments = u.draftBefore.attachments;
     renderAttachments(); autosize();
@@ -271,14 +339,16 @@ function syncChatTools() {
   const locked = historyLocked() || openingBranch;
   $('branch-chat').disabled = $('delete-chat').disabled = locked || !messages.length;
 }
+function branchWouldReplaceDraft(plan) {
+  if (!plan.draft || (!$('input').value && !attachments.length)) return false;
+  toast('warn', t8Text('请先发送或清空当前草稿。', 'Send or clear your draft first.'));
+  return true;
+}
 async function quickBranch(i) {
   if (historyLocked() || openingBranch || !messages[i]) return;
   const plan = H.rewind(messages, i);
   if (!plan) return;
-  if (plan.draft && ($('input').value || attachments.length)) {
-    toast('warn', t8Text('请先发送或清空当前草稿。', 'Send or clear your draft first.'));
-    return;
-  }
+  if (branchWouldReplaceDraft(plan)) return;
   if (!listOn) {
     if (!window.confirm(t8Text('创建分支会开启此浏览器的对话列表，保留原对话。继续吗？', 'Enable saved chats in this browser to keep both the original and the branch?'))) return;
     const original = messages, last = messages.at(-1);
@@ -291,7 +361,7 @@ async function quickBranch(i) {
       setSidebar(window.innerWidth > 680, false);
     } finally { openingBranch = false; syncChatTools(); }
   }
-  if (plan.draft && ($('input').value || attachments.length)) return;
+  if (branchWouldReplaceDraft(plan)) return;
   return makeBranch(plan);
 }
 function msgActions(m, i) {
@@ -344,6 +414,12 @@ function regenerateAt(i) {
   if (!historyReady()) return false;
   const plan = H.regenerate(messages, i);
   if (!plan) return false;
+  if (messages[plan.keep.length - 1]?.speechPending) {
+    toast("warn", t8Text("对白准备未完成", "Speech preparation did not finish"),
+          t8Text("请先修正字幕或检查转录设置，重新附加视频后再发送。",
+                 "Check the subtitles or transcription settings, then attach the video again and send."), 7000);
+    return false;
+  }
   if (H.regenerationLostAttachments(messages[plan.keep.length - 1])) {
     toast("warn", tr("hist.lostTitle", "Attachments need to be added again"), tr("hist.lostText", "This browser kept their names, not their contents. Start a new chat and attach them again."), 7000);
     return false;
@@ -446,17 +522,27 @@ function rewindHere(i) {
   if (!settings.chatEdit || busy || pending || !panel || panel.kind !== "rewind") return false;     // called from the open panel
   const plan = H.rewind(messages, i);
   if (!plan) return false;
+  // An in-flight reader can resolve only while its placeholder is in the composer.
+  if (plan.draft && attachments.some(a => a.kind === 'file_pending' || a.kind === 'video_pending')) {
+    toast('warn', t8Text('请等待附件处理完成，或先移除附件。', 'Wait for attachments to finish or remove them first.'));
+    return false;
+  }
   const draftBefore = {text: $("input").value, attachments: attachments.slice()};
   closePanel();
   const u = commit(plan.keep, plan.hidden ? hiddenText(plan.hidden) : tr("hist.nothingHidden", "Back at this message"));
-  if (plan.draft) { u.draftBefore = draftBefore; fillBox(plan.draft); u.inserted = $("input").value; }
+  if (plan.draft) {
+    u.draftBefore = draftBefore;
+    fillBox(plan.draft);
+    u.inserted = $("input").value;
+    u.insertedFiles = attachments.slice();
+  }
   $("input").focus();
   return true;
 }
 function branchHere(i) {
   if (!listOn || busy || pending || !panel || panel.kind !== "rewind") return false;
   const plan = H.rewind(messages, i);
-  if (!plan) return false;
+  if (!plan || branchWouldReplaceDraft(plan)) return false;
   closePanel();
   return makeBranch(plan);
 }
@@ -464,7 +550,7 @@ function makeBranch(plan) {
   const prev = chatId;
   const c = H.branch(chat, plan.keep, plan.keep.length, tr("branch.title", "Branch of {title}", {title: H.chatTitle(chat, untitled())}));
   chats.push(c);
-  showChat(c);
+  showChat(c, true);
   if (plan.draft) fillBox(plan.draft);
   $("input").focus();
   toast("info", tr("branch.started", "Branch started"), tr("branch.startedText", "The chat you were in is unchanged, in the list on the left."), 8000,

@@ -352,6 +352,29 @@ HTTPServer(('127.0.0.1',int(sys.argv[1])),H).serve_forever()
             contain.assert_not_called()
             helper.unlink(); (helper.parent/'status.json').unlink(); helper.parent.rmdir()
 
+    def test_failed_update_handoff_keeps_only_an_untouched_ready_service(self):
+        self.app.backend_port = 8080
+        self.app.backend_model_id = 'active'
+        self.app.update.update(supported=True, state='ready', available=True)
+        for restore_id in (None, 'a' * 32):
+            for prior, code in (('ready', None), ('ready', 1), ('error', None)):
+                with (self.subTest(prior=prior, code=code, restore=bool(restore_id)),
+                      mock.patch.object(self.app, 'process') as backend,
+                      mock.patch.object(self.app, '_start_job', side_effect=lambda work: work()),
+                      mock.patch.object(ui, '_regular', side_effect=OSError('missing updater')),
+                      mock.patch('tools.portable_restore.read_receipt', side_effect=ValueError('invalid backup'))):
+                    backend.poll.return_value = code
+                    self.app.set_job(prior, 'fixture')
+                    self.app.begin_update(restore_id)
+                    snap = self.app.snapshot()
+                    ready = prior == 'ready' and code is None
+                    self.assertIn('invalid backup' if restore_id else 'missing updater', snap['job']['error'])
+                    self.assertEqual(snap['job']['state'], 'ready' if ready else 'error')
+                    self.assertEqual(bool(snap['chat_url']), ready)
+                    self.assertEqual(bool(snap['api_connection']), ready)
+                    backend.terminate.assert_not_called()
+                    self.assertFalse(self.app.closed.is_set())
+
     def test_update_helper_failure_keeps_launcher_and_running_backend(self):
         (self.root/'tools').mkdir()
         (self.root/'tools/gui_portable_update.ps1').write_text('# fixture helper')
@@ -427,6 +450,30 @@ HTTPServer(('127.0.0.1',int(sys.argv[1])),H).serve_forever()
     def test_empty_and_control_character_paths_are_rejected(self):
         for path in ('','   ','""','x\x00y','x\ny'):
             self.assertEqual(self.request('/api/check',{'path':path})[0],400)
+
+    def test_failed_install_and_thread_creation_keep_only_a_live_service_accessible(self):
+        self.app.backend_port = 8080
+        self.app.backend_model_id = 'still-serving'
+        for code in (None, 1):
+            for op in ('install', 'thread'):
+                with self.subTest(code=code, op=op), mock.patch.object(self.app, 'process') as backend:
+                    backend.poll.return_value = code
+                    self.app.set_job('preparing', 'install')
+                    if op == 'install':
+                        with mock.patch.object(self.app, '_log_path', side_effect=OSError('read-only')):
+                            self.app._install_engine([])
+                    else:
+                        with mock.patch.object(threading.Thread, 'start', side_effect=RuntimeError('no thread')), \
+                                self.assertRaises(ui.SetupError):
+                            self.app._start_job(lambda: None)
+                    snap = self.app.snapshot()
+                    self.assertTrue(snap['job']['error'])
+                    self.assertEqual(snap['job']['state'], 'ready' if code is None else 'error')
+                    self.assertEqual(bool(snap['chat_url']), code is None)
+                    self.assertEqual(bool(snap['api_connection']), code is None)
+                    if code is None:
+                        self.assertEqual(snap['api_connection']['model_id'], 'still-serving')
+                    backend.terminate.assert_not_called()
 
     def test_engine_only_job_cannot_reselect_a_previously_prepared_model(self):
         self.app.prepared_model = {'path':'old-model', 'family':'qwen'}
@@ -630,6 +677,59 @@ HTTPServer(('127.0.0.1',int(sys.argv[1])),H).serve_forever()
         self.assertEqual(status['job']['state'], 'idle')
         self.assertEqual(status['log_tail'], '')
 
+    def test_failed_live_switch_restores_target_profile_and_legacy_script(self):
+        from tools import portable_deepseek as ds
+        from tools.portable_shape_launch import TEMPORAL_MODEL
+        payload = self.payload()
+        old = self.root/'strata-active.json'
+        portable.save_json(old, dict(args=[], port=payload['port']))
+        portable.save_json(portable.STATE, dict(portable_config=old.name))
+        self.app.current_config = old
+        self.app.backend_port = payload['port']
+        self.app.model = {'family':'qwen'}
+        _, legacy, script = portable.legacy_profile_paths('qwen', 'IQ3_S')
+        ds_name = ds.profile_name(payload['path'], '1214', 'fixture-ds')
+        cases = [
+            (dict(family='qwen4-35b-a3b', api_model_id=TEMPORAL_MODEL, shape_engine=True),
+             self.root/('strata-' + TEMPORAL_MODEL + '.json'), None),
+            (dict(family='deepseek41', api_model_id='fixture-ds', ds_release='1214'), self.root/ds_name, None),
+            (dict(family='qwen', api_model_id='qwen-fixture', quantization='IQ3_S'), legacy, script)]
+        for summary, target, run_file in cases:
+            summary['path'] = payload['path']
+            for exists in (False, True):
+                with self.subTest(family=summary['family'], exists=exists):
+                    if exists:
+                        portable.save_json(target, dict(args=[], port=8123, marker='old B'))
+                        if run_file:
+                            run_file.write_bytes(b'old script')
+                            run_file.chmod(0o755)
+                    paths = [old, portable.STATE, target] + ([run_file] if run_file else [])
+                    def snapshot():
+                        return [(p.read_bytes(), p.stat().st_mode) if p.exists() else None for p in paths]
+                    original = snapshot()
+                    def imported():
+                        portable.save_json(target, dict(args=[], port=payload['port']))
+                        if run_file:
+                            run_file.write_bytes(b'new script')
+                        portable.save_json(portable.STATE, dict(portable_config=target.name))
+                        return 0
+                    def start(*, ready_notice=None):
+                        if self.app.current_config == target:
+                            raise ui.SetupError('fixture launch failure')
+                        self.assertEqual(self.app.current_config, old)
+                        self.app.set_job('ready', *ready_notice)
+                    process = mock.Mock()
+                    process.poll.return_value = None
+                    with (mock.patch.object(self.app, 'process', process),
+                          mock.patch.object(self.app, 'stop_backend', side_effect=lambda:setattr(self.app,'process',None)),
+                          mock.patch.object(self.app, '_spawn', return_value=mock.Mock(wait=imported)),
+                          mock.patch.object(self.app, '_start_backend', side_effect=start),
+                          mock.patch.object(ui, 'free_port', return_value=payload['port'])):
+                        self.app._configure_and_start(payload, summary)
+                    self.assertEqual(self.app.job['state'], 'ready')
+                    self.assertIn('fixture launch failure', self.app.job['error'])
+                    self.assertEqual(snapshot(), original)
+
     def test_eighth_audit_qwen4_launch_error_restores_old_profile_and_live_model(self):
         payload=self.payload()
         setup,created=self.fake_popen(backend_model_id='working-before-switch')
@@ -669,6 +769,55 @@ HTTPServer(('127.0.0.1',int(sys.argv[1])),H).serve_forever()
         self.assertTrue(current['running'])
         self.assertIn('服务未能启动',current['job']['error'])
         self.assertEqual(ui.json_reply(self.app.backend_port,'/health')['model'],'working-before-switch')
+
+    def test_port_taken_after_probe_retries_once_and_tolerates_partial_health(self):
+        payload = self.payload()
+        spawn, created = self.fake_popen()
+        ports = []
+        health = ui.json_reply
+        attempts = []
+        def reply(*args, **kwargs):
+            if len(ports) == 2 and not attempts:
+                attempts.append(True)
+                raise ui.HTTPException('incomplete health response')
+            return health(*args, **kwargs)
+        with socket.socket() as occupied:
+            def launch(cmd, **kwargs):
+                if 'import' not in cmd:
+                    ports.append(int(cmd[cmd.index('--port')+1]))
+                    if len(ports) == 1:
+                        # A different local application won the bind after the probe.
+                        occupied.bind(('127.0.0.1', ports[0]))
+                return spawn(cmd, **kwargs)
+            with (mock.patch.object(ui.subprocess, 'Popen', side_effect=launch),
+                  mock.patch.object(ui, 'json_reply', side_effect=reply)):
+                self.assertEqual(self.request('/api/import', payload)[0], 202)
+                self.assertEqual(self.wait_job(), 'ready', self.app.job)
+            self.assertEqual(len(ports), 2)
+            self.assertTrue(attempts)
+            self.assertNotEqual(ports[0], ports[1])
+            self.assertIsNotNone(created[1].poll())
+            self.assertEqual(self.app.backend_port, ports[1])
+            self.assertEqual(portable.read_config(self.app.current_config)['port'], ports[1])
+            self.assertIn(str(ports[1]), self.app.snapshot()['api_connection']['base_url'])
+            self.assertEqual(occupied.getsockname()[1], ports[0])
+
+    def test_port_retry_does_not_override_explicit_port_or_repeat_unrelated_errors(self):
+        from types import SimpleNamespace
+        payload = self.payload()
+        cfg = self.root/'strata-abc.json'
+        self.app.current_config = cfg
+        portable.save_json(cfg, dict(args=[],port=payload['port']))
+        portable.save_json(portable.STATE, dict(portable_data_dir=payload['path'],portable_config=cfg.name,
+                                               portable_fingerprint=self.fingerprint))
+        for strict, failure, count in [(True, ui._PortInUse, 1), (False, ui._PortInUse, 2),
+                                       (False, ui.SetupError, 1)]:
+            with self.subTest(strict=strict, failure=failure):
+                self.app.options = SimpleNamespace(port=payload['port'] if strict else None)
+                with mock.patch.object(self.app, '_launch_backend', side_effect=failure('fixture')) as launch:
+                    with self.assertRaises(failure):
+                        self.app._start_backend()
+                self.assertEqual(launch.call_count, count)
 
     def test_switch_reports_actual_api_port_when_windows_retains_old_port(self):
         payload = self.payload()

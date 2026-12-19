@@ -228,9 +228,12 @@ def validate_state(state, plan):
             raise ValueError('Original-frame checkpoint differs from its source index')
     if state.get('phase', 'observe') not in ('observe', 'merge', 'fusion', 'complete'):
         raise ValueError('Invalid video checkpoint phase')
+    if ((state.get('phase') == 'observe' or len(notes) != len(plan['segments']))
+            and ('evidence' in state or 'fusion' in state)):
+        raise ValueError('Observation progress cannot contain a final summary or dialogue fusion')
     if state.get('phase') in ('merge', 'fusion', 'complete') and len(notes) != len(plan['segments']):
         raise ValueError('An incomplete video cannot be marked complete')
-    if state.get('phase')=='complete' and not isinstance(state.get('evidence'),str):
+    if state.get('phase')=='complete' and not (isinstance(state.get('evidence'),str) and state['evidence'].strip()):
         raise ValueError('Completed video task lacks its evidence text')
     for field in ('evidence', 'memory'):
         if field in state and (not isinstance(state[field], str) or len(state[field]) > 16000):
@@ -259,9 +262,13 @@ def validate_state(state, plan):
             raise ValueError('Invalid audio fusion reduction')
     if 'merge_state' in state:
         value=state['merge_state']
-        if (not isinstance(value,dict) or set(value)!={'round','records','next'} or type(value['round']) is not int
+        if (state.get('phase') not in ('merge','fusion','complete') or not isinstance(value,dict)
+                or set(value)-{'paired'}!={'round','records','next'} or type(value['round']) is not int
                 or not 0<=value['round']<=10 or any(not isinstance(value[k],list) or len(value[k])>512
-                    or any(not isinstance(text,str) or not text.strip() or len(text)>6200 for text in value[k]) for k in ('records','next'))):
+                    or any(not isinstance(text,str) or not text.strip() or len(text)>6200 for text in value[k]) for k in ('records','next'))
+                or not 1<=len(value['records'])<=len(notes) or len(value['next'])>len(value['records'])
+                or ('paired' in value and (value['paired'] is not True or value['round']==0
+                    or len(value['next'])>(len(value['records'])+1)//2))):
             raise ValueError('Invalid hierarchical merge progress')
 
 
@@ -519,6 +526,25 @@ class VideoStore:
                 raise ValueError('Committed speech evidence cannot be rewritten')
             if previous.get('phase') == 'complete' and state != previous:
                 raise ValueError('Completed video evidence cannot be rewritten')
+            if previous.get('phase')=='merge' and state.get('phase')!='complete':
+                if (state.get('phase') not in ('merge','fusion') or
+                        ('evidence' in previous and state.get('evidence')!=previous['evidence'])):
+                    raise ValueError('Committed video merge evidence cannot be rewritten')
+                old_merge=previous.get('merge_state')
+                if old_merge and state['phase']=='merge':
+                    new_merge=state.get('merge_state',{})
+                    accepted=old_merge['next']
+                    if new_merge.get('round')==old_merge['round']:
+                        valid=(new_merge['records']==old_merge['records']
+                               and new_merge['next'][:len(accepted)]==accepted
+                               and (not accepted or new_merge.get('paired')==old_merge.get('paired')))
+                    elif new_merge.get('round')==old_merge['round']+1:
+                        valid=(new_merge['records']==accepted and not new_merge['next']
+                               and (not old_merge.get('paired') or len(accepted)==(len(old_merge['records'])+1)//2))
+                    else:
+                        valid=False
+                    if not valid:
+                        raise ValueError('Committed video merge progress cannot be rewritten')
             if previous.get('phase')=='fusion' and state.get('phase')!='complete':
                 raw=previous.get('fusion',[])
                 if (state.get('phase')!='fusion' or state.get('evidence')!=previous.get('evidence')

@@ -397,7 +397,10 @@ def sample_video(source, *, start_s=0.0, end_s=None, sampling_fps=1.0,
                 if stream.start_time is None and decoded == 1:
                     origin = pts
                 media_time = pts - origin
-                if media_time >= stop:
+                # Non-source selection allows 1 ns at the next target (including
+                # its start). Use the same tolerance at this exclusive end so
+                # a shared PTS never belongs to both windows. Index mode is exact.
+                if media_time >= stop or (not source_mode and media_time > start_s and media_time + 1e-9 >= stop):
                     ended = True
                     break
                 if last_pts is not None and pts <= last_pts:

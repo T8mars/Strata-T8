@@ -118,10 +118,25 @@ class Boundaries(unittest.TestCase):
             service.engine.unload.assert_not_called()
             self.assertTrue(service.fifo.acquire(blocking=False));service.fifo.release()
 
+    def test_adjacent_windows_do_not_duplicate_a_boundary_cue(self):
+        data = {'contract_version':1, 'timeline':'input', 'status':'complete',
+                'cues':[{'id':'s1','start_s':1.2,'end_s':1.5,'text':'hello'}]}
+        edge = .4 + 16/20
+        self.assertEqual(contract.relevant(data, .4, edge)['cues'], [])
+        self.assertEqual(len(contract.relevant(data, edge, 2)['cues']), 1)
+        self.assertEqual(len(contract.relevant(data, .4, edge + .00001)['cues']), 1)
+
     def test_imported_confucius_review_status_and_ownership_are_preserved(self):
         raw={'status':'requires_review','audio_samples_16k':32000,'text':'hello',
              'segments':[{'start_sample':0,'end_sample':16000,'speech_start_sample':4000,'speech_end_sample':12000,'text':'hello'}]}
-        self.assertTrue(contract.from_confucius(raw)['cues'][0]['requires_review'])
+        imported = contract.from_confucius(raw)
+        self.assertTrue(imported['cues'][0]['requires_review'])
+        self.assertTrue(imported['requires_review'])
+        raw['status'] = 'completed'
+        raw['segments'][0].update(timing_method='vad_segment', requires_review=True)
+        self.assertTrue(contract.from_confucius(raw)['requires_review'])
+        raw['segments'][0]['requires_review'] = False
+        self.assertFalse(contract.from_confucius(raw).get('requires_review'))
         raw['segments'][0]['speech_end_sample']=20000
         with self.assertRaisesRegex(ValueError,'interval'):contract.from_confucius(raw)
         with self.assertRaises(ValueError):contract.subtitle_text('1\n00:00:65,000 --> 00:02:00,000\ninvalid')

@@ -23,11 +23,27 @@ const cases = {
     assert.equal(H.chatTitle({title: "", messages: [user("x".repeat(100))]}).length, H.TITLE_MAX);
     assert.equal(H.chatTitle({title: "", messages: []}), "New chat");
     assert.equal(H.chatTitle({title: "", messages: []}, "Neuer Chat"), "Neuer Chat", "the caller's word for an unnamed chat");
-    const now = Date.UTC(2026, 9, 26, 12), day = 86400000;
+    const now = new Date(2026, 9, 26, 12).getTime(), day = 86400000;
     const keys = [0, 0.4, 1.5, 5, 20, 40].map((d) => H.groupKey(now - d * day, now));
     assert.deepEqual(keys, ["today", "today", "yesterday", "week", "month", "older"]);
     const a = H.newChat(1, 0.5), b = H.newChat(2, 0.5);
     assert.notEqual(a.id, b.id); assert.deepEqual(a.messages, []);
+  },
+  group_by_calendar_date_even_at_midnight() {
+    const now = new Date(2026, 0, 1, 0, 2).getTime();
+    assert.equal(H.groupKey(new Date(2025, 11, 31, 23, 59).getTime(), now), "yesterday");
+    assert.equal(H.groupKey(new Date(2025, 11, 30, 23, 59).getTime(), now), "week");
+    assert.equal(H.groupKey(now + 60000, now), "today");
+  },
+  async branch_preserves_video_bytes_but_never_saves_them() {
+    const video = {name: "clip.mp4", file: new Blob(["video bytes"]), analysis: {notes: ["original"]}};
+    const original = {id: "source", messages: [user("clip", {videos: [video]})]};
+    const branch = H.branch(original, original.messages, 1, "copy");
+    const attachment = branch.messages[0].videos[0];
+    assert.equal(await attachment.file.text(), "video bytes");
+    attachment.analysis.notes.push("edited");
+    assert.deepEqual(video.analysis.notes, ["original"]);
+    assert.equal(H.cleanChat(branch).messages[0].videos[0].file, undefined);
   },
   filter_searches_titles_and_text() {
     const chats = [{id: "a", title: "the garden", time: 3, messages: [user("watering the tomatoes")]},
@@ -173,6 +189,37 @@ Object.assign(cases, {
     assert.equal(a.idb.records.c1.title, "renamed"); assert.ok(a.idb.records.c0, "the other record is not rewritten");
     a.store.remove("c0"); await wait();
     assert.ok(!("c0" in a.idb.records));
+  },
+  async store_handles_synchronous_failure_and_notifies_once() {
+    const warnings = [];
+    const idb = makeIdb();
+    const open = idb.open;
+    let count = 0;
+    idb.open = () => {
+      count++;
+      const req = open();
+      req.result.transaction = () => { throw new Error("closed"); };
+      return req;
+    };
+    const store = createChatStore({indexedDB: idb, onProblem: (kind) => warnings.push(kind)});
+    await Promise.all([store.start(), store.start()]);
+    assert.equal(count, 1);
+    store.put(chat("c"));
+    store.remove("c");
+    assert.deepEqual(await store.all(), []);
+    assert.deepEqual(warnings, ["failed"]);
+    assert.equal(store.usable, false);
+  },
+  async quota_error_still_allows_removing_a_record() {
+    const hooks = {quota: true}, a = mk(hooks, {old: chat("old")});
+    await a.store.start();
+    a.store.put(chat("new"));
+    await wait();
+    hooks.quota = false;
+    a.store.remove("old");
+    await wait();
+    assert.deepEqual(await a.store.all(), []);
+    assert.deepEqual(a.problems, ["quota"]);
   },
   async store_private_mode_is_memory_only_and_says_so_once() {
     const a = mk({throws: true});

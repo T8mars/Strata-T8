@@ -1,7 +1,7 @@
 """Optional owned ASR jobs with bounded cancellation, caching and process cleanup."""
 from __future__ import annotations
 import base64
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, ExitStack
 import hashlib
 import io
 import json
@@ -25,7 +25,12 @@ def resource_lease(identity='cpu'):
     base = Path(os.environ.get('LOCALAPPDATA', tempfile.gettempdir()))/'Strata/asr-leases'
     base.mkdir(parents=True,exist_ok=True)
     with (base/(hashlib.sha256(identity.encode()).hexdigest()+'.lock')).open('a+b') as stream:
-        stream.seek(0); stream.write(b'0'); stream.flush(); stream.seek(0)
+        # Append mode always writes at EOF, even after seek(0). A lease uses
+        # only the first byte, so do not append another byte on every use.
+        if stream.seek(0, os.SEEK_END) == 0:
+            stream.write(b'0')
+            stream.flush()
+        stream.seek(0)
         try:
             if os.name=='nt':
                 import msvcrt
@@ -78,6 +83,7 @@ class AsrManager:
         if not self.lock.acquire(blocking=False):
             raise RuntimeError('An ASR task is already running')
         try:
+            check(cancel)
             settings = config.load(self.root)
             options = dict(options or {})
             settings = config.validate({**settings, **{key:options[key] for key in ('audio_track','channel','language','context','offset_ms') if key in options}})
@@ -98,6 +104,7 @@ class AsrManager:
             if extracted['status'] in ('no_track','silence'):
                 result = transcript({'contract_version':1,'timeline':'input','status':extracted['status'],
                                      'source':'confucius','cues':[],'timing_precision':'segment','audio':details})
+                check(cancel)
                 self.update(phase='completed',status=result['status'])
                 return result
             available = config.availability(self.root,settings)
@@ -127,11 +134,16 @@ class AsrManager:
             python, build = config.runtime_paths(self.root,settings['device'])
             vad = config.vad_path(self.root, settings)
             self.update(phase='loading',cached=False)
-            scope = gpu_scope() if settings['device']=='cuda' and gpu_scope is not None else nullcontext()
             if settings['device']=='cuda' and gpu_scope is None:
                 raise RuntimeError('CUDA ASR requires an owned Strata GPU handoff; use CPU or the managed API')
-            with resource_lease('asr-'+settings['device']), scope, tempfile.TemporaryDirectory(prefix='strata-asr-') as temp:
+            with resource_lease('asr-'+settings['device']), ExitStack() as stack:
+                # Entering the GPU scope unloads the chat engine and reader.
+                # A cancellation while acquiring the lease must not evict either.
                 check(cancel)
+                if settings['device'] == 'cuda':
+                    stack.enter_context(gpu_scope())
+                    check(cancel)
+                temp = stack.enter_context(tempfile.TemporaryDirectory(prefix='strata-asr-'))
                 import numpy as np
                 directory = Path(temp)
                 np.save(directory/'audio.npy',extracted['pcm'],allow_pickle=False)
@@ -139,13 +151,14 @@ class AsrManager:
                        'result':str(directory/'result.json'),'progress':str(directory/'progress.json')}
                 atomic_json(directory/'job.json',job)
                 with (directory/'worker.log').open('wb') as log:
+                    check(cancel)
                     process = subprocess.Popen([str(python),'-I','-X','utf8',str(self.root/'serve/asr/worker.py'),str(directory/'job.json')],
                         cwd=self.root,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,
                         env=quiet_crash_env({key:value for key,value in os.environ.items() if key not in ('PYTHONPATH','PYTHONHOME')}),
                         creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
                     from serve.winjob import contain
-                    contain(process)
                     try:
+                        contain(process)
                         deadline = time.monotonic()+max(180, (extracted['window_end_s']-extracted['window_start_s'])*60)
                         while process.poll() is None:
                             check(cancel)
@@ -177,9 +190,17 @@ class AsrManager:
             if result['status'] in ('complete','no_speech'):
                 try:
                     cache.parent.mkdir(exist_ok=True)
-                    atomic_json(cache,result)
+                    def publish(temporary, destination):
+                        # Writing a long transcript can outlast a Stop request.
+                        # Do not replace an existing cache after cancellation.
+                        check(cancel)
+                        os.replace(temporary, destination)
+                    atomic_json(cache,result,replace=publish)
+                except InterruptedError:
+                    raise
                 except OSError:
                     pass  # Still return the completed dialogue if the cache cannot be published.
+            check(cancel)
             self.update(phase='completed',status=result['status'])
             return result
         except BaseException as error:

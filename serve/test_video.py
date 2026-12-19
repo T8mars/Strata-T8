@@ -604,6 +604,30 @@ class VideoEncoderProcesses(unittest.TestCase):
             obj.restart()
         self.assertIsNone(obj.proc)
 
+    def test_sqv1_flag_and_reader_handshake_are_not_geniv(self):
+        cfg = dict(exe='reader', mmproj='proj', model='trunk', native_video=True, qwen4_temporal=True)
+        self.assertIn('--qwen4-video', Vision.reader_args(cfg))
+        self.assertNotIn('--video', Vision.reader_args(cfg))
+        self.assertIn('--qwen4-video', engine_args({'args':['--vision'], 'vision':cfg}))
+        for line in ('READY 2048 qwen4_temporal=1 sqv=1', 'READY 2560 video=1 encv=1',
+                     'READY 2048 sqv=1', 'READY 2048 qwen4_temporal=1 sqv=0', 'READY 2560 qwen4_temporal=1 sqv=1'):
+            with self.subTest(line=line):
+                obj = Vision(cfg, lazy=True)
+                self.addCleanup(shutil.rmtree, obj.dir, True)
+                self.addCleanup(obj.close, True)
+                code = f'import sys; print({line!r},flush=True); sys.stdin.readline()'
+                obj.spawn = ([sys.executable, '-u', '-c', code], None, None)
+                if line == 'READY 2048 qwen4_temporal=1 sqv=1':
+                    obj.restart()
+                    self.assertTrue(obj.qwen4_temporal)
+                    self.assertFalse(obj.native_video)
+                    obj.unload()
+                else:
+                    with self.assertRaisesRegex(ValueError, 'SQV1'):
+                        obj.restart()
+                self.assertFalse(obj.qwen4_temporal)
+                self.assertIsNone(obj.proc)
+
     def test_native_ready_magic_and_width_are_validated(self):
         for ready in ('READYX 2560 video=1 encv=1', 'READY 1 video=1 encv=1',
                       'READY 2560 video=1 encv=0'):

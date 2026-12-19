@@ -67,10 +67,13 @@ def relevant(value, start_s, end_s, *, selected_start_s=0):
     if end_s <= start_s:
         raise ValueError('Expected a nonempty speech evidence window')
     origin = number(selected_start_s, 'selected start') if value['timeline'] == 'selected_window' else 0
+    def before(a, b):
+        # Same half-open cue boundaries as the web analysis, including offsets.
+        return b - a > 4 * math.ulp(1.0) * max(abs(a), abs(b))
     found = []
     for cue in value['cues']:
         start, end = cue['start_s'] + origin, cue['end_s'] + origin
-        if start < end_s and end > start_s:
+        if before(start, end_s) and before(start_s, end):
             found.append({**cue, 'start_s':start, 'end_s':end,
                           'overlap_start_s':max(start, start_s), 'overlap_end_s':min(end, end_s)})
     return {'status':value['status'], 'timing_precision':value.get('timing_precision', 'segment'),
@@ -92,6 +95,8 @@ def shift_timeline(value, offset_s):
         clipped += int(start != bounded_start or end != bounded_end)
         cues.append({**cue, 'start_s':bounded_start, 'end_s':bounded_end})
     projected = transcript({**value, 'cues':cues})
+    if dropped and not cues and projected['status'] == 'complete':
+        projected['status'] = 'no_speech'
     if clipped or dropped:
         projected['time_correction'] = {'clipped_cues':clipped, 'dropped_cues':dropped}
         projected['requires_review'] = True
@@ -142,6 +147,9 @@ def from_confucius(value, *, origin_s=0, timeline='input'):
     partial = value.get('truncated') is True or value.get('status') == 'truncated'
     result = transcript({'contract_version':VERSION, 'timeline':timeline, 'status':'partial' if partial else 'complete' if cues else 'no_speech',
                          'timing_precision':'segment', 'source':'confucius', 'cues':cues})
+    if (value.get('status') == 'requires_review' or value.get('requires_review') is True
+            or any(cue['requires_review'] for cue in cues)):
+        result['requires_review'] = True
     return shift_timeline(result, origin_s)
 
 
@@ -150,6 +158,7 @@ def subtitle_text(value, *, offset_s=0, timeline='input'):
     if not isinstance(value, str) or len(value.encode('utf-8')) > MAX_BYTES:
         raise ValueError('Subtitle exceeds 2 MiB')
     stamp = r'(\d{1,2}:)?\d{2}:\d{2}[.,]\d{3}'
+    timing_line = re.compile(rf'\s*({stamp})\s*-->\s*({stamp})(?:\s+[^\n]*)?')
     def seconds(text):
         parts = text.replace(',', '.').split(':')
         if float(parts[-1]) >= 60 or int(parts[-2]) >= 60:
@@ -165,9 +174,11 @@ def subtitle_text(value, *, offset_s=0, timeline='input'):
             if block.strip():
                 raise ValueError('Subtitle block lacks an explicit time range')
             continue
-        match = re.fullmatch(rf'\s*({stamp})\s*-->\s*({stamp})(?:\s+[^\n]*)?', lines[timing])
+        match = timing_line.fullmatch(lines[timing])
         if not match:
             raise ValueError('Invalid SRT/VTT timestamp')
+        if any(timing_line.fullmatch(line) for line in lines[timing+1:]):
+            raise ValueError('Separate SRT/VTT cues with a blank line')
         text = '\n'.join(lines[timing+1:]).strip()
         if text:
             start, end = seconds(match[1]), seconds(match[3])

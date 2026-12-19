@@ -388,6 +388,8 @@ def matches_config(model, cfg):
     if retired_speed(args):
         return False
     speed = saved_speed(args)
+    if profile_conflict(args, speed):
+        return False
     if speed == 'quality':
         if (not turbo_capable(model) or not valid_local_args(args, speed)
                 or not cfg.get('cwd') or Path(cfg.get('exe') or '') != Path(cfg['cwd']) / SPRINT_ENGINE):
@@ -531,7 +533,7 @@ def valid_local_args(args, speed):
     profile = QUALITY_PROFILE
     required = {'--expert-profile':profile, '--vision':'off', '--experts':str(SPEEDS[speed][0]), '--dspark':'on'}
     flags = [item.split('=', 1)[0] for item in args]
-    return (args.count('--t8-' + speed) == 1 and '--profile-readonly' in args
+    return (args.count('--t8-' + speed) == 1 and flags.count('--profile-readonly') == 1 and '--profile-readonly' in args
             and flags.count('--t8-quality') + flags.count('--t8-sprint') == 1
             and _option(args, '--parallel') in (None, '1') and ',' not in (_option(args, '--gpus') or '')
             and all(flags.count(k) == 1 and _option(args, k) == v for k, v in required.items()))
@@ -568,6 +570,8 @@ def check_saved_speed(portable, cfg):
     speed = saved_speed(cfg.get('args', []))
     if retired_speed(cfg.get('args', [])):
         raise RuntimeError('旧档位已移除，请重新保存模型设置。')
+    if profile_conflict(cfg.get('args', []), speed):
+        raise RuntimeError('专家配置与推理档位不一致，请重新保存模型设置。')
     if speed in REDUCED_MODES:
         check_turbo_profile(portable.ROOT)
     if speed in REDUCED_MODES and not valid_reduced_mode(cfg, speed, portable.ROOT):
@@ -603,6 +607,11 @@ def _option(args, name):
     return None
 
 
+def vision_enabled(args):
+    # Match the launcher's last-value rule for both --vision=on and --vision on.
+    return _option(args, '--vision') == 'on'
+
+
 def retired_speed(args):
     # Inspect every occurrence, not just the last. Old profiles may use --experts=2.
     for i, arg in enumerate(args):
@@ -631,6 +640,22 @@ def upgrade_retired(cfg, root):
     if not engine.is_file():
         raise RuntimeError('缺少 DeepSeek 标准引擎，请检查本地文件。')
     return dict(cfg, args=args, exe=str(engine), lib_dirs=[str(engine.parent)])
+
+
+def profile_conflict(args, speed):
+    """A later override must not make bundled T8 profile flags look like stock mode."""
+    if speed in PROFILE_MODES:
+        return False  # These modes already validate every required flag and its count.
+    for i, arg in enumerate(args):
+        key, sep, value = arg.partition('=')
+        if key == '--t8-quality':
+            return True
+        if key == '--expert-profile':
+            if not sep and i + 1 < len(args):
+                value = args[i + 1]
+            if value in (TURBO_PROFILE, QUALITY_PROFILE):
+                return True
+    return False
 
 
 def saved_speed(args):
@@ -673,6 +698,14 @@ def _speed_profile(args, speed, root):
             args.append('--profile-readonly')
 
 
+def profile_name(directory, release, model_name):
+    key = os.path.normcase(str(Path(directory).resolve()))
+    if release == '1214':
+        key += ':' + model_name
+    identity = hashlib.sha256(key.encode('utf-8')).hexdigest()[:12]
+    return f'strata-deepseek41-{identity}.json'
+
+
 def build_config(portable, directory, context=None, backend=None, vision=None, port=None, native_video=None, speed=None):
     """Build a validated profile without changing the web installation's files."""
     directory = selected_root(directory)
@@ -693,10 +726,7 @@ def build_config(portable, directory, context=None, backend=None, vision=None, p
         raise RuntimeError('DSpark requires a matching prepared drafter for this model')
     if speed in PROFILE_MODES and not turbo_capable(model):
         raise RuntimeError('加速档仅适用于带 DSpark 的 OpenUncensored 1214。')
-    key=os.path.normcase(str(Path(directory).resolve()))
-    if model.get('ds_release')=='1214':key+=':'+model['model_name']
-    identity=hashlib.sha256(key.encode('utf-8')).hexdigest()[:12]
-    cfg_path = portable.ROOT/f'strata-deepseek41-{identity}.json'
+    cfg_path = portable.ROOT / profile_name(directory, model.get('ds_release'), model.get('model_name'))
     if cfg_path.is_symlink():
         raise RuntimeError('Linked DeepSeek configuration is not supported')
     engine = portable.ROOT/'engine-dsv41/strata-dsv41.exe'
@@ -741,9 +771,8 @@ def build_config(portable, directory, context=None, backend=None, vision=None, p
     if speed is None and retired_speed(args):
         speed = 'full'
     previous_speed = saved_speed(args)
-    if vision is None and model['vision_available']:
-        if any(v=='--vision=on' or (v=='--vision' and args[i+1:i+2]==['on']) for i,v in enumerate(args)):
-            vision='gpu'
+    if vision is None and model['vision_available'] and vision_enabled(args):
+        vision = 'gpu'
     option('--vision','on' if vision == 'gpu' and model['vision_available'] else 'off')
     if vision == 'gpu' and model['vision_available']:
         option('--reserve-mib',900,only_missing=True)

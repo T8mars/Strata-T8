@@ -47,6 +47,7 @@ const store = {get: (_k, d) => d};
 const settings = {chatList: false};
 const urlLang = null;
 const tab = "chat";
+function t8Labels() {}                    // Presentation hook, like renderEmptyChat below.
 function renderEmptyChat() {}
 function initChats() {}
 async function setChatList() {}

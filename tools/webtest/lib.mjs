@@ -65,9 +65,17 @@ export function runner(title) {
       let failed = 0;
       for (const [name, fn] of tests) {
         if (only && !name.includes(only)) continue;
+        // openPage creates an isolated context. Closing a page alone leaves
+        // that context (and its storage) alive for the rest of the suite.
+        const existing = new Set(ctx.browser?.browserContexts() || []);
         const t = Date.now();
         try { await fn(ctx); console.log(`ok   ${name} (${Date.now() - t} ms)`); }
         catch (e) { failed++; console.log(`FAIL ${name}\n     ${String(e.stack || e).split("\n").slice(0, 6).join("\n     ")}`); }
+        finally {
+          for (const context of ctx.browser?.browserContexts() || []) {
+            if (!existing.has(context)) await context.close();
+          }
+        }
       }
       await ctx.close();
       console.log(failed ? `${title}: ${failed} failed` : `${title}: all passed`);

@@ -202,6 +202,11 @@ main { flex: 1; min-height: 0; display: flex; }
                                    box-shadow: var(--st-sh-card); }
 .drawer-actions { display: grid; grid-template-columns: 1fr 1fr; gap: var(--st-s-3); margin-top: var(--st-s-2); }
 .st-toast { animation: toast-in 180ms var(--st-ease); }
+/* A save warning must not cover Apply when the user retries. */
+.st-drawer[data-open="true"] ~ .st-toasts { right: 380px; }
+@media (max-width: 840px) {
+  .st-drawer[data-open="true"] ~ .st-toasts { right: 16px; left: 16px; bottom: 96px; }
+}
 @keyframes toast-in { from { opacity: 0; transform: translateY(6px); } }
 
 /* ---------------------------------------------------------------- narrow screens */

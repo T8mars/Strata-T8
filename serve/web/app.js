@@ -43,7 +43,18 @@ async function copyText(text, btn) {
     await navigator.clipboard.writeText(text);
   } catch (e) {                                   // http on another host: no async clipboard
     const ta = document.createElement("textarea");
-    ta.value = text; document.body.appendChild(ta); ta.select(); document.execCommand("copy"); ta.remove();
+    let copied = false;
+    try {
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      copied = document.execCommand("copy");
+    } catch { /* Some browsers also block the fallback. */ }
+    finally { ta.remove(); }
+    if (!copied) {
+      toast("warn", t8Text("复制失败，请手动选择并复制。", "Copy failed. Select and copy manually."));
+      return false;
+    }
   }
   if (btn) {
     const use = btn.querySelector("use");
@@ -1151,7 +1162,9 @@ $("chat").addEventListener("toggle", (e) => {
 
 function apiMessages() {
   const out = [];
-  for (const m of messages) {
+  for (const [index, m] of messages.entries()) {
+    // Unsubmitted speech failures stay visible here, not in a later model request.
+    if (m.speechPending || (m.role === "assistant" && messages[index - 1]?.speechPending)) continue;
     if (m.role === "user") {
       const imgs = (m.images || []).filter((i) => i.url);
       const videos = (m.videos || []).filter((v) => v.part && !v.plan).map((v) => v.part);
@@ -1205,7 +1218,7 @@ function busyHint() {
 const parksWhileBusy = () => settings.whileBusy === "queue" || settings.whileBusy === "interject";
 function setBusy(on) {
   $("stop-btn").hidden = !on;
-  $("send-btn").disabled = (on && !parksWhileBusy()) || !!panel;
+  $("send-btn").disabled = $("composer")?.ariaBusy === "true" || (on && !parksWhileBusy()) || !!panel;
   $("input").disabled = !!panel;
   $("composer-hint").textContent = panel ? tr("composer.finishOpen", "Save or cancel what is open above to continue")
                                          : on ? busyHint() : tr("composer.newline", "Shift+Enter: new line");
@@ -1248,7 +1261,7 @@ function renderPending() {
     el.querySelector("[data-pending-back]").onclick = releasePending;
     $("composer").before(el);
   }
-  const quote = (pending.text || (pending.files[0] || pending.images[0] || {}).name || "").replace(/\s+/g, " ").slice(0, 70);
+  const quote = (pending.text || (pending.files[0] || pending.images[0] || pending.videos?.[0] || {}).name || "").replace(/\s+/g, " ").slice(0, 70);
   const text = !busy ? tr("pending.ready", "Not sent yet: “{text}”", {text: quote})
     : pending.mode === "queue" ? tr("pending.queued", "Sends when this answer is done: “{text}”", {text: quote})
     : busy.cutAfterTool ? tr("pending.afterTool", "Waiting for the tool to finish, then sending: “{text}”", {text: quote})
@@ -1272,6 +1285,8 @@ function releasePending() {
   if (!pending) return;
   const p = pending;
   pending = null;
+  // The cut belongs to the interjection, not to the running tool.
+  if (busy?.cutAfterTool && !busy.cut) busy.cutAfterTool = false;
   if (!$("input").value.trim()) $("input").value = p.text;
   else $("input").value = `${p.text}\n\n${$("input").value}`;
   attachments = [...p.images, ...(p.videos || []), ...p.files, ...attachments];
@@ -1292,34 +1307,66 @@ function settlePending(cut, finished) {
 // the message box (or a parked message, `payload`) becomes a user turn and a reply is asked for
 async function send(payload) {
   const own = !payload;
+  if (own && $("composer")?.ariaBusy === "true") {
+    $("composer-hint").textContent = t8Text("正在加载对话，请稍后发送。", "Loading chat. Please wait to send.");
+    return;
+  }
   const p = payload || {text: $("input").value.trim(), images: attachments.filter((a) => a.kind === "image"), videos: attachments.filter((a) => a.kind === "video"),
                         files: attachments.filter((a) => a.kind === "file")};
   p.videos = p.videos || [];
+  if (own && !busy && pending) {
+    toast("warn", tr("hist.pendingFirst", "A message is waiting"), tr("hist.pendingFirstText", "Send it or take it back first."));
+    return;
+  }
+  if (own && attachments.some(a => a.kind === 'file_pending' || a.kind === 'file_error')) {
+    const failed = attachments.some(a => a.kind === 'file_error');
+    toast(failed ? 'warn' : 'info', failed ? t8Text('请移除读取失败的附件后重试。','Remove the unreadable attachment and try again.')
+                                         : t8Text('附件读取中，请稍后发送。','Wait for attachments to finish loading.'));
+    return;
+  }
   if (own && videoUploadError) { toast('warn', '视频尚未上传成功', '请重新上传视频，或移除失败的附件后再发送。'); return; }
   if (own && attachments.some(a => a.kind === 'video_pending')) { toast('info', 'Video sampling in progress', 'Wait for sampling to finish or remove the video to cancel.'); return; }
   if (!p.text && !p.images.length && !p.videos.length && !p.files.length) return;
   if (panel) return;                                  // something is open above (an edit): finish it first
+  if (p.videos.length > 1) { toast('warn', 'One video per message', 'Send each video separately.'); return; }
   if (busy) {
-    if (p.videos.some(videoParametersChanged)) { toast('warn', '视频需要重新采样', '请等待当前回复完成后，按新参数重新采样视频。'); return; }
-    park(p, own); return;
+    // Preparation owns the draft until the sampler commits or rolls back.
+    if (!busy.msg) return;
+    try {
+      if (p.videos.some(videoParametersChanged)) {
+        toast('warn', '视频需要重新采样', '请等待当前回复完成后，按新参数重新采样视频。'); return;
+      }
+    } catch (error) { toast('warn', '视频参数未准备完成', error.message); return; }
+  } else if (own && p.videos.length) {
+    const preparation = new AbortController();
+    const others = attachments.filter(a => a.kind !== 'video');
+    busy = {controller:preparation, msg:null};
+    setBusy(true); updateVideoSampling();
+    try { await synchronizePendingVideo(preparation.signal); }
+    catch (error) {
+      if (error.name !== 'AbortError') toast('warn', '视频参数未准备完成', error.message);
+      return;
+    } finally { busy=null; setBusy(false); updateVideoSampling(); }
+    const current = attachments.filter(a => a.kind !== 'video');
+    const videos = attachments.filter(a => a.kind === 'video');
+    if (preparation.signal.aborted) return;
+    if ($("input").value.trim() !== p.text || others.length !== current.length ||
+        current.some((a,i) => a !== others[i]) || videos.length !== 1 ||
+        (videos[0] !== p.videos[0] && videos[0].file !== p.videos[0].file)) {
+      toast('info', t8Text('采样期间草稿已修改，请确认后重新发送。','Draft changed during sampling. Review it and send again.'));
+      return;
+    }
+    p.videos = videos;
   }
-  if (own && attachments.some((a) => a.kind === 'video_pending')) {
-    toast('info', 'Video sampling in progress', 'Wait for sampling to finish or remove the video to cancel.');
-    return;
-  }
-  if (own && videoUploadError) { toast('warn', '视频尚未上传成功', '请重新上传视频，或移除失败的附件后再发送。'); return; }
-  if (own) {
-  const preparation = new AbortController();
-  busy = {controller:preparation, msg:null};
-  setBusy(true); updateVideoSampling();
-  try { await synchronizePendingVideo(preparation.signal); }
-  catch (error) {
-    if (error.name !== 'AbortError') toast('warn', '视频参数未准备完成', error.message);
-    return;
-  } finally { busy=null; setBusy(false); updateVideoSampling(); }
-  p.videos = attachments.filter(a => a.kind === "video");
-  }
+  // A rejected combination must not clear the composer or stop the current reply.
   if (p.videos.some(v => v.plan) && p.images.length) { toast("warn", "请单独分析视频", "全程分段分析请只附一个视频。"); return; }
+  if (p.videos[0]?.task && userText(p) !== p.videos[0].task.config.question) {
+    toast('warn', t8Text('已保留草稿和附件', 'Draft and attachments kept'),
+      t8Text('恢复任务需使用原问题。请撤销问题或附件更改，或重新上传视频创建新任务。',
+        'Resume requires the original question. Undo the changes or upload the video again for a new task.'));
+    return;
+  }
+  if (busy) { park(p, own); return; }
   clearUndo();
   messages.push({role: "user", text: p.text, images: p.images, videos: p.videos, files: p.files, time: Date.now()});
   if (own) {
@@ -1362,11 +1409,12 @@ async function generateReply(newTurn = false) {
   if (settings.mcp !== false && mcpInfo.tools > 0) body.strata_mcp = true;   // this server may run MCP tools for it
 
   let firstAt = null, thinkStart = null, usage = null, frame = 0;
-  let videoAnswerFailed = false;
+  let videoAnswerFailed = false, interruptionDetail = '';
+  let reader;
   const paint = () => { frame = 0; updateAssistant(el, m, true); scrollDown(); };
   try {
     const speechVideo = messages[messages.length-2].videos?.[0];
-    if(newTurn && denseVideo)denseVideo.save_progress=!!$('video-save-progress')?.checked;
+    if(newTurn && denseVideo && !denseVideo.task)denseVideo.save_progress=!!$('video-save-progress')?.checked;
     const savedTask=speechVideo?.task;
     // A regeneration belongs to the old question, not to the current draft's
     // transcript or ASR switches. The old evidence is already in the message.
@@ -1377,14 +1425,17 @@ async function generateReply(newTurn = false) {
       delete speechVideo.speech; delete messages[messages.length-2].speechEvidence;
     }
     if (speechVideo && useSpeech) {
+      // A retry must not silently drop requested dialogue if preparation failed.
+      const speechTurn = messages[messages.length - 2];
+      speechTurn.speechPending = true;
       m.meta = '正在准备时间戳对白…'; paint();
       speechVideo.speech = await prepareVideoSpeech(speechVideo,controller.signal,phase => {m.meta=phase;paint();});
       if (!denseVideo) {
         const start=speechVideo.manifest.sampling.start_s,end=speechVideo.manifest.sampling.end_s;
-        messages[messages.length-2].speechEvidence = StrataSpeech.evidence(speechVideo.speech,start,end,start);
-        if(messages[messages.length-2].speechEvidence.length>6000) throw new Error('对白超过单次上下文预算，请使用全程分段分析。');
-        body.messages = apiMessages();
+        speechTurn.speechEvidence = StrataSpeech.evidence(speechVideo.speech,start,end,start,{single:true});
       }
+      delete speechTurn.speechPending;
+      if (!denseVideo) body.messages = apiMessages();
     }
     if (denseVideo) {
       const result = cachedAnalysis || await analyzeVideoSegments(denseVideo, userText(messages[messages.length - 2]), body, controller.signal, (progress) => {
@@ -1411,22 +1462,34 @@ async function generateReply(newTurn = false) {
       if (r.status === 401) msg = tr("toast.keyNeeded", "This server needs an API key: add it under About > Settings.");
       throw new Error(msg);
     }
-    const reader = r.body.getReader(), dec = new TextDecoder();
+    reader = r.body.getReader();
+    const dec = new TextDecoder();
     let buf = "", streamDone = false, finishReason = null;
     for (;;) {
-      const {value, done} = await reader.read();
+      let chunk;
+      try { chunk = await reader.read(); }
+      catch (error) {
+        // A transport error after a partial answer must not hide the text.
+        if (denseVideo || !m.text.trim() || controller.signal.aborted || error.name === 'AbortError') throw error;
+        break;
+      }
       controller.signal.throwIfAborted();
-      if (done) break;
-      buf += dec.decode(value, {stream: true});
+      const {value, done} = chunk;
+      if (done && !buf) break;
+      buf += done ? dec.decode() + "\n" : dec.decode(value, {stream: true});
       let nl;
       while ((nl = buf.indexOf("\n")) >= 0) {
         const line = buf.slice(0, nl).trim();
         buf = buf.slice(nl + 1);
         if (!line.startsWith("data:")) continue;              // ": keep-alive" comments while a long prompt is read
         const data = line.slice(5).trim();
-        if (data === "[DONE]") { streamDone = true; continue; }
+        if (!data) continue;
+        if (data === "[DONE]") { streamDone = true; break; }
         let j;
-        try { j = JSON.parse(data); } catch (e) { continue; }
+        try { j = JSON.parse(data); }
+        catch {
+          throw new Error(t8Text("收到的回答数据不完整，请重试。", "The reply stream contained invalid data. Please retry."));
+        }
         if (j.error) throw new Error(j.error.message || tr("toast.engineError", "the engine reported an error"));
         if (j.usage) usage = j.usage;
         if (j.choices?.[0]?.finish_reason) finishReason = j.choices[0].finish_reason;
@@ -1453,6 +1516,7 @@ async function generateReply(newTurn = false) {
         }
         if (!frame) frame = requestAnimationFrame(paint);
       }
+      if (done || streamDone) break;
     }
     if (!denseVideo && !m.text.trim() && !m.tools?.length && !controller.signal.aborted) {
       const short = finishReason === 'length' || !!m.reasoning;
@@ -1460,12 +1524,18 @@ async function generateReply(newTurn = false) {
         ? t8Text('本轮没有生成正文。请调大下方的上下文，或在聊天设置中关闭思考；视频较长时请用全程分段分析。', 'No answer was generated. Increase context, disable thinking, or use segmented video analysis.')
         : t8Text('没有收到回答，请检查服务状态后重试。', 'No response. Check the service and retry.'));
     }
+    if (!denseVideo && !streamDone && !finishReason) m.incomplete = true;
     if (!denseVideo && finishReason === 'length') m.truncated = true;
     if (denseVideo && !streamDone) throw new Error('最终回答连接中断；已完成的分段记录仍然可用。');
     if (denseVideo && finishReason === 'length') throw new Error('最终回答达到输出长度限制；已完成的分段记录仍然可用。');
+    if (denseVideo && !m.text.trim()) throw new Error('最终回答没有正文；已完成的分段记录仍然可用，请重试或关闭思考。');
   } catch (e) {
     if (e.name === "AbortError") m.stopped = true;
-    else { m.error = e.message || String(e); toast("error", tr("toast.requestFailed", "The request failed"), m.error, 6000); }
+    else if (!denseVideo && m.text.trim()) {
+      // The error bubble replaces the entire response. Keep partial text visible.
+      m.incomplete = true;
+      interruptionDetail = e.message || String(e);
+    } else { m.error = e.message || String(e); toast("error", tr("toast.requestFailed", "The request failed"), m.error, 6000); }
     if (denseVideo) {
       videoAnswerFailed = true;
       const state = denseVideo.analysis;
@@ -1473,10 +1543,16 @@ async function generateReply(newTurn = false) {
         (m.error ? `\n原因：${m.error}` : '') + (state?.notes?.length ? '\n\n已完成的分段观察：\n' + state.notes.map(n => `[${n.start_s.toFixed(3)}–${n.end_s.toFixed(3)} 秒]\n${n.text}`).join('\n\n') : '');
       m.error = null;
     }
+  } finally {
+    // DONE is terminal even if a proxy keeps the transport open. Never block
+    // the next turn on the peer acknowledging cancellation.
+    reader?.cancel?.()?.catch?.(() => {});
   }
   const cut = busy.cut;                                      // an interjection ended it: kept as written, marked interrupted
   if (cut) m.interrupted = true;
   if (thinkStart && m.thinkSecs == null) m.thinkSecs = (performance.now() - thinkStart) / 1000;
+  // Progress is transient, including when the final stream carries no usage.
+  delete m.meta;
   const n = usage ? usage.completion_tokens : null;
   const ended = cut ? tr("chat.interruptedLower", "interrupted") : tr("chat.stoppedLower", "stopped");
   if (n && firstAt) {
@@ -1485,6 +1561,13 @@ async function generateReply(newTurn = false) {
              (projectionLoaded() ? (settings.esp ? ` · ${tr("chat.projectionOn", "projection on")}` : ` · ${tr("chat.projectionOff", "projection off")}`) : "");
   } else if (m.stopped) {
     m.meta = cut ? tr("chat.interrupted", "Interrupted") : tr("chat.stopped", "Stopped");
+  }
+  if (m.incomplete) {
+    const notice = interruptionDetail
+      ? t8Text('回答未完成：', 'Incomplete answer: ') + interruptionDetail
+      : t8Text('连接中断，回答未完成。', 'Connection interrupted. The answer is incomplete.');
+    m.meta = m.meta ? m.meta + ' · ' + notice : notice;
+    toast('warn', notice);
   }
   if (m.truncated) m.meta = (m.meta || '') + t8Text(' · 回答达到长度上限，可调大上下文或输出上限。', ' · Length limit reached. Increase context or output limit.');
   if (denseVideo?.analysis?.coverage) m.meta = `${m.meta || ''} · ${videoCoverageText(denseVideo)}`;
@@ -1501,7 +1584,7 @@ async function generateReply(newTurn = false) {
   updateAssistant(el, m, false);
   saveChat();
   scrollDown();
-  settlePending(cut, !m.stopped && !m.error && !videoAnswerFailed);
+  settlePending(cut, !m.stopped && !m.error && !m.incomplete && !videoAnswerFailed);
 }
 
 $("composer").onsubmit = (e) => { e.preventDefault(); send(); };
@@ -1515,6 +1598,7 @@ $("input").addEventListener("input", autosize);
 // one chat, as before: New chat clears it, with an Undo (with the saved-chats list on, its own New chat button does this job)
 $("new-btn").onclick = () => {
   if (busy) { stillWriting(); return; }
+  if (editorBlocksNavigation()) return;
   if (panel) { closePanel(); }
   clearUndo();
   releasePending();
@@ -1525,7 +1609,7 @@ $("new-btn").onclick = () => {
   saveChat();
   renderChat();
   toast("info", tr("chat.newToast", "New chat"), tr("chat.clearedToast", "The last one was cleared."), 6000, {label: tr("undo", "Undo"), run: () => {
-    if (busy || messages.length) return;                         // a new question since: the cleared chat is not put back over it
+    if (listOn || busy || messages.length) return;               // only undo while still in the empty single chat
     messages = backup; saveChat(); renderChat();
   }});
 };
@@ -1548,7 +1632,18 @@ const TEXT_EXT = /\.(txt|md|markdown|rst|tex|py|pyi|ipynb|js|mjs|cjs|ts|tsx|jsx|
 const MAX_TEXT_FILE = 512 * 1024;
 let videoFrameLimit = 64;
 let videoSegmentLimit = 16, videoUploadError = '', videoRestoreRequest = 0, videoTaskListRequest = 0;
+let beforeVideoRestore = null;
+function rememberDraftControls() {
+  if (beforeVideoRestore) return; // Switching directly between saved tasks keeps the original draft.
+  const values = ['preset','fps','start','duration','processing','max-frames','mode','strategy'];
+  const flags = ['continuity','save-progress','source-reuse'];
+  const controls = [...values.map(id=>[id,'value']), ...flags.map(id=>[id,'checked'])];
+  beforeVideoRestore = controls.map(([id,key])=>[id,key,$('video-'+id)[key]]);
+}
 const videoTaskDeletes = new Set();
+function hasQueuedVideo() {
+  return typeof pending !== 'undefined' && !!pending?.videos?.length;
+}
 function videoSamplingOptions() {
   const max_frames = Number($('video-max-frames').value), sampling_fps = Number($('video-fps').value);
   const start = Number($('video-start').value || 0), durationText = $('video-duration').value.trim();
@@ -1578,9 +1673,16 @@ function videoSelectionKey(options, mode) {
   return JSON.stringify([options.start_s || 0, options.end_s ?? null, options.max_frames,
     options.sampling_fps, !!options.segmented, mode,options.sampling_strategy||'uniform',!!options.continuity]);
 }
+function wantsVideoSource() {
+  return !!($('video-save-progress')?.checked || $('video-source-reuse')?.checked);
+}
+function canKeepVideoSource(video) {
+  // A previously persistent upload cannot silently become a temporary one.
+  return wantsVideoSource() && !(video?.save_progress && !$('video-save-progress')?.checked);
+}
 function videoParametersChanged(video) {
   if(video.task)return false;
-  if(typeof StrataVideoTasks!=='undefined' && !video.source_id && ($('video-save-progress')?.checked || $('video-source-reuse')?.checked))return true;
+  if (video.source_id ? !canKeepVideoSource(video) : wantsVideoSource()) return true;
   return videoSelectionKey(video.sampling_options || {}, video.selected_mode || video.part?.mode) !==
     videoSelectionKey(videoSamplingOptions(), $('video-mode').value);
 }
@@ -1617,7 +1719,11 @@ function videoCoverageText(video) {
 function updateVideoSampling() {
   const pending = attachments.some(a => a.kind === 'video_pending');
   const video = attachments.find(a => a.kind === 'video');
-  const locked=pending || (typeof busy !== 'undefined' && !!busy) || !!video?.task;
+  if (beforeVideoRestore && !video?.task) {
+    for (const [id,key,value] of beforeVideoRestore) $('video-'+id)[key]=value;
+    beforeVideoRestore=null;
+  }
+  const locked=pending || hasQueuedVideo() || (typeof busy !== 'undefined' && !!busy) || !!video?.task;
   for (const id of ['video-preset','video-processing','video-duration','video-fps','video-start','video-resample','video-entire','video-mode','video-asr-enabled','video-timed-transcript','video-speech-use']) $(id).disabled = locked;
   if ($('video-strategy')?.value === 'source') $('video-fps').disabled = true;
   for (const id of ['video-source-reuse','video-save-progress','video-continuity','video-strategy','video-task-refresh']) if($(id))$(id).disabled=locked;
@@ -1659,7 +1765,13 @@ if (savedVideoSampling && typeof savedVideoSampling === 'object') {
   if (Number.isFinite(savedVideoSampling.start_s) && savedVideoSampling.start_s >= 0 && savedVideoSampling.start_s <= 86400) $('video-start').value = savedVideoSampling.start_s;
   if (Number.isFinite(savedVideoSampling.end_s) && savedVideoSampling.end_s > Number($('video-start').value) && savedVideoSampling.end_s - Number($('video-start').value) <= 3600) $('video-duration').value = savedVideoSampling.end_s - Number($('video-start').value);
   if (['source','adaptive','uniform'].includes(savedVideoSampling.sampling_strategy)) $('video-strategy').value=savedVideoSampling.sampling_strategy;
-  if (savedVideoSampling.segmented) $('video-processing').value = 'segmented';
+  if (savedVideoSampling.segmented) {
+    $('video-processing').value = 'segmented';
+    // The saved delivery budget already excludes one continuity frame.
+    // Restore only from a valid original UI budget to avoid subtracting twice.
+    $('video-continuity').checked = savedVideoSampling.continuity === true &&
+      Number.isInteger(savedVideoSampling.ui_max_frames) && wantedFrames >= 3 && wantedFrames <= videoFrameLimit;
+  }
   if (savedVideoSampling.ui_version !== 2 && savedVideoSampling.sampling_fps > 4) {
     $('video-processing').value = 'segmented'; $('video-max-frames').value = videoSegmentLimit;
   }
@@ -1732,7 +1844,7 @@ function videoSpeechStatus(result, saved=false) {
   const count=n=>Number.isSafeInteger(n) && n>0 ? n : 0;
   const clipped=count(result.time_correction?.clipped_cues), dropped=count(result.time_correction?.dropped_cues);
   const review=clipped || dropped ? ` 时标修正：已裁剪 ${clipped} 条、丢弃 ${dropped} 条，请复核。` :
-    result.requires_review===true ? ' 请复核对白及其时间。' : '';
+    (result.requires_review===true || result.cues.some(c=>c.requires_review===true)) ? ' 请复核对白及其时间。' : '';
   return `${saved ? '使用已保存的时标对白。' : ''}${label} · ${result.cues.length} 段，段级近似时间。${review}`;
 }
 function showVideoSpeech(result, selectedStart=0) {
@@ -1752,6 +1864,7 @@ function downloadSpeech(text,name,type) {
 $('video-speech-download').onclick=()=>downloadSpeech($('video-speech-srt').value,'strata-dialogue.srt','text/plain;charset=utf-8');
 $('video-speech-json').onclick=()=>{if(lastVideoSpeech)downloadSpeech(JSON.stringify(lastVideoSpeech,null,2),'strata-dialogue.json','application/json');};
 async function analyzeVideoSegments(video, question, body, signal, progress) {
+  signal.throwIfAborted();
   const mode = video.selected_mode || video.part?.mode;
   const tasks=typeof StrataVideoTasks!=='undefined'?StrataVideoTasks:null;
   if(video.task && question !== video.task.config.question)throw new Error('恢复任务需使用原问题；修改问题请重新上传并创建新任务。');
@@ -1765,6 +1878,7 @@ async function analyzeVideoSegments(video, question, body, signal, progress) {
       name:video.name,asr:!!video.speech,continuity:!!video.sampling_options.continuity}},headers,signal);
   }
   async function checkpoint(state) {
+    signal.throwIfAborted();
     if(!video.task)return;
     const saved={...video.task.state,...state,...(video.speech?{speech:video.speech}:{})};
     if(saved.phase==='complete') {
@@ -1775,6 +1889,7 @@ async function analyzeVideoSegments(video, question, body, signal, progress) {
     }
     video.task=await tasks.call('v1/video/tasks/checkpoint',{id:video.task.id,revision:video.task.revision,
       state:saved},headers,signal);
+    signal.throwIfAborted();
   }
   if(video.task && video.speech && !video.task.state.speech)await checkpoint(video.task.state);
   async function infer(content, max_tokens) {
@@ -1900,9 +2015,21 @@ async function prepareVideoSpeech(video,signal,progress) {
   if (provided && input.value===draft) input.value='';
   return result;
 }
+async function releaseVideoSource(source_id) {
+  if (typeof StrataVideoTasks==='undefined') return;
+  // Cleanup is independent of any cancelled sampler, but must never block Send indefinitely.
+  const cleanup=new AbortController(), timer=setTimeout(()=>cleanup.abort(),3000);
+  try { await StrataVideoTasks.call('v1/video/sources/delete',{source_id},headers,cleanup.signal); }
+  catch { /* The server protects saved tasks and expires unused sources. */ }
+  finally { clearTimeout(timer); }
+}
 async function addVideo(file, replace = null, signal = null) {
   if (!health.images) { videoUploadError = '当前模型未启用视觉，请在模型设置中启用视觉后重新上传视频。'; renderAttachments(); return; }
   if (file.size > 128 * 1024**2) { videoUploadError = '视频超过 128 MiB，请先裁剪或压缩后重新上传。'; renderAttachments(); return; }
+  if (hasQueuedVideo()) {
+    toast('warn', t8Text('已有视频等待发送，请先发送或取回。','Send or take back the queued video first.'));
+    return;
+  }
   if (attachments.some((a) => a.kind.startsWith('video') && a !== replace)) {
     toast('warn', 'One video per message', 'Send the current video before adding another.'); return;
   }
@@ -1919,9 +2046,9 @@ async function addVideo(file, replace = null, signal = null) {
   if (replace && attachments.includes(replace)) attachments.splice(attachments.indexOf(replace), 1, pending);
   else attachments.push(pending);
   renderAttachments();
-  let createdSource=null;
+  let uncommittedSource=null;
   try {
-    let source_id=replace?.source_id;
+    let source_id=canKeepVideoSource(replace) ? replace?.source_id : null;
     const encoded = source_id ? null : await new Promise((resolve, reject) => {
       const reader = new FileReader();
       controller.signal.addEventListener('abort', () => { reader.abort(); reject(new DOMException('Cancelled', 'AbortError')); }, {once: true});
@@ -1931,14 +2058,14 @@ async function addVideo(file, replace = null, signal = null) {
     });
     if (controller.signal.aborted) throw new DOMException('Cancelled', 'AbortError');
     const save_progress=!!$('video-save-progress')?.checked;
-    if(!source_id && (save_progress || $('video-source-reuse')?.checked)) {
+    if(!source_id && wantsVideoSource()) {
       if(typeof StrataVideoTasks==='undefined')throw new Error('原片复用组件尚未加载，请刷新页面。');
       const cap=await fetch('v1/video/capabilities',{headers:headers(),signal:controller.signal});
       const capability=await cap.json();
       if(!cap.ok || !capability.source_handles)throw new Error('当前服务不支持原片复用，请更新并重启本地服务。');
       const source=await StrataVideoTasks.call('v1/video/sources',{data:encoded,persistent:save_progress,name:file.name},headers,controller.signal);
       source_id=source.id;
-      createdSource=source_id;
+      uncommittedSource=source_id;
     }
     const {segmented,continuity, ...requestSampling} = sampling;
     if (sampling.sampling_strategy === 'source') requestSampling.sampling_strategy = 'source-index';
@@ -1957,7 +2084,7 @@ async function addVideo(file, replace = null, signal = null) {
     result.selected_mode=mode;
     if (!controller.signal.aborted && attachments.includes(pending)) {
       attachments.splice(attachments.indexOf(pending), 1, {kind: 'video', name: file.name, file, ...result});
-      createdSource=null;
+      uncommittedSource=null;
       showVideoSpeech(null);
       $('video-asr-status').textContent=$('video-timed-transcript').value.trim() ? '已提供时标字幕，请确认它对应当前视频。' : $('video-asr-enabled').checked ? '发送后转录当前视频所选范围。' : '自动转录已关闭。';
       // The live attachment reports the latest coverage. Stacked notices obscure Send.
@@ -1975,15 +2102,11 @@ async function addVideo(file, replace = null, signal = null) {
     }
   } finally {
     signal?.removeEventListener('abort',cancel);
-    // Only this upload's uncommitted source is disposable. A reused source may
-    // still belong to the previous attachment or a saved task. Do not pass the
-    // cancelled sampling signal to this independent cleanup request.
-    if(createdSource) {
-      const cleanup=new AbortController(), timer=setTimeout(()=>cleanup.abort(),3000);
-      try { await StrataVideoTasks.call('v1/video/sources/delete',{source_id:createdSource},headers,cleanup.signal); }
-      catch(error) { /* Expiry remains the fallback if the service is unavailable or still using the source. */ }
-      finally { clearTimeout(timer); }
-    }
+    // Keep the old handle on failure or Stop. Retire it only after a successful
+    // replacement, or if the user removed the pending attachment altogether.
+    if (uncommittedSource) await releaseVideoSource(uncommittedSource);
+    if (replace?.source_id && !replace.task && !attachments.some(a=>a.source_id===replace.source_id))
+      await releaseVideoSource(replace.source_id);
   }
   renderAttachments();
 }
@@ -1997,6 +2120,10 @@ if ($('video-task-refresh')) $('video-task-refresh').onclick=async()=>{
   const currentList=()=>listRequest===videoTaskListRequest;
   function canRestore() {
     if(busy){toast('warn','请先停止当前生成','保存的进度不会丢失。');return false;}
+    if(hasQueuedVideo()){toast('warn','已有视频等待发送','请先发送或取回排队中的视频。');return false;}
+    if($('video-timed-transcript').value.trim()){
+      toast('warn','已保留当前字幕','恢复任务将使用原有对白。请先保存并清空手填字幕。');return false;
+    }
     if(attachments.some(a=>a.kind!=='video' || !a.task)){
       toast('warn','当前已有附件','请先移除当前草稿的附件，再恢复保存的任务。');return false;
     }
@@ -2021,6 +2148,10 @@ if ($('video-task-refresh')) $('video-task-refresh').onclick=async()=>{
           if($('input').value!==draft){
             toast('warn','已保留你刚编辑的草稿','如需继续保存的视频任务，请重新点击恢复。');return;
           }
+          const priorQuestion=attachments.find(a=>a.kind==='video' && a.task)?.task.config.question;
+          if(draft.trim() && draft!==saved.config.question && draft!==priorQuestion){
+            toast('warn','已保留当前草稿','请先保存或清空输入框，再恢复视频任务。');return;
+          }
           const config=saved.config,sampling={...config.sampling};delete sampling.generation;
           // The task handle already verifies the source. Decode only windows that
           // the analysis actually needs, never a completed preview window.
@@ -2030,6 +2161,7 @@ if ($('video-task-refresh')) $('video-task-refresh').onclick=async()=>{
           attachments.push({kind:'video',name:config.name||'已保存的视频',source_id:saved.source_id,
             selected_mode:config.mode,sampling_options:sampling,plan:config.plan,save_progress:true,
             task:saved,analysis:{coverage,notes:saved.state.notes}});
+          rememberDraftControls();
           $('video-fps').value=sampling.sampling_fps;$('video-start').value=sampling.start_s||0;
           $('video-duration').value=sampling.end_s===undefined?'':sampling.end_s-(sampling.start_s||0);$('video-processing').value='segmented';
           $('video-max-frames').value=sampling.max_frames+(sampling.continuity?1:0);
@@ -2067,31 +2199,53 @@ if ($('video-task-refresh')) $('video-task-refresh').onclick=async()=>{
 };
 $('video-mode').addEventListener('change', () => {
   for (const attachment of attachments) {
-    if (attachment.kind === 'video' && attachment.part) attachment.part.mode = $('video-mode').value;
+    // A rewind can share the frame payload with the original turn, not its mode.
+    if (attachment.kind === 'video' && attachment.part) {
+      attachment.part = {...attachment.part, mode: $('video-mode').value};
+    }
   }
 });
 function addFiles(files) {
+  // Reserve the slot before starting FileReader. A late callback can only
+  // complete its own attachment, never append it to a different draft.
+  function read(file, image) {
+    const reader = new FileReader();
+    const name = file.name || tr("file.pasted", "pasted image");
+    const slot = {kind:'file_pending', name, controller:reader};
+    attachments.push(slot);
+    renderAttachments();
+    const finish = (item) => {
+      const index = attachments.indexOf(slot);
+      if (index < 0) return;
+      attachments[index] = item;
+      renderAttachments();
+    };
+    reader.onerror = () => finish({kind:'file_error', name});
+    reader.onload = () => {
+      if (image) { finish({kind:'image', name, url:reader.result}); return; }
+      const text = String(reader.result);
+      if (text.includes("\u0000")) {
+        finish({kind:'file_error', name});
+        toast("warn", tr("file.notText", "Not a text file"), tr("file.binaryText", "{name} looks like a binary file.", {name}));
+        return;
+      }
+      finish({kind:'file', name, text});
+    };
+    try { if (image) reader.readAsDataURL(file); else reader.readAsText(file); }
+    catch { reader.onerror(); }
+  }
   for (const f of files) {
     if (f.type.startsWith('video/') || /\.(mp4|mkv|webm|mov|avi|mpeg|mpg)$/i.test(f.name)) { addVideo(f); continue; }
     if (f.type.startsWith("image/")) {
       if (!health.images) { toast("warn", tr("file.picturesOff", "Pictures are off"), tr("file.picturesOffText", "This model was set up for text only.")); continue; }
       if (f.size > 20e6) { toast("warn", tr("file.pictureBig", "Picture too large"), tr("file.pictureBigText", "{name} is over 20 MB.", {name: f.name})); continue; }
-      const r = new FileReader();
-      r.onload = () => { attachments.push({kind: "image", name: f.name || tr("file.pasted", "pasted image"), url: r.result}); renderAttachments(); };
-      r.readAsDataURL(f);
+      read(f, true);
       continue;
     }
     if (!isTextFile(f)) { toast("warn", tr("file.notText", "Not a text file"), health.images ? tr("file.notTextPictures", "{name}: attach text files (code, notes, logs, data) or pictures.", {name: f.name})
                                                               : tr("file.notTextOnly", "{name}: attach text files (code, notes, logs, data).", {name: f.name})); continue; }
     if (f.size > MAX_TEXT_FILE) { toast("warn", tr("file.big", "File too large"), tr("file.bigText", "{name} is over 512 KB.", {name: f.name})); continue; }
-    const r = new FileReader();
-    r.onload = () => {
-      const text = String(r.result);
-      if (text.includes("\u0000")) { toast("warn", tr("file.notText", "Not a text file"), tr("file.binaryText", "{name} looks like a binary file.", {name: f.name})); return; }
-      attachments.push({kind: "file", name: f.name, text});
-      renderAttachments();
-    };
-    r.readAsText(f);
+    read(f, false);
   }
 }
 // a file's text in the message, fenced with more backticks than it contains itself
@@ -2122,6 +2276,8 @@ function renderAttachments() {
     c.className = a.kind.startsWith('video') ? 'chip chip--video' : 'chip';
     c.innerHTML = icon(a.kind === "file" ? "attach" : "image", "st-icon st-icon--sm");
     if (a.kind === 'video') c.setAttribute('role', 'status');
+    if (a.kind === 'file_pending') { c.setAttribute('role','status'); c.append(t8Text('读取中 · ','Reading · ')); }
+    if (a.kind === 'file_error') { c.setAttribute('role','alert'); c.append(t8Text('读取失败 · ','Read failed · ')); }
     const coverage = a.analysis?.coverage || a.manifest?.coverage;
     c.append((a.kind === 'video' ? '已就绪 · ' : '') + a.name + (coverage ? ` · ${videoCoverageText(a)}` : ''));
     const x = document.createElement("button");
@@ -2129,8 +2285,7 @@ function renderAttachments() {
     x.innerHTML = icon("trash");
     x.onclick = () => {
       if (a.controller) a.controller.abort();
-      if(a.source_id && !a.task && typeof StrataVideoTasks!=='undefined')
-        StrataVideoTasks.call('v1/video/sources/delete',{source_id:a.source_id},headers).catch(()=>{});
+      if(a.source_id && !a.task) void releaseVideoSource(a.source_id);
       attachments.splice(i, 1); renderAttachments();
     };
     c.appendChild(x);
@@ -2249,9 +2404,13 @@ $("s-apply").onclick = async () => {
               math: checked("s-math"), show: checked("s-show"), esp: checked("s-esp"), mcp: checked("s-mcp"),
               chatList: locked ? !!prev.chatList : checked("s-list"), chatEdit: locked ? !!prev.chatEdit : checked("s-edit"),
               whileBusy: segValue("s-busy") || "wait"};
-  store.set("sampling", settings);
+  if (prev.chatList && !settings.chatList && !await setChatList(false, true)) {
+    settings = prev; // single-chat storage failed; do not persist the switch or claim success
+    return;
+  }
+  const stored = store.set("sampling", settings);
   StrataMath.reset();                                  // math on or off: every answer is drawn again
-  if (settings.chatList !== !!prev.chatList) await setChatList(settings.chatList, true);
+  if (settings.chatList && !prev.chatList) await setChatList(true, true);
   if (settings.chatEdit !== !!prev.chatEdit) { clearUndo(); syncActions(); }
   if (settings.whileBusy === "wait" && pending) releasePending();    // "wait" parks nothing: a waiting message goes back to the box
   setBusy(!!busy);
@@ -2261,6 +2420,12 @@ $("s-apply").onclick = async () => {
   }
   const share = checked("s-share");
   openDrawer(false);
+  if (!stored) {
+    toast("warn", t8Text("聊天设置未保存", "Chat settings not saved"),
+          t8Text("浏览器未能保存设置。更改只在本页生效，其他应用设置未更改。",
+                 "Changes apply only to this page. Other apps' settings were not changed."), 6000);
+    return;
+  }
   if (share || sharedOn) {
     try {
       await saveShared(share, settings);
@@ -2330,12 +2495,16 @@ $('quick-lang').onclick = () => chooseLanguage(StrataI18n.lang === 'zh' ? 'en' :
 
 // ------------------------------------------------------------------ start
 async function start() {
+  // Allow typing, but do not send against an empty or previous conversation.
+  $("composer").ariaBusy = "true";
+  $("send-btn").disabled = true;
   await StrataI18n.setLanguage(urlLang || store.get("lang", "zh"));
   t8Labels();
   $("lang").value = StrataI18n.lang;
   renderEmptyChat();
   initChats();
   if (settings.chatList) await setChatList(true, false);       // the saved-chats list is read before the first draw
+  $("composer").ariaBusy = "false";
   setBusy(false);
   renderChat();
   // /?q=... fills the question in and focuses the box; it is never sent from the address (#4221): any page can link here,
@@ -2343,8 +2512,10 @@ async function start() {
   const startQuestion = new URLSearchParams(location.search).get("q");
   if (startQuestion) {
     history.replaceState(null, "", location.pathname + location.hash);
-    $("input").value = startQuestion;
-    autosize();
+    if (!$("input").value) {
+      $("input").value = startQuestion;
+      autosize();
+    }
   }
   loadHealth().then(loadMcp);
   showTab(location.hash.slice(1) || "chat");

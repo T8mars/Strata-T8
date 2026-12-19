@@ -35,7 +35,8 @@ INSTALLER_MODULES = {"setup", "pip", "ensurepip", "venv", "huggingface_hub", "mo
                      "sycl.setup_intel"}
 #: Files that may be loaded on the start/serve side besides the control, cli and serve packages.
 ALLOWED_TOOLS = {"tools.strata_tokenizer", "tools.gguf_reader", "tools.strata_video", "tools.portable_io"}
-# T8 adds local video decoding and atomic config writes; none of these installs dependencies.
+# DeepSeek 1214 runtime checks only local packs, hardware and the saved speed.
+ALLOWED_TOOLS.add("tools.portable_deepseek")
 
 #: argv words that mean "acquire": a subprocess whose literal argv contains one of these is an installer.
 INSTALL_WORDS = {"pip", "pip3", "git", "cmake", "ninja", "npm", "npx", "pnpm", "yarn", "winget", "apt-get", "apt",

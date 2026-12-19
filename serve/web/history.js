@@ -31,8 +31,10 @@
 
   // "today" | "yesterday" | "week" | "month" | "older", by calendar days back from now
   function groupKey(t, now = Date.now()) {
-    const days = Math.floor((now - t) / 86400000);
-    if (!days) return "today";
+    // Use local dates, not elapsed 24-hour periods (also across DST).
+    const day = (date) => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
+    const days = (day(new Date(now)) - day(new Date(t))) / 86400000;
+    if (days <= 0) return "today";
     if (days === 1) return "yesterday";
     if (days <= 7) return "week";
     if (days <= 30) return "month";
@@ -95,7 +97,9 @@
   // A branch: a new chat that starts with a copy of the first `end` messages. The original is not touched. The title says
   // where it came from and stays: the first question does not rename it (the first-message case of #3823).
   function branch(chat, messages, end, title, now = Date.now(), rnd = Math.random()) {
-    const copy = JSON.parse(JSON.stringify(messages.slice(0, end)));
+    // JSON would turn an in-memory File into {} and break video resampling.
+    // The copy is only for this tab; cleanChat still strips raw media on disk.
+    const copy = structuredClone(messages.slice(0, end));
     return {...newChat(now, rnd), title, parent: {id: chat.id, title: chatTitle(chat)}, messages: copy};
   }
 

@@ -68,6 +68,15 @@ class IsolatedMedia(unittest.TestCase):
         self.assertEqual(result['pcm'].size,16000)
         self.assertEqual(media_jobs.extract_audio(self.path,start_s=0,end_s=1)['status'],'no_track')
 
+    def test_no_track_still_validates_the_video_window(self):
+        from serve.asr.media import extract
+        for start, end in ((.6, 'oops'), (.6, float('nan')), (.6, .3), (.6, .6), (4, None)):
+            with self.subTest(start=start, end=end), self.assertRaises(ValueError):
+                extract(self.path, start_s=start, end_s=end)
+        result = extract(self.path, start_s=.6, end_s=3)
+        self.assertEqual(result['status'], 'no_track')
+        self.assertAlmostEqual(result['window_end_s'], 2)
+
     def test_empty_optin_and_validation_errors_do_not_become_success(self):
         options={**self.options,'start_s':.1,'end_s':.2,'allow_empty_segment':True}
         result=media_jobs.sample_video(self.data,options)

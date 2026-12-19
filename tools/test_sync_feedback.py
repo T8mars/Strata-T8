@@ -9,6 +9,29 @@ from tools import sync_upstream as sync
 from tools import test_sync_upstream as fixtures
 
 
+class StatusPreflight(unittest.TestCase):
+    def test_crashed_status_rechecks_the_real_worktree_result(self):
+        cmd = ['git', 'status', '--porcelain']
+        dirty = subprocess.CompletedProcess(cmd, 0, ' M draft.txt\n', '')
+        for code in (3221225477, -1073741819):
+            with self.subTest(code=code), mock.patch.object(sync.subprocess, 'run', side_effect=[
+                    subprocess.CalledProcessError(code, cmd), dirty]) as run:
+                self.assertIs(sync.git('.', 'status', '--porcelain'), dirty)
+                self.assertEqual(run.call_count, 2)
+                self.assertIn('--no-optional-locks', run.call_args.args[0])
+
+    def test_retry_is_bounded_and_does_not_replay_mutations_or_git_errors(self):
+        for args, code, expected in [(('status', '--porcelain'), 3221225477, 2),
+                                     (('status', '--porcelain'), 128, 1),
+                                     (('fetch', 'origin'), 3221225477, 1),
+                                     (('merge', '--abort'), 3221225477, 1)]:
+            with self.subTest(args=args, code=code), mock.patch.object(sync.subprocess, 'run',
+                    side_effect=subprocess.CalledProcessError(code, args)) as run:
+                with self.assertRaises(subprocess.CalledProcessError):
+                    sync.git('.', *args)
+                self.assertEqual(run.call_count, expected)
+
+
 class SyncFeedback(unittest.TestCase):
     setUp=fixtures.UpstreamSync.setUp
     tearDown=fixtures.UpstreamSync.tearDown

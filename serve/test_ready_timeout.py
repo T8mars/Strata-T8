@@ -123,7 +123,9 @@ class SpawnFailure(unittest.TestCase):
         eng = StrataEngine(str(root / 'no-such-engine'), [], log=str(root / 'engine.log'), lazy=True)
         svc = Service(eng, ByteTokenizer(), ChatTemplate(Path(__file__).parent / 'chat_template.jinja'))
         httpd = serve(svc, port=0)
-        self.addCleanup(httpd.shutdown); self.addCleanup(httpd.server_close)
+        # Cleanups run in reverse order: stop the serving thread before closing its socket.
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
         base = f'http://127.0.0.1:{httpd.server_address[1]}'
         before = set(threading.enumerate())
         cases = list(self.BODIES.items()) + [('/v1/chat/completions',

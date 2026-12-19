@@ -3419,7 +3419,11 @@ class Vision:
         return vision_temp_dir()
 
     def __init__(self, cfg: dict, log=None, env: dict | None = None, lazy: bool = False):
-        self.video_requested = cfg.get('native_video') is True
+        # SQV1 (2048) and GENIV (2560) are not interchangeable, even on
+        # older profiles that also set the generic native-video preference.
+        self.qwen4_requested = cfg.get('qwen4_temporal') is True
+        self.qwen4_temporal = False
+        self.video_requested = cfg.get('native_video') is True and not self.qwen4_requested
         self.native_video = False
         args = self.reader_args(cfg)
         self.dir = self.work_dir()
@@ -3475,7 +3479,9 @@ class Vision:
         args = [absolute(cfg["exe"]), "--mmproj", absolute(cfg["mmproj"]), "--model", absolute(cfg["model"])]
         if cfg.get("gpu"):
             args.append("--gpu")
-        if cfg.get("native_video") is True:
+        if cfg.get("qwen4_temporal") is True:
+            args.append("--qwen4-video")
+        elif cfg.get("native_video") is True:
             args.append("--video")
         if cfg.get("threads"):
             args += ["--threads", str(cfg["threads"])]
@@ -3544,6 +3550,7 @@ class Vision:
     def _start_reader(self, cancel=None):
         check_cancel(cancel)
         self.native_video = False
+        self.qwen4_temporal = False
         args, log, env = self.spawn
         self._ensure_dir()
         # cwd is the encoder's directory: the ENC lines name the files relative to it (#480: no space in the line)
@@ -3569,6 +3576,10 @@ class Vision:
             flags = fields[2:]
             self.native_video = (len(fields) >= 2 and fields[1] == '2560'
                                  and 'video=1' in flags and 'encv=1' in flags)
+            if getattr(self, "qwen4_requested", False):
+                if fields[1:2] != ['2048'] or not {'qwen4_temporal=1', 'sqv=1'}.issubset(flags):
+                    raise ValueError('Qwen4 native-video reader did not negotiate SQV1/2048')
+                self.qwen4_temporal = True
             if self.video_requested and not self.native_video:
                 raise ValueError('Configured native video requires an ENCV-capable vision helper')
         except Exception:
@@ -3906,6 +3917,7 @@ class Vision:
 
     def close(self, force=False):
         with self.lock:
+            self.qwen4_temporal = False
             proc = self.proc
             if proc is None:
                 return
@@ -4229,8 +4241,14 @@ def engine_args(cfg: dict, exe: str | None = None, *, announce: bool = True) -> 
             note += " and --vram-reserve-mib 700"
         print(f'[strata] the config has a "vision" section but no --vision in its args: {note} (run setup again with '
               "--vision to write them)", flush=True)
-    if isinstance(cfg.get('vision'), dict) and cfg['vision'].get('native_video') is True and '--native-video' not in args:
-        args.append('--native-video')
+    if isinstance(cfg.get('vision'), dict):
+        if cfg['vision'].get('qwen4_temporal') is True:
+            if '--native-video' in args:
+                raise ValueError('SQV1 is incompatible with --native-video; save Qwen4 settings again')
+            if '--qwen4-video' not in args:
+                args.append('--qwen4-video')
+        elif cfg['vision'].get('native_video') is True and '--native-video' not in args:
+            args.append('--native-video')
     if layer_split_of(cfg) and "--layer-split" not in args:
         args += ["--layer-split", layer_split_value(cfg)]
     # opt-in: an auto split runs on the first card alone when it holds every profiled expert and the KV

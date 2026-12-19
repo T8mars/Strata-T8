@@ -37,6 +37,10 @@ def extract(source, *, start_s=0, end_s=None, audio_track=0, channel='mean', can
     start_s = number(start_s, 'audio window start')
     if start_s < 0 or start_s >= 86400 or type(audio_track) is not int or not 0 <= audio_track < 32:
         raise ValueError('Invalid audio window or track')
+    if end_s is not None:
+        end_s = number(end_s, 'audio window end')
+        if end_s <= start_s:
+            raise ValueError('Select a nonempty audio window of at most 3600 seconds')
     if channel not in ('mean','left','right'):
         raise ValueError('Invalid audio channel')
     if isinstance(source, io.BytesIO):
@@ -68,7 +72,12 @@ def extract(source, *, start_s=0, end_s=None, audio_track=0, channel='mean', can
             origin = float(container.start_time or 0)/av.time_base
         tracks = list(container.streams.audio)
         if not tracks:
-            return {'status':'no_track','pcm':None,'source_origin_s':origin,'window_start_s':start_s,'window_end_s':end_s,'track':audio_track}
+            # No audio is a valid result only for a valid video interval.
+            duration = video_duration(container, video) if video is not None else None
+            stop = end_s if duration is None else duration if end_s is None else min(duration, end_s)
+            if stop is not None and not 0 < stop - start_s <= MAX_SECONDS:
+                raise ValueError('Select a nonempty audio window of at most 3600 seconds')
+            return {'status':'no_track','pcm':None,'source_origin_s':origin,'window_start_s':start_s,'window_end_s':stop,'track':audio_track}
         if audio_track >= len(tracks):
             raise ValueError('Selected audio track does not exist')
         stream = tracks[audio_track]
@@ -84,8 +93,7 @@ def extract(source, *, start_s=0, end_s=None, audio_track=0, channel='mean', can
                 track_start = (float(stream.start_time * stream.time_base) if stream.start_time is not None
                                else origin if stream.duration is not None else 0.0)
                 duration += track_start - origin
-        stop = min(number(end_s,'audio window end'),duration) if end_s is not None and duration is not None else (
-            number(end_s,'audio window end') if end_s is not None else duration)
+        stop = end_s if duration is None else duration if end_s is None else min(duration, end_s)
         if stop is None or stop <= start_s or stop-start_s > MAX_SECONDS:
             raise ValueError('Select a nonempty audio window of at most 3600 seconds')
         first_pts, last_pts = origin+start_s, origin+stop

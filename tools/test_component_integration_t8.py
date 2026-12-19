@@ -35,6 +35,117 @@ class Adapter(unittest.TestCase):
             marker.write_text(json.dumps(dict(input=sha[:-1]+'b',outputs={'x':1})))
             self.assertIsNone(launch.saved_qwen4_cache(data,model,old))
 
+    def test_sqv1_stale_config_never_starts_the_wrong_server(self):
+        cfg = {'args':['--vision','--qwen4-video'],'vision':{'qwen4_temporal':True},'t8_runtime':launch.RUNTIME}
+        self.assertEqual(launch.server_entry(ROOT,cfg), ROOT/'tools/portable_modern_server.py')
+        for change in ({'args':['--vision']},{'args':['--qwen4-video']},{'vision':{}},{'vision':{'qwen4_temporal':True,'gpu':True}},
+                       {'args':cfg['args']+['--native-video']},{'args':cfg['args']+['--batch','2']}):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError,'SQV1'):
+                launch.server_entry(ROOT, {**cfg,**change})
+        launch.server_entry(ROOT,{**cfg,'parallel':1})
+        for flag in ('--slots','--parallel','--batch'):
+            for form in ([flag,'2'],[flag+'=2']):
+                with self.subTest(form=form), self.assertRaisesRegex(ValueError,'SQV1'):
+                    launch.server_entry(ROOT, {**cfg,'args':cfg['args']+form})
+        for change in ({'parallel':2}, {'vision':dict(cfg['vision'],native_video=True)}):
+            with self.assertRaisesRegex(ValueError,'SQV1'):
+                launch.server_entry(ROOT,{**cfg,**change})
+        del cfg['t8_runtime']
+        with self.assertRaisesRegex(ValueError,'SQV1'):
+            launch.server_entry(ROOT, cfg)
+
+    def test_worker_import_does_not_redirect_the_parent_to_vendor(self):
+        code = """
+import sys
+before = list(sys.path)
+from tools import portable_shape_worker, portable_shape_component
+assert before == sys.path
+"""
+        subprocess.run([sys.executable,'-B','-c',code],check=True,cwd=ROOT)
+
+    def test_projector_replacement_with_same_size_and_stamp_is_rejected(self):
+        from tools import portable_shape_worker as w
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            p = folder/'projector.gguf'
+            p.write_bytes(b'GGUFprojection')
+            projector = dict(file=p.name, size=p.stat().st_size, sha256=hashlib.sha256(p.read_bytes()).hexdigest())
+            model = dict(files=[], vision=projector)
+            with mock.patch.object(w, 'stamp', return_value=w.stamp(p)):
+                w.check_files(folder, model, folder, True)
+                p.write_bytes(b'GGUFcorruption')
+                with self.assertRaisesRegex(ValueError, 'SHA256 mismatch'):
+                    w.check_files(folder, model, folder, True)
+
+    def test_broken_receipt_rehashes_large_inputs_before_repair(self):
+        from tools import portable_shape_worker as w
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            p=root/'main.gguf'
+            p.write_bytes(b'GGUF'+bytes(1024**2))
+            key=w.hash_file(p)
+            model=dict(files=[dict(file=p.name, size=p.stat().st_size, sha256=key)])
+            receipt=root/'inputs.json'
+            for bad in (b'{', b'[]', b'null', b'\xff'):
+                with self.subTest(bad=bad), mock.patch.object(w,'hash_file', wraps=w.hash_file) as hash_file:
+                    receipt.write_bytes(bad)
+                    w.check_files(root,model,root,False)
+                    hash_file.assert_called_once_with(p)
+                    self.assertEqual(json.loads(receipt.read_bytes())[key], w.stamp(p))
+            receipt.write_bytes(b'[]')
+            p.write_bytes(b'GGUFx'+bytes(1024**2-1))
+            with self.assertRaisesRegex(ValueError,'SHA256 mismatch'):
+                w.check_files(root,model,root,False)
+            self.assertEqual(receipt.read_bytes(),b'[]')
+
+    def test_qwen4_interrupted_publish_or_profile_can_retry(self):
+        # Run in the same isolated import layout as the real conversion worker.
+        code = r"""
+import sys,tempfile,struct
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+from tools import portable_shape_worker as w
+sys.path.insert(0,str(w.TERMINAL))
+from strata_control import qwen4_family as q
+def prepare(temp,source,pack,name):
+    for n in ('native_experts.txt','index.txt','dense.bin','tokenizer/vocab.json','tokenizer/merges.txt'):
+        f=pack/n;f.parent.mkdir(parents=True,exist_ok=True);f.write_bytes(b'ok')
+    p=temp/name;p.write_bytes(b'GGUFfixture');return p
+def interrupted(p):
+    p.write_bytes(b'STRP')
+    raise OSError('profile interrupted')
+real_rename=Path.rename
+def rename(p,dest):
+    if dest==cache/'pack':raise OSError('sharing violation')
+    return real_rename(p,dest)
+model={'entry':'main.gguf','gguf_layout':'single-file-ple','files':[{'sha256':'a'*64}]}
+with tempfile.TemporaryDirectory() as tmp, patch.object(w,'prepare_qwen4_local',prepare), patch.object(w.shutil,'disk_usage',return_value=SimpleNamespace(free=10**13)):
+    for i,fault in enumerate((patch.object(Path,'rename',rename),
+                              patch.object(w,'atomic_json',side_effect=OSError('disk full')),
+                              patch.object(q,'write_uniform_profile',interrupted))):
+        cache=Path(tmp)/str(i);cache.mkdir()
+        def go():return w.qwen4_pack(cache,Path(tmp),model)
+        with fault:
+            try:go()
+            except OSError:pass
+            else:raise AssertionError('expected publication error')
+        assert not (cache/q.GGUF_PROFILE_FILE).exists()
+        trunk,pack,profile=go()
+        assert trunk.read_bytes()==b'GGUFfixture' and w._usable_profile(profile)
+        profile.write_bytes(b'STRP')
+        recovered=go()[2]
+        assert w._usable_profile(recovered) and profile.read_bytes()==b'STRP'
+        learned=struct.pack('<4s5IHH',b'STRP',1,40,256,1,1,39,255)
+        profile.write_bytes(learned)
+        assert go()[2]==profile and profile.read_bytes()==learned
+        (pack/'index.txt').write_bytes(b'changed')
+        try:go()
+        except ValueError as exc:assert 'cache changed' in str(exc)
+        else:raise AssertionError('foreign cache adopted')
+"""
+        subprocess.run([sys.executable,'-B','-c',code],check=True,cwd=ROOT,timeout=30)
+
     def test_qwen4_preparation_serializes_shared_cache_publishers(self):
         code = r"""
 from concurrent.futures import ThreadPoolExecutor
@@ -44,6 +155,8 @@ from threading import Event
 from types import SimpleNamespace
 from unittest.mock import patch
 from tools import portable_shape_worker as w
+import sys
+sys.path.insert(0, str(w.TERMINAL))  # Match the isolated worker process.
 
 with TemporaryDirectory() as tmp:
     cache=Path(tmp)/'shared-cache'; cache.mkdir()
@@ -117,6 +230,8 @@ import os,sys,tempfile
 from pathlib import Path
 from unittest.mock import patch
 from tools import portable_shape_worker as w
+import sys
+sys.path.insert(0, str(w.TERMINAL))  # Match the isolated worker process.
 with tempfile.TemporaryDirectory() as tmp:
     folder=Path(tmp)
     source=folder/'downloaded.gguf'
@@ -143,6 +258,8 @@ import hashlib,json,tempfile,types
 from pathlib import Path
 from unittest.mock import patch
 from tools import portable_shape_worker as w
+import sys
+sys.path.insert(0, str(w.TERMINAL))  # Match the isolated worker process.
 from strata_control import qwen4_family as q
 
 rows=[r for r in w.inspect.__globals__['definitions']() if r.get('gguf_layout')=='single-file-ple']
@@ -248,6 +365,8 @@ import tempfile,sys
 from pathlib import Path
 from types import SimpleNamespace as NS
 from tools import portable_shape_worker as w
+import sys
+sys.path.insert(0, str(w.TERMINAL))  # Match the isolated worker process.
 from strata_control import qwen4_family as q
 with tempfile.TemporaryDirectory() as t:
     d=Path(t);model={'model':q.GGUF_BUILD,'format':'gguf'}

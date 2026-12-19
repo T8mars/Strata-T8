@@ -4,7 +4,12 @@
 //   WEBTEST_MODULES=<folder with node_modules/puppeteer-core> [CHROME_BIN=<chrome>] node tools/webtest/browser_test.mjs [name]
 import assert from "node:assert/strict";
 import { startMock } from "./mock.mjs";
-import { launch, openPage, say, idle, sleep, runner } from "./lib.mjs";
+import { launch, openPage as openUnseededPage, say, idle, sleep, runner } from "./lib.mjs";
+
+// Upstream scenarios use literal English action names. Seed only those test
+// contexts; the T8 first-visit case below must exercise the actual default.
+const openPage = (browser, mock, opts = {}) =>
+  openUnseededPage(browser, mock, { query: "?lang=en", ...opts });
 
 const { test, run } = runner("web page browser tests");
 
@@ -257,7 +262,10 @@ test("load/unload: the header fits a phone", async ({ browser, mock }) => {
 const on = (extra = {}) => ({ sampling: { chatList: true, chatEdit: true, ...extra } });
 const texts = (page) => page.evaluate(() => messages.map((m) => m.role[0] + ":" + (m.text || "")));
 const sidebarTitles = (page) => page.$$eval(".chat-item__title", (e) => e.map((x) => x.textContent));
-const ask = async (page, text) => { await say(page, text); await idle(page); await sleep(80); };
+const ask = async (page, text) => {
+  await page.waitForFunction(() => document.querySelector("#composer").ariaBusy !== "true");
+  await say(page, text); await idle(page); await sleep(80);
+};
 const requestTexts = (mock, n = -1) => mock.state.requests.at(n).messages.map((m) => m.role[0] + ":" + (typeof m.content === "string" ? m.content : m.content[0].text));
 const clickAction = async (page, i, label) => {
   const handle = await page.evaluateHandle((n, text) => [...document.querySelector(`[data-i="${n}"] .history-actions`).querySelectorAll("button")].find((b) => b.textContent === text), i, label);
@@ -268,13 +276,15 @@ const htest = (name, fn) => test(name, async (ctx) => { reset(ctx.mock); await f
 // (a toast sits over the drawer's Apply button for a few seconds: clear it, as a person would wait for it)
 const openSettings = async (page) => { await page.click("#sampling-btn"); await page.waitForSelector('#drawer[data-open="true"]'); await sleep(320); await page.evaluate(() => document.querySelectorAll(".st-toast").forEach((t) => t.remove())); };
 
-htest("history: everything is off by default - the page is the page it was", async ({ browser, mock }) => {
+htest("history: Chinese by default, quick branch available, editing and persistence opt-in", async ({ browser, mock }) => {
   reset(mock);
-  const page = await openPage(browser, mock);
+  const page = await openUnseededPage(browser, mock);
+  assert.equal(await page.evaluate(() => StrataI18n.lang), "zh");
   assert.equal(await page.$eval("#sidebar", (e) => e.hidden), true, "no list");
   assert.equal(await page.$eval("#new-btn", (e) => e.hidden), false, "the New chat button is there");
   await ask(page, "hello");
-  assert.equal(await page.$$eval(".history-actions", (e) => e.length), 0, "no edit buttons");
+  assert.deepEqual(await page.$$eval(".history-actions button", (buttons) => buttons.map(b => b.textContent)),
+    ["从此处分支", "从此处分支"], "quick branch only; no edit or regenerate actions");
   assert.deepEqual(mock.state.requests[0].messages, [{ role: "user", content: "hello" }]);
   assert.equal(Object.keys(mock.state.requests[0]).sort().join(), "messages,model,reasoning_effort,stream", "the request has no new field");
   assert.equal(await page.evaluate(() => settings.whileBusy), "wait");
@@ -356,6 +366,94 @@ htest("list: switching it on keeps the chat on the screen; off keeps it as the s
   await page.close();
 });
 
+htest("list: toggling keeps live attachments in inactive chats but never writes their contents", async ({ browser, mock }) => {
+  const page = await openPage(browser, mock, { seed: on() });
+  await ask(page, "first note");
+  const id = await page.evaluate(async () => {
+    messages[0].files = [{name:"note.txt",text:"unsaved file contents"}];
+    messages[1].tools = [{name:"fixture", state:"done", at:0}];
+    saveChat();
+    await chatStore.all();
+    messages[1].tools[0].open = true;
+    return chatId;
+  });
+  await page.click("#sidebar-new");
+  await page.waitForFunction(key => chatId !== key, {}, id);
+  const result = await page.evaluate(async key => {
+    await setChatList(false, true);
+    await setChatList(true, true);
+    const file = list => list.find(c => c.id === key).messages[0].files[0];
+    return [file(chats).text, file(await chatStore.all()).text === undefined];
+  }, id);
+  assert.deepEqual(result, ["unsaved file contents", true]);
+  await page.close();
+});
+
+htest("list: reopening keeps newer single-chat turns, active ID and original, without duplicating on another toggle", async ({ browser, mock }) => {
+  const page = await openPage(browser, mock, { seed: on() });
+  await ask(page, "original chat");
+  const toggle = async () => {
+    await openSettings(page);
+    await page.click("#s-list");
+    await page.click("#s-apply");
+    await page.waitForFunction(() => document.getElementById("drawer").dataset.open !== "true");
+  };
+  await toggle();
+  await ask(page, "single followup");
+  const expected = await texts(page);
+  assert.equal(expected.length, 4);
+  await toggle();
+  assert.deepEqual(await texts(page), expected);
+  assert.equal((await sidebarTitles(page)).length, 2);
+  await toggle(); await toggle();
+  assert.equal((await sidebarTitles(page)).length, 2);
+  await page.reload({waitUntil: "networkidle0"});
+  assert.deepEqual(await texts(page), expected);
+  assert.deepEqual(await page.evaluate(() => chats.map(c=>c.messages.length).sort()), [2,4]);
+  assert.deepEqual(page.errors, []);
+  await page.close();
+});
+
+htest("history: a delayed store cannot reopen the list; a video branch keeps the live File", async ({browser, mock}) => {
+  const page = await openPage(browser, mock);
+  assert.deepEqual(await page.evaluate(async () => {
+    const late = setChatList(true, true);
+    await setChatList(false, true);
+    await late;
+    const file = new File(["abc"], "clip.mp4", {type: "video/mp4"});
+    const original = [{role: "user", videos:[{file}]}];
+    const video = H.branch({id:"original",messages:original},original,1,"test").messages[0].videos[0];
+    return [listOn, video.file instanceof File, await video.file.text()];
+  }), [false,true,"abc"]);
+  assert.deepEqual(page.errors, []);
+  await page.close();
+});
+
+htest("list: undo a deletion during a reply restores the record without changing the active thread", async ({browser, mock}) => {
+  const page = await openPage(browser, mock, { seed: on() });
+  await ask(page, "keep here");
+  await page.click("#sidebar-new");
+  await ask(page, "restore this");
+  await page.evaluate(() => document.querySelectorAll(".st-toast").forEach(t=>t.remove()));
+  await page.click("#delete-chat");
+  await page.waitForFunction(() => messages[0]?.text === "keep here");
+  const result = await page.evaluate(() => {
+    const reply = {role:"assistant",text:"in progress"};
+    const current = chatId;
+    messages.push(reply);
+    busy = {msg:reply};
+    try {
+      const undo = Array.from(document.querySelectorAll(".st-toast button")).find(b => b.textContent.trim()==="Undo");
+      if (!undo) throw new Error("missing delete undo");
+      undo.click();
+      return [chatId===current, messages.at(-1)===reply, chats.length];
+    } finally { busy=null; }
+  });
+  assert.deepEqual(result, [true,true,2]);
+  assert.deepEqual(page.errors, []);
+  await page.close();
+});
+
 htest("rewind: edit and send again here, with an Undo that brings everything back", async ({ browser, mock }) => {
   reset(mock);
   const page = await openPage(browser, mock, { seed: on() });
@@ -382,6 +480,41 @@ htest("rewind: edit and send again here, with an Undo that brings everything bac
   await idle(page);
   assert.deepEqual(requestTexts(mock), ["u:q1", "a:Mock answer 1.", "u:q2 better"]);
   assert.equal(await page.$("#history-undo"), null, "a new question ends the Undo");
+  await page.close();
+});
+
+htest("rewind: branch protects an unsent draft and undo keeps newly attached files", async ({ browser, mock }) => {
+  const page = await openPage(browser, mock, { seed: on() });
+  await ask(page, "q1");
+  await page.type("#input", "unsent");
+  await clickAction(page, 0, "Rewind to here");
+  await page.$eval(".history-panel .st-btn--secondary", b => b.click());
+  assert.deepEqual(await page.evaluate(() => [chat.messages.length, $("input").value, !!panel]), [2,"unsent",true]);
+  await page.$eval(".history-panel .st-btn--primary", b => b.click());
+  await page.evaluate(() => addFiles([new File(["fresh"],"fresh.txt",{type:"text/plain"})]));
+  await page.waitForFunction(() => attachments[0]?.kind === "file");
+  await page.$eval("#history-undo button", b => b.click());
+  assert.deepEqual(await page.evaluate(() => [messages.length, $("input").value, attachments[0]?.name]),[2,"q1","fresh.txt"]);
+  assert.deepEqual(page.errors, []);
+  await page.close();
+});
+
+htest("rewind: pending reads stay in the composer and finish normally", async ({ browser, mock }) => {
+  const page = await openPage(browser, mock, { seed: on() });
+  await ask(page, "q1");
+  await clickAction(page, 0, "Rewind to here");
+  const snapshot = await page.evaluate(() => {
+    addFiles([new File(["note"], "note.txt", {type:"text/plain"})]);
+    const block = rewindHere(0);
+    return [block, messages.length, !!panel, attachments[0]?.kind];
+  });
+  assert.deepEqual(snapshot, [false,2,true,"file_pending"]);
+  await page.waitForFunction(() => attachments[0]?.kind === "file");
+  assert.equal(await page.evaluate(() => branchHere(0)),false);
+  assert.equal(await page.evaluate(() => rewindHere(0)),true);
+  assert.equal(await page.evaluate(() => undoHistory()),true);
+  assert.equal(await page.evaluate(() => attachments[0]?.text),"note");
+  assert.deepEqual(page.errors, []);
   await page.close();
 });
 
@@ -419,6 +552,10 @@ htest("branch: a new chat from here; the original stays; the title stays; a link
   assert.equal(await page.$eval("#input", (e) => e.value), "q2");
   assert.equal(await page.$eval("#chat-parent", (e) => e.textContent), "Branched from “q1”Open the original");
   assert.deepEqual((await sidebarTitles(page)).sort(), ["Branch of q1", "q1"]);
+  await page.evaluate(() => deleteChat(chats.find(c => c.id === chat.parent.id)));
+  assert.equal(await page.$("#chat-parent button"), null);
+  await page.evaluate(() => Array.from(document.querySelectorAll(".st-toast button")).at(-1).click());
+  assert.ok(await page.$("#chat-parent button"));
   await ask(page, "a new second question");
   assert.deepEqual((await sidebarTitles(page)).sort(), ["Branch of q1", "q1"], "sending does not rename the branch");
   await page.click("#chat-parent .st-btn");
@@ -444,6 +581,184 @@ htest("regenerate: a new answer to the same question; Undo brings the old one ba
   assert.deepEqual(await texts(page), ["u:q1", "a:Mock answer 1.", "u:q2", "a:Mock answer 3."]);
   await page.click("#history-undo button");
   assert.deepEqual(await texts(page), ["u:q1", "a:Mock answer 1.", "u:q2", "a:Mock answer 2."]);
+  await page.close();
+});
+
+htest("history: typing before delayed IndexedDB restore keeps the draft and waits to send", async ({ browser, mock }) => {
+  reset(mock);
+  const page = await openPage(browser, mock, { seed: on() });
+  await ask(page, "existing");
+  await page.evaluate(() => chatStore.all());
+  await page.evaluateOnNewDocument(() => {
+    const getAll = IDBObjectStore.prototype.getAll;
+    IDBObjectStore.prototype.getAll = function (...args) {
+      const req = getAll.apply(this, args);
+      if (this.name !== "chats") return req;
+      const gate = {transaction: req.transaction};
+      req.onsuccess = () => {
+        window.finishHistoryLoad = () => { gate.result = req.result; gate.onsuccess(); };
+      };
+      return gate;
+    };
+  });
+  await page.reload({waitUntil:"domcontentloaded"});
+  await page.waitForFunction(() => !!window.finishHistoryLoad);
+  const count = mock.state.requests.length;
+  await say(page, "early draft");
+  assert.equal(await page.$eval("#send-btn", b => b.disabled), true);
+  await page.evaluate(() => window.finishHistoryLoad());
+  await page.waitForFunction(() => listOn && !document.querySelector("#send-btn").disabled);
+  assert.equal(mock.state.requests.length, count);
+  assert.equal(await page.$eval("#input", e => e.value), "early draft");
+  await page.click("#send-btn");
+  await idle(page);
+  assert.equal(mock.state.requests.length, count + 1);
+  assert.deepEqual(requestTexts(mock).filter(t => t.startsWith("u:")), ["u:existing", "u:early draft"]);
+  assert.equal((await page.$$(".history-actions")).length, 4);
+  await page.close();
+});
+
+htest("list: renaming in a stale tab edits only the title and never restores a deleted record", async ({browser, mock}) => {
+  const page = await openPage(browser, mock, {seed:on()});
+  await ask(page, "original");
+  const result = await page.evaluate(async () => {
+    const read = async () => (await chatStore.all()).find(c => c.id === chatId);
+    const rename = title => {
+      document.querySelector("[data-rename]").click();
+      const box = document.querySelector(".chat-item__input");
+      box.value = title;
+      box.blur();
+    };
+    const newer = await read();
+    newer.messages.push({role:"user", text:"other tab"});
+    chatStore.put(newer);
+    rename("new title");
+    const first = await read();
+    chatStore.remove(chatId);
+    rename("later title");
+    return [first.title, first.messages.at(-1).text, !!(await read())];
+  });
+  assert.deepEqual(result, ["new title", "other tab", false]);
+  await page.close();
+});
+
+htest("list: another tab changing chatId does not duplicate this tab's conversation", async ({browser, mock}) => {
+  const page = await openPage(browser, mock, {seed:on()});
+  await ask(page, "first");
+  const result = await page.evaluate(async () => {
+    const initial = chatId;
+    startChat();
+    const other = chatId;
+    openChat(initial);
+    await setChatList(false, true);
+    store.set("chatId", other);
+    await setChatList(true, true);
+    return [chatId === initial, chats.length, (await chatStore.all()).length];
+  });
+  assert.deepEqual(result, [true, 2, 2]);
+  await page.close();
+});
+
+htest("history: a delayed list toggle keeps the live answer bubble", async ({browser, mock}) => {
+  const page = await openPage(browser, mock, {seed:on({chatList:false})});
+  await page.evaluate(() => {
+    const read = chatStore.all;
+    chatStore.all = () => new Promise(resolve => {
+      window.finishToggle = () => { chatStore.all = read; resolve([]); };
+    });
+    window.toggleDone = setChatList(true, true);
+  });
+  await page.waitForFunction(() => !!window.finishToggle);
+  await say(page, "#long first");
+  await page.waitForFunction(() => !!busy?.msg);
+  const kept = await page.evaluate(async () => {
+    const bubble = document.querySelector("#chat").lastElementChild;
+    window.finishToggle();
+    await window.toggleDone;
+    return bubble.isConnected;
+  });
+  assert.ok(kept);
+  await idle(page);
+  assert.ok(await page.evaluate(() => document.querySelector("#chat").lastElementChild.textContent.includes(messages.at(-1).text.slice(0, 12))));
+  await page.close();
+});
+
+htest("list: opening a stale tab's chat never overwrites newer turns or resurrects a deletion", async ({ browser, mock }) => {
+  const page = await openPage(browser, mock, { seed: on() });
+  await ask(page, "original");
+  const result = await page.evaluate(async () => {
+    const id = chatId;
+    startChat();
+    const other = chatId;
+    const read = async () => (await chatStore.all()).find(c => c.id === id);
+    const newer = await read();
+    newer.messages.push({role:"user", text:"new in other tab"});
+    await chatStore.put(newer);
+    openChat(id);
+    const last = (await read()).messages.at(-1).text;
+    openChat(other);
+    await chatStore.remove(id);
+    openChat(id);
+    return [last, !!(await read())];
+  });
+  assert.deepEqual(result, ["new in other tab", false]);
+  await page.close();
+});
+
+htest("history: a pending answer edit survives new chat and sidebar navigation", async ({ browser, mock }) => {
+  for (const enabled of [true,false]) {
+    const page = await openPage(browser, mock, {seed:on({chatList:enabled})});
+    await ask(page, "one");
+    if (enabled) { await page.click("#sidebar-new"); await ask(page, "two"); }
+    const original = await page.evaluate(() => chatId);
+    await clickAction(page, 1, "Edit answer");
+    await page.$eval(".history-editor textarea", e => { e.value = "unsaved reply"; });
+    if (enabled) {
+      await page.evaluate(() => [...document.querySelectorAll(".chat-item")].find(r => r.dataset.id !== chatId).click());
+    }
+    await page.click(enabled ? "#sidebar-new" : "#new-btn");
+    assert.equal(await page.evaluate(() => chatId), original);
+    assert.equal(await page.$eval(".history-editor textarea", e => e.value), "unsaved reply");
+    await page.click("[data-edit-save]");
+    assert.equal((await texts(page))[1], "a:unsaved reply");
+    await page.click(enabled ? "#sidebar-new" : "#new-btn");
+    assert.deepEqual(await texts(page), []);
+    await page.close();
+  }
+});
+
+htest("list: quota failure keeps the list and current conversation until a successful retry", async ({browser, mock}) => {
+  const page = await openPage(browser, mock, {seed:on()});
+  await ask(page, "precious");
+  const original = await texts(page);
+  await page.evaluate(() => {
+    const set = Storage.prototype.setItem;
+    window.denyChat = true;
+    Storage.prototype.setItem = function(key, value) {
+      if (window.denyChat && key === "strata.chat") throw new DOMException("full","QuotaExceededError");
+      return set.call(this,key,value);
+    };
+  });
+  await openSettings(page);
+  await page.click("#s-list");
+  await page.click("#s-apply");
+  await page.waitForSelector(".st-toast--warn");
+  assert.deepEqual(await page.evaluate(() => [listOn, settings.chatList, JSON.parse(localStorage.getItem("strata.sampling")).chatList]), [true,true,true]);
+  assert.deepEqual(await texts(page), original);
+  await page.evaluate(() => { window.denyChat = false; });
+  await page.click("#s-apply");
+  await page.waitForFunction(() => !listOn);
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("strata.chat"))[0].text), "precious");
+  const warnings = await page.evaluate(() => {
+    document.querySelectorAll(".st-toast").forEach(e => e.remove());
+    window.denyChat = true;
+    saveChat(); saveChat();
+    return document.querySelectorAll(".st-toast--warn").length;
+  });
+  assert.equal(warnings, 1);
+  await page.reload();
+  await page.waitForFunction(() => messages.length === 2);
+  assert.deepEqual(await texts(page), original);
   await page.close();
 });
 
@@ -612,6 +927,24 @@ htest("while answering - a waiting message can be taken back, or sent now", asyn
   await page.close();
 });
 
+htest("history: Send during a file read preserves the draft and makes no incomplete request", async ({browser, mock}) => {
+  const page = await openPage(browser, mock);
+  const draft = await page.evaluate(async () => {
+    $("input").value = "read the note";
+    addFiles([new File(["project note"],"note.txt",{type:"text/plain"})]);
+    await send();
+    return [$("input").value, messages.length];
+  });
+  assert.deepEqual(draft, ["read the note",0]);
+  assert.equal(mock.state.requests.length,0);
+  await page.waitForFunction(() => attachments[0]?.kind==="file");
+  await page.evaluate(() => send());
+  assert.equal(mock.state.requests.length,1);
+  assert.match(requestTexts(mock)[0], /project note/);
+  assert.deepEqual(page.errors, []);
+  await page.close();
+});
+
 htest("while answering - Stop keeps a waiting message for you to decide", async ({ browser, mock }) => {
   reset(mock);
   const page = await openPage(browser, mock, { seed: on({ whileBusy: "queue" }) });
@@ -623,6 +956,10 @@ htest("while answering - Stop keeps a waiting message for you to decide", async 
   await sleep(300);
   assert.equal(mock.state.requests.length, 1, "a stopped answer does not send the queued message by itself");
   assert.match(await page.$eval("#pending .pending__text", (e) => e.textContent), /Not sent yet: “later”/);
+  await say(page, "new draft");
+  await sleep(100);
+  assert.equal(mock.state.requests.length, 1, "a fresh Enter does not release the stopped queue");
+  assert.equal(await page.$eval("#input", e => e.value), "new draft");
   await page.click("[data-pending-now]");
   await idle(page);
   await page.waitForFunction(() => messages.length === 4);

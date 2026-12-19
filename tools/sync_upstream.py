@@ -15,9 +15,24 @@ from portable_version import ROOT, source_version, product_version, upstream_ver
 from check_private_paths import is_private_path, private_paths
 from portable_io import atomic_json
 
+# Running "python tools/sync_upstream.py" puts only tools/ on the import
+# path. Verify feeds with this checkout's signer, never the incoming tree.
+if not __package__ and str(ROOT) not in sys.path:
+    sys.path.insert(1, str(ROOT))
+
 
 def git(root, *args, check=True):
-    return subprocess.run(['git', '-c', 'index.threads=1', *args], cwd=root, text=True, encoding='utf-8', capture_output=True, check=check, timeout=300)
+    cmd = ['git', '-c', 'index.threads=1', *args]
+    options = dict(cwd=root, text=True, encoding='utf-8', capture_output=True, check=check, timeout=300)
+    try:
+        return subprocess.run(cmd, **options)
+    except subprocess.CalledProcessError as error:
+        # A Windows git.exe process can crash during the clean-tree preflight.
+        # Only repeat that read, never a fetch, merge or normal Git error.
+        if args != ('status', '--porcelain') or (error.returncode & 0xffffffff) != 0xc0000005:
+            raise
+        print('git status exited with 0xC0000005; retrying the read once', file=sys.stderr)
+        return subprocess.run(['git', '--no-optional-locks', *cmd[1:]], **options)
 
 
 def diagnostic_path(root):

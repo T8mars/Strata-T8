@@ -170,6 +170,86 @@ assert req['messages'][0]['content'][0]['type']=='strata_video'
 
 
 class OptIn(unittest.TestCase):
+    def test_text_only_qwen4_summary_preserves_context_without_enabling_video(self):
+        from types import SimpleNamespace
+        from serve.portable_ui import model_summary
+        from tools import portable_shape_launch as launch, portable_shape_models
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp).resolve()
+            path = data/'profile.json'
+            path.touch()
+            for variant in ('mix-31g', 'ud-iq3_xxs', launch.TEMPORAL_MODEL):
+                source = next(x for x in portable_shape_models.definitions() if x['model_name'].endswith(variant))
+                model = dict(source, vision_available=False, text_only=True, t8_shape_engine=True)
+                cfg = dict(model_name=model['model_name'],args=['--ple-gguf',str(data/model['entry']),'--max-context=8192'])
+                api = SimpleNamespace(model_delivery=lambda _:model, model_api_id=lambda _:model['model_name'],
+                                      config_path=lambda _:path, read_config=lambda _:cfg)
+                with self.subTest(variant=variant):
+                    result = model_summary(data, api)
+                    self.assertEqual(result['qwen4_saved_context'],8192)
+                    self.assertFalse(result['qwen4_temporal'])
+                    cfg['args'][1] = str(data/'other'/model['entry'])
+                    self.assertNotIn('qwen4_saved_context', model_summary(data, api))
+
+    def test_saved_context_accepts_equals_and_stays_bound_to_the_selected_pack(self):
+        from tools import portable_shape_launch as launch
+        data = Path('A')
+        model = dict(model_name=launch.TEMPORAL_MODEL, format='gguf')
+        args = ['--ple-gguf', str(data/'main.gguf'), '--max-context', '8192', '--max-context=65536']
+        cfg = dict(model_name=model['model_name'], args=args)
+        self.assertEqual(launch.saved_qwen4_options(data, model, cfg)['qwen4_saved_context'], 65536)
+        self.assertNotIn('qwen4_saved_context', launch.saved_qwen4_options(Path('B'), model, cfg))
+        args[-1] = '--max-context=999999'
+        self.assertEqual(launch.saved_qwen4_options(data, model, cfg)['qwen4_saved_context'], 8192)
+
+    def test_shape_reimport_scopes_video_and_sidecar_choices_to_one_folder(self):
+        import portable
+        from tools import portable_shape_launch as launch
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            a, b = root/'A', root/'B'
+            a.mkdir()
+            b.mkdir()
+            item = dict(backend='cuda', sha256='fixture')
+            model = dict(shape='q4_lite', format='gguf', model_name=launch.TEMPORAL_MODEL, vision_available=True)
+            old = dict(model_name=model['model_name'], args=['--ple-gguf',str(a/'main.gguf'),'--qwen4-video'],
+                       vision=dict(mmproj=str(a/'vision.gguf'), qwen4_temporal=True))
+            def worker(cmd, **kwargs):
+                portable.save_json(Path(cmd[cmd.index('--output') + 1]),
+                                   dict(args=[], model_name=model['model_name'], t8_component_sha256='fixture'))
+            with (patch.object(portable, 'ROOT', root), patch.object(launch, 'frozen'),
+                  patch.object(launch, 'hardware', return_value=(item, {}, None)),
+                  patch.object(launch.subprocess, 'run', side_effect=worker) as run):
+                def command(folder, native=None, sidecars=None, context=None, vision='auto'):
+                    launch.build_shape_config(portable, folder, model, context, None, vision, None, native,
+                                              None, q4_sidecars=sidecars, old=old, system={'ram':128})
+                    return run.call_args.args[0]
+                old['args'].extend(['--max-context', '8192'])
+                for folder, override, expected in ((a,None,'8192'), (b,None,'32768'), (a,16384,'16384')):
+                    args = command(folder, context=override)
+                    self.assertEqual(args[args.index('--context')+1], expected)
+                self.assertIn('--qwen4-temporal', command(a))
+                self.assertNotIn('--qwen4-temporal', command(b))
+                self.assertIn('--qwen4-temporal', command(b, True))
+                self.assertNotIn('--qwen4-temporal', command(a, False))
+                old['vision'].pop('qwen4_temporal')
+                old['args'].remove('--qwen4-video')
+                self.assertIn('--vision', command(a, context=16384, vision=None))
+                self.assertNotIn('--qwen4-temporal', command(a, vision=None))
+                self.assertNotIn('--vision', command(a, vision='no'))
+                self.assertNotIn('--vision', command(b, vision=None))
+                model['model_name'] = 'qwen4-35b-a3b-ud-q4_k_xl'
+                for key in ('mtp', 'loop'):
+                    old = dict(model_name=model['model_name'], args=['--ple-gguf',str(a/'ple.gguf')])
+                    old['qwen4_' + key] = str(a/key)
+                    other = 'loop' if key == 'mtp' else 'mtp'
+                    args = command(a, sidecars={other:'on'})
+                    self.assertEqual(args[args.index('--qwen4-' + other) + 1], 'on')
+                    self.assertEqual(args[args.index('--qwen4-' + key) + 1], 'off')
+                    for folder, explicit, value in [(a,None,'on'),(b,None,'off'),(b,{key:'on'},'on')]:
+                        cmd = command(folder, sidecars=explicit)
+                        self.assertEqual(cmd[cmd.index('--qwen4-' + key) + 1], value)
+
     def test_restart_preserves_opt_in_and_explicit_disable(self):
         from tools.portable_shape_launch import temporal_settings, TEMPORAL_MODEL
         from tools.portable_qwen4_temporal_runtime import ATOMIC_MODEL
@@ -262,7 +342,7 @@ class ManagedQwen4(unittest.TestCase):
                    'model_name':'qwen4-35b-a3b-openuncensored-q4_k_m'}
             web=root/'portable-settings.json'; web.write_bytes(b'that file is not touched')
             cfg={'t8_runtime':'strata-0.2.26','lib_dirs':[str(root/'signed')],
-                 'cwd':str(root/'vendor/terminal'),'args':['--max-context','4096','--qwen4-video'],
+                 'cwd':str(root/'vendor/terminal'),'args':['--max-context','4096','--vision','--qwen4-video'],
                  'vision':{'qwen4_temporal':True}}
             argv=['managed_config','--data-dir',str(data),'--output',str(output),
                   '--vision','cpu','--context','4096','--qwen4-temporal']
@@ -277,7 +357,7 @@ class ManagedQwen4(unittest.TestCase):
             staged=json.loads(output.read_bytes())
             self.assertEqual(staged['managed_server_entry'],'tools/portable_modern_server.py')
             self.assertEqual(staged['cwd'],str(root/'vendor/terminal'))
-            self.assertEqual(staged['args'],['--max-context','4096','--qwen4-video'])
+            self.assertEqual(staged['args'],['--max-context','4096','--vision','--qwen4-video'])
             self.assertEqual(staged['lib_dirs'],[str(root/'signed')])
             self.assertEqual(staged['host'],'127.0.0.1')
             self.assertEqual(staged['parallel'],1)
