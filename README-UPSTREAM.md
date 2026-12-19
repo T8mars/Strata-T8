@@ -18,7 +18,7 @@ Use the [T8 guide](README.md) for this Windows distribution. The [upstream READM
 
 ### Upstream only — not the T8 updater
 
-The upstream Windows installer is named `Strata-0.2.31-windows-x64-setup.exe`.
+本仓库保留的桌面版文档对应 `Strata-0.2.13-windows-x64-setup.exe`，不是 T8 整合包。T8 使用的上游源码快照为 [v0.2.31](https://github.com/Niko1221/Strata/releases/tag/v0.2.31)。
 Only for an independent installation of the upstream **Terminal**, the upstream latest-release commands are:
 
 ```sh
