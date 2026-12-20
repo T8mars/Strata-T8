@@ -101,6 +101,29 @@ class PortablePack(unittest.TestCase):
         (self.pack/'weights.gguf').unlink()
         with self.assertRaisesRegex(RuntimeError,'missing'):ds.inspect_pack(self.pack)
 
+    def test_deepseek_context_default_saved_and_pack_limit(self):
+        from serve import portable_ui
+        (self.root/'engine-dsv41').mkdir()
+        (self.root/'engine-dsv41/strata-dsv41.exe').touch()
+        with mock.patch.object(portable, 'ROOT', self.root):
+            path, initial = ds.build_config(portable, self.pack)
+            self.assertTrue(portable.context_matches(initial, 8192))
+            for context in (512, 2048, 8192, 16384, 32768, 65536, 131072):
+                _, config = ds.build_config(portable, self.pack, context)
+                portable.save_json(path, config)
+                self.assertEqual(portable_ui.model_summary(self.pack, portable)['deepseek_saved']['context'], context)
+                self.assertTrue(portable.context_matches(ds.build_config(portable, self.pack)[1], context))
+            for bad in (511, 131073, True, 32768.0):
+                with self.assertRaisesRegex(RuntimeError, 'between'):
+                    ds.build_config(portable, self.pack, bad)
+            with (self.pack/'ds4.txt').open('a', encoding='utf8') as f:
+                f.write('max_position_embeddings 4096\n')
+            self.assertEqual(ds.inspect_pack(self.pack)['context_limit'], 4096)
+            with self.assertRaisesRegex(RuntimeError, '4096'):
+                ds.build_config(portable, self.pack, 16384)
+            path.unlink()
+            self.assertTrue(portable.context_matches(ds.build_config(portable, self.pack)[1], 4096))
+
     def test_configuration_preserves_user_settings_and_full_quality(self):
         (self.root/'engine-dsv41').mkdir();(self.root/'engine-dsv41/strata-dsv41.exe').write_bytes(b'fixture')
         with mock.patch.object(portable,'ROOT',self.root),mock.patch.object(portable,'STATE',self.root/'portable-settings.json'),\
@@ -108,7 +131,7 @@ class PortablePack(unittest.TestCase):
             result,cfg=ds.configure(portable,self.pack,32768)
             self.assertEqual(result,0)
             current=portable.read_config(cfg)
-            self.assertTrue(portable.context_matches(current,8192))
+            self.assertTrue(portable.context_matches(current,32768))
             self.assertEqual(current['args'][current['args'].index('--experts')+1],'6')
             current.update(host='0.0.0.0',api_key='test-only',port=9123)
             current['args']+=['--cpu-threads','7'];portable.save_json(cfg,current)

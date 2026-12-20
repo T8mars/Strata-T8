@@ -2,8 +2,9 @@
 
 **By T8star**
 
-## 版本 · 0.2.31-t8.4
+## 版本 · 0.2.31-t8.5
 
+- **DeepSeek 上下文**：8K 是默认值，不再是硬上限。可在「模型设置 → 运行设置」手动填写，或从聊天页快捷切换到 16K、32K、64K、128K。实际可用长度取决于模型包、显存和内存。
 - **稳定性更新**：修复视频分段边界重复、语音转录时间对齐和聊天记录恢复问题。改进 Qwen4 模式恢复、DeepSeek 档位校验与一键更新。
 - **DeepSeek 推理速度**：OpenUncensored 1214 配合 DSpark 新增「均衡 · 4 专家」（仅文本）和「轻量 · 3 专家」（文本或视觉）。已移除 2 专家档；旧 2 专家配置通过启动器加载时回到完整质量，原视觉档保持 3 专家。重要推理建议使用 6 专家。
 - **RTX 5090 兼容**：Qwen4 SQV1 和 DeepSeek 1214 文本加速组件现含 sm_89、sm_120 两套 CUDA 机器码。已实测 RTX 4060 Ti；5090 已验证二进制和模拟启动配置，待真机验证。
@@ -93,7 +94,7 @@ Strata-data 可位于运行包内、旁边或导入的其他路径；仅下载�
 
 ## DeepSeek 本地模型
 
-支持独立的 DeepSeek-V4.1-Flash-1017 和 1214 pack 目录，默认 Full 完整质量，可选择 Faster，上下文最高 8192。具备完整视觉塔的 pack 可在「视觉模式」中选择「NVIDIA GPU 视觉」，默认关闭；已有文本 pack 可继续使用。视频按时间戳抽帧，可附带转录对白，不支持 Qwen 原生时序编码。[文件要求、模型来源与导入](docs/DEEPSEEK-T8.zh-CN.md)。
+支持独立的 DeepSeek-V4.1-Flash-1017 和 1214 pack 目录，默认 Full 完整质量，可选择 Faster，DeepSeek 上下文默认 8192，不是上限。在「模型设置 → 运行设置 → 上下文长度」填写 16384、32768 等数值，保存后重启服务。整合包最高 131072（128K），模型包声明的上限更小时以模型包为准。上下文包含输入和输出，越长越占显存和内存。具备完整视觉塔的 pack 可在「视觉模式」中选择「NVIDIA GPU 视觉」，默认关闭；已有文本 pack 可继续使用。视频按时间戳抽帧，可附带转录对白，不支持 Qwen 原生时序编码。[文件要求、模型来源与导入](docs/DEEPSEEK-T8.zh-CN.md)。
 
 ## 环境与更新
 
@@ -103,7 +104,7 @@ Windows 10 1903+/11 x64、AVX2 CPU、SSD。NVIDIA RTX 20/30/40/50 系列建议 1
 
 仓库每日检查上游正式版本并生成升级候选；完成合并审查和回归验收后，再手动触发发布。用户整合包仍自动检查 T8 正式版，并支持一键更新。[更新机制](docs/UPDATING-T8.md)
 
-整合包 **0.2.31-t8.4** 使用上游 [v0.2.31](https://github.com/Niko1221/Strata/releases/tag/v0.2.31) 稳定组件。整合包保留基础引擎 **0.1.59**，Qwen4 可使用签名引擎 **0.1.79**。兼容 [ComfyUI 节点 1.3.5](https://github.com/T8mars/Comfyui-Strata-T8/releases/tag/v1.3.5)（协议 1）。保留 T8 的 EXE、模型切换、局域网 API、完整时长视频分段、进度恢复、语音转录和音画联合分析。已有模型无需重新下载。详见 [Release](https://github.com/T8mars/Strata-T8/releases/latest) 和[更新说明](docs/UPDATING-T8.md)。
+整合包 **0.2.31-t8.5** 使用上游 [v0.2.31](https://github.com/Niko1221/Strata/releases/tag/v0.2.31) 稳定组件。整合包保留基础引擎 **0.1.59**，Qwen4 可使用签名引擎 **0.1.79**。兼容 [ComfyUI 节点 1.3.5](https://github.com/T8mars/Comfyui-Strata-T8/releases/tag/v1.3.5)（协议 1）。保留 T8 的 EXE、模型切换、局域网 API、完整时长视频分段、进度恢复、语音转录和音画联合分析。已有模型无需重新下载。详见 [Release](https://github.com/T8mars/Strata-T8/releases/latest) 和[更新说明](docs/UPDATING-T8.md)。
 
 上游在适用 NVIDIA 配置中默认启用专家尾部跳过和实测 PCIe 分配，回答可能略有变化。需要恢复此前行为，可在运行配置的 `env` 对象设置 `"STRATA_ROUTE_TAIL_SKIP":"0"` 和 `"STRATA_PCIE_FRAC_DEFAULT":"old"`，然后重启；已有显式 `--pcie-frac` 参数继续优先。上游性能数字取决于硬件与模型，不代表本机速度。
 

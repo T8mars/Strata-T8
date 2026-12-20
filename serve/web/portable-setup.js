@@ -6,7 +6,7 @@ let updateStartedAt = 0, statusRevision = 0, updatePosting = false;
 let networkPosting = false, networkApplying = false;
 let modelHasVision = false;
 let selectedFamily = null, qwenSettings = null, shapeSelected = false, q4Temporal = false, previousModelId = null;
-let editedContext = null;
+let editedContext = null, editedContextPath = null;
 let confirmedPort = null, confirmedScope = 'local';
 let checkedModelPath = null, modelCheckSerial = 0, scanSerial = 0, backupListSerial = 0;
 async function api(path, body) {
@@ -254,12 +254,18 @@ function render(current) {
 // Quick context changes are preview-only until confirmed in this origin.
 // Opening a link cannot reconfigure the service by itself.
 function previewContext(current) {
-  const request = /^#context=(4096|8192|16384|32768|65536|131072)$/.exec(location.hash || '');
+  const request = /^#context=(2048|4096|8192|16384|32768|65536|131072)$/.exec(location.hash || '');
   if (!request || !current.running || current.job.state !== 'ready' || !current.model) return;
-  const limit = current.model.family === 'deepseek41' ? 8192 : 131072;
+  const ds = current.model.family === 'deepseek41';
+  const limit = ds ? current.model.context_limit || 131072 : 131072;
   const n = Number(request[1]);
   const prompt = $('context-preview');
-  if (n > limit || !prompt) return;
+  if (!prompt || (n === 2048 && !ds)) return;
+  if (n > limit) {
+    $('runtime-settings').open = true;
+    fail('当前模型包的上下文上限为 ' + limit + ' tokens，请选择较小的值。', 'context');
+    return;
+  }
   const original = current.model.path;
   const old = current.defaults.context;
   $('runtime-settings').open = true;
@@ -278,6 +284,7 @@ function previewContext(current) {
     }
     $('context').value = String(n);
     editedContext = $('context').value;
+    editedContextPath = original;
     prompt.hidden = true;
     history.replaceState(null, '', location.pathname);
     await importSelectedModel();
@@ -561,6 +568,13 @@ function applyModelCapabilities(model) {
   const modelId = JSON.stringify([model.api_model_id || model.model_name || '', model.path || '']);
   const changed = previousModelId && previousModelId !== modelId;
   const firstPick = !previousModelId && !state?.model;
+  const ds = model.family === 'deepseek41';
+  const limit = ds ? model.context_limit || 131072 : 131072;
+  $('context').max = String(limit);
+  const help = $('context-help');
+  if (help) help.textContent = (ds
+    ? 'DeepSeek 默认 ' + Math.min(8192, limit) + '，当前上限 ' + limit + '。'
+    : 'Qwen 默认 32768，当前上限 131072。') + '上下文包含输入和输出；越长越占显存和内存。';
   modelHasVision = !!model.vision_available;
   $('deepseek-options').hidden = model.family !== 'deepseek41';
   const parts = $('ds-components');
@@ -590,8 +604,12 @@ function applyModelCapabilities(model) {
     if (selectedFamily && selectedFamily !== 'deepseek41') {
       qwenSettings = {modelId:previousModelId, context:$('context').value, vision:$('vision').value, native:$('native-video').checked, backend:$('backend').value};
     }
-    if (saved && editedContext === null && !state?.context_explicit) $('context').value = String(saved.context || 8192);
-    $('context').value = String(Math.min(Number($('context').value) || 8192, 8192));
+    // Start a newly selected pack at its own saved value or 8K. Rechecking
+    // the same pack on submit must never rewrite the user's input.
+    const editedHere = editedContext !== null && (firstPick || editedContextPath === model.path);
+    if ((firstPick || (changed && initialized)) && !state?.context_explicit && !editedHere) {
+      $('context').value = String(saved?.context || Math.min(8192, limit));
+    }
     // Never carry a different pack's GPU opt-in or speed mode into this one.
     if (saved) $('vision').value = modelHasVision && saved.vision === 'gpu' ? 'gpu' : 'no';
     else if (!modelHasVision || (initialized && selectedFamily !== 'deepseek41') || $('vision').value !== 'gpu') $('vision').value = 'no';
@@ -601,7 +619,7 @@ function applyModelCapabilities(model) {
     const samePack = qwenSettings && (qwenSettings.modelId === modelId ||
       (!model.path && !model.api_model_id && !model.model_name));
     const saved = samePack ? qwenSettings : {context:'32768', vision:state?.vision_available ? 'auto' : 'no', native:false, backend:'auto'};
-    // DeepSeek caps the displayed value at 8K; keep the user's original request.
+    // Restore Qwen's previous value rather than inheriting a DeepSeek default.
     $('context').value = editedContext ?? (state?.context_explicit ? String(state.defaults.context) : saved.context);
     $('vision').value = saved.vision;
     $('native-video').checked = saved.native; $('backend').value = saved.backend;
@@ -658,7 +676,10 @@ function applyModelCapabilities(model) {
   syncVisionControls();
   refreshEngineControls();
 }
-$("context").oninput = () => { editedContext = $("context").value; };
+$("context").oninput = () => {
+  editedContext = $("context").value;
+  editedContextPath = $("model-path").value.trim();
+};
 $("model-path").oninput = () => { resetModelCheck(); markSelectedModel(); };
 $("scan").onclick = scan; $("check").onclick = check;
 async function browseModel(gguf) {

@@ -129,7 +129,8 @@ function contextChoices() {
   select.hidden = !setupLink || !Number.isInteger(current) || current < 512;
   if (select.hidden) return;
   const ds = health.family === 'deepseek41' || /^deepseek/i.test(health.model);
-  const values = ds ? [2048,4096,8192] : [4096,8192,16384,32768,65536,131072];
+  const values = [4096,8192,16384,32768,65536,131072];
+  if (ds) values.unshift(2048);
   if (!values.includes(current)) values.push(current);
   const label = t8Text('上下文', 'Context');
   select.replaceChildren(...values.sort((a,b)=>a-b).map(n => {

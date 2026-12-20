@@ -146,8 +146,10 @@ def _deepseek_preferences(portable, path, model):
         if not deepseek.matches_config(model, config):
             return {}
         args = config.get('args', [])
-        context = int(deepseek._option(args, '--max-context') or 8192)
-        return {'context': context if 512 <= context <= 8192 else 8192,
+        limit = model.get('context_limit', deepseek.MAX_CONTEXT)
+        default = min(deepseek.DEFAULT_CONTEXT, limit)
+        context = int(deepseek._option(args, '--max-context') or default)
+        return {'context': context if 512 <= context <= limit else default,
                 'vision': 'gpu' if deepseek.vision_enabled(args) else 'no',
                 'speed': deepseek.saved_speed(args)}
     except (AttributeError, OSError, ValueError, KeyError, TypeError, RuntimeError):
@@ -184,6 +186,7 @@ def model_summary(data, portable):
             'bytes': sum(e['size'] for e in model.get('files', [])), 'complete': True,
             **({'local_weights':bool(model.get('local_weights')), 'dspark_available':bool(model.get('dspark_available')),'ds_release':model.get('ds_release','1017'),
                 'deepseek_saved':_deepseek_preferences(portable, path, model),
+                'context_limit':model.get('context_limit', deepseek.MAX_CONTEXT),
                 'turbo_available':deepseek.turbo_capable(model),
                 'quality_available':(deepseek.turbo_capable(model) and (portable.ROOT/deepseek.SPRINT_ENGINE).is_file()
                                      and (portable.ROOT/deepseek.QUALITY_PROFILE).is_file())}
@@ -345,6 +348,12 @@ class ModelSetup:
         if vision not in ('auto', 'no', 'gpu', 'cpu') or backend not in ('auto', 'cuda', 'hip') or type(native) is not bool:
             raise SetupError('无效的运行设置。')
         summary = model_summary(path.strip().strip('"'), self.portable)
+        if summary['family'] == 'deepseek41':
+            limit = summary.get('context_limit', deepseek.MAX_CONTEXT)
+            if 'context' not in data:
+                context = summary.get('deepseek_saved', {}).get('context', min(deepseek.DEFAULT_CONTEXT, limit))
+            if context > limit:
+                raise SetupError(f'当前 DeepSeek 模型包最多支持 {limit} 个上下文 token，请降低后再保存。')
         for option in ('qwen4_mtp','qwen4_loop'):
             if option in data and (summary['family']!='qwen4-35b-a3b' or data[option] not in ('on','off')):
                 raise SetupError('Qwen4 扩展仅适用于对应的本地模型。')
@@ -427,7 +436,8 @@ class ModelSetup:
             port = self.backend_port or free_port(preferred, exclude=[self.http.server_port] if self.http else [])
         except SetupError:
             port = preferred
-        context = getattr(self.options, 'context', None) or 32768
+        ds_default = min(deepseek.DEFAULT_CONTEXT, model.get('context_limit', deepseek.MAX_CONTEXT))
+        context = getattr(self.options, 'context', None) or (ds_default if model.get('family') == 'deepseek41' else 32768)
         args = cfg.get('args', [])
         if not getattr(self.options, 'context', None):
             for index, arg in enumerate(args):
@@ -464,8 +474,8 @@ class ModelSetup:
                 native = False
             if getattr(self.options, 'backend', None) is None:
                 backend = 'cuda'
-            if getattr(self.options, 'context', None) is None:
-                context = min(context, 8192)
+            if getattr(self.options, 'context', None) is None and cfg.get('arch') != 'deepseek41':
+                context = ds_default
         if new_q4:
             mode = model.get('qwen4_saved_mode', 'frames')
             native = mode == 'native' and bool(model.get('qwen4_temporal'))
@@ -507,7 +517,7 @@ class ModelSetup:
             saved = model.get('deepseek_saved', {})
             speed = saved.get('speed', 'full')
             if getattr(self.options, 'context', None) is None:
-                context = saved.get('context', 8192)
+                context = saved.get('context', ds_default)
             if getattr(self.options, 'vision', None) is None:
                 vision = saved.get('vision', 'no')
         if getattr(self.options, 'speed', None) in deepseek.SPEEDS:

@@ -2815,6 +2815,58 @@ test('T8 video answer clipped while thinking shows a useful error instead of a b
   assert.equal(ui.context.busy,null);
 });
 
+test('DeepSeek quick selector uses all portable sizes and keeps a custom active value',()=>{
+  const select={setAttribute(){},replaceChildren(...opts){this.options=opts;}};
+  const ui={health:{family:'deepseek41',max_context:24576},setupLink:'http://127.0.0.1:8182/',
+    busy:false,$:()=>select,t8Text:zh=>zh,Option:function(label,value){this.value=value;}};
+  const js=source.slice(source.indexOf('function contextChoices()'),source.indexOf("$('quick-context').onchange"));
+  vm.runInNewContext(js+';contextChoices()',ui);
+  assert.equal(select.value,'24576');
+  assert.deepEqual(select.options.map(o=>Number(o.value)),[2048,4096,8192,16384,24576,32768,65536,131072]);
+});
+
+test('changing packs does not treat the prior model context as a new DeepSeek edit',()=>{
+  const u=setupPage(), n=u.nodes;
+  n.context.value='65536'; n.context.oninput();
+  n['model-path'].value='D:/DS';
+  u.run("applyModelCapabilities({family:'deepseek41',path:'D:/DS'})");
+  assert.equal(n.context.value,'8192');
+  n['model-path'].value='D:/other';
+  n.context.value='32768';n.context.oninput();
+  u.run("applyModelCapabilities({family:'deepseek41',path:'D:/other'})");
+  assert.equal(n.context.value,'32768');
+});
+
+test('DeepSeek recheck keeps edited long context, respects the pack and restores the saved value',async()=>{
+  for (const size of [16384,32768,65536,131072]) {
+    const u=setupPage(false,false,'deepseek41');
+    u.nodes['model-path'].value='D:/DS';
+    u.run("applyModelCapabilities({family:'deepseek41',path:'D:/DS',deepseek_saved:{context:16384}})");
+    assert.equal(u.nodes.context.value,'16384');
+    u.nodes.context.value=String(size);u.nodes.context.oninput();
+    await u.run('importSelectedModel()');
+    assert.equal(u.calls.find(c=>c.url==='/api/import').body.context,size);
+  }
+  const u=setupPage();
+  u.run("applyModelCapabilities({family:'deepseek41',path:'D:/short',context_limit:4096})");
+  assert.equal(u.nodes.context.max,'4096');
+  assert.equal(u.nodes.context.value,'4096');
+  u.run("applyModelCapabilities({family:'qwen',path:'Q'})");
+  assert.equal(u.nodes.context.max,'131072');
+});
+
+test('DeepSeek quick context previews 2K and long windows without auto-apply',async()=>{
+  for(const size of [2048,16384,32768,65536,131072]){
+    const u=setupPage(false,false,'deepseek41');
+    u.context.location.hash='#context='+size;
+    u.context.history={replaceState(){}};u.context.requestAnimationFrame=()=>{};
+    u.run("state.model.family='deepseek41';state.defaults.context=8192;applyModelCapabilities(state.model);document.getElementById('context').value='8192';previewContext(state)");
+    assert.equal(u.calls.filter(c=>c.url==='/api/import').length,0);
+    await u.nodes['context-apply'].onclick();
+    assert.equal(u.calls.find(c=>c.url==='/api/import').body.context,size);
+  }
+});
+
 test('context preview only commits to the same unchanged service after confirmation',async()=>{
   for(const action of ['cancel','edited','changed','offline','confirm']){
     const u=setupPage();

@@ -1,3 +1,21 @@
+## Strata-T8 0.2.31-t8.5
+
+### DeepSeek 上下文可调，8K 不再是上限
+
+- 修复手动输入 32768 后，保存、重新打开设置或重建配置时又变回 8192 的问题。已有 8K 配置不会自动升档。
+- 在「模型设置 → 运行设置 → 上下文长度」填写 16384（16K）或 32768（32K）等数值，保存后重启服务。聊天页快捷框可选 2K、4K、8K、16K、32K、64K、128K，跳转到设置页确认后才会重启。
+- 默认 8192，允许手动输入 512–131072。模型包声明的上限更低时以模型包为准。超过上限会明确提示，不再静默缩短。
+- 上下文是输入、历史记录和输出共用的预算，不是单次回复长度。长上下文需要更多显存和内存，建议从 16K 逐步调高。128K 为设置上限，不保证所有设备都能运行。
+
+### 下载与升级
+
+- **已有用户**：结束正在生成的对话，在「模型设置」选择「检查更新 → 一键更新」。无需重新下载模型。
+- **新安装**：只选一种 Windows x64 整合包，下载同名前缀的 7 个文件（.zip.001、.zip.002、.zip.003、.zip.parts.json、.zip.sha256、.zip-ASSEMBLE.bat、.zip-ASSEMBLE.ps1），放在同一目录。运行 .zip-ASSEMBLE.bat，解压合并后的 ZIP，双击 Strata-T8.exe。其余组件由更新器使用。
+- **Portable-NoModels**：含 EXE、Python、引擎和运行依赖，不含模型权重。已有 DeepSeek 或 Qwen4 模型的用户选这个即可。
+- **VisionReady-NoMainModel**：仅额外附带 Qwen3.8 视觉投影器，不含主模型、语音模型或 Qwen4、DeepSeek 视觉权重。
+
+[安装指南](https://github.com/T8mars/Strata-T8/blob/v0.2.31-t8.5/README-PORTABLE.zh-CN.md) · [DeepSeek 设置](https://github.com/T8mars/Strata-T8/blob/v0.2.31-t8.5/docs/DEEPSEEK-T8.zh-CN.md) · [本次变更](https://github.com/T8mars/Strata-T8/compare/v0.2.31-t8.4...v0.2.31-t8.5)
+
 ## Strata-T8 0.2.31-t8.4
 
 ### 视频、聊天和模型设置修复

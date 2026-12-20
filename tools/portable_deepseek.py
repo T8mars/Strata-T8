@@ -7,6 +7,10 @@ from pathlib import Path
 import re
 
 
+DEFAULT_CONTEXT = 8192
+MAX_CONTEXT = 131072  # shared upper bound of the portable settings and chat UI
+
+
 def small_text(path, limit=32*1024**2):
     if not path.is_file() or not 0 < path.stat().st_size <= limit:
         raise RuntimeError('Missing or oversized DeepSeek metadata: '+path.name)
@@ -293,6 +297,10 @@ def inspect_pack(directory, *, cache=None):
     expected = {'hidden_size':'5120', 'num_hidden_layers':'40', 'vocab_size':'129280'}
     if any(geometry.get(k) != v for k, v in expected.items()):
         raise RuntimeError('This pack does not match DeepSeek V4.1 Flash (1017/1214)')
+    limit = geometry.get('max_position_embeddings', str(MAX_CONTEXT))
+    if not re.fullmatch(r'[0-9]{1,10}', limit) or int(limit) < 512:
+        raise RuntimeError('Invalid DeepSeek max_position_embeddings in ds4.txt')
+    context_limit = min(MAX_CONTEXT, int(limit))
     lines = small_text(directory/'tensors.txt').splitlines()
     local = _local_index(directory, geometry, lines)
     lines, omitted, remap = local or (lines, (), False)
@@ -342,7 +350,7 @@ def inspect_pack(directory, *, cache=None):
            and geometry.get('dspark_block_size','0') not in ('','0')
            and len(geometry.get('compress_ratios','').split(','))==43)
     return {'family':'deepseek41','model':'LOCAL','model_name':name,'ds_release':release,
-            'dspark_available':draft and 'mtp.0.main_proj.weight' in tensors,
+            'context_limit':context_limit, 'dspark_available':draft and 'mtp.0.main_proj.weight' in tensors,
             'pack_dir':str(directory), 'text_only':not pictures, 'vision_available':pictures,
             **({'local_weights':True} if local else {}),
             **({'index_key':projection} if projection else {}),
@@ -736,8 +744,9 @@ def build_config(portable, directory, context=None, backend=None, vision=None, p
     card = check_hardware(portable, cfg)
     lib_dir = engine.parent
     args = list(cfg.get('args', []))
+    limit = model.get('context_limit', MAX_CONTEXT)
     if context is None:
-        context = 8192
+        context = min(DEFAULT_CONTEXT, limit)
         for i, arg in enumerate(args):
             if arg == '--max-context':
                 try:
@@ -749,10 +758,8 @@ def build_config(portable, directory, context=None, backend=None, vision=None, p
                     context = int(arg.partition('=')[2])
                 except ValueError as error:
                     raise RuntimeError('Invalid saved DeepSeek context; set --context explicitly') from error
-    # A first selection may inherit Qwen's 32K form value. Keep saved DS choices otherwise.
-    if type(context) is not int or context < 512:
-        raise RuntimeError('DeepSeek context must be between 512 and 8192')
-    context = min(context, 8192)
+    if type(context) is not int or not 512 <= context <= limit:
+        raise RuntimeError(f'DeepSeek context must be between 512 and {limit}')
     def option(flag, value, only_missing=False):
         nonlocal args
         if only_missing and any(a==flag or a.startswith(flag+'=') for a in args):
