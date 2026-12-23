@@ -1,3 +1,22 @@
+## Strata-T8 0.2.31-t8.6
+
+### DeepSeek 1214：新增 T8 智能加速（试用）
+
+- **怎么开启**：在模型设置选择带配套 DSpark 的 OpenUncensored 1214，选择「DeepSeek 推理速度 → T8 智能加速」，保存并进入。两种 Windows 整合包都含所需引擎，不含 DeepSeek 权重。已有完整模型无需重新下载或转换。
+- **什么时候用**：同一份资料连续追问、反复使用相同的系统提示或工具说明，建议试智能档。普通短问不一定更快，**默认仍是 Full**。智能档仅支持文本，切换「图片和视频」会选回完整质量，请重新保存。
+- **如何加速**：独立引擎 0.1.91 保留主模型 6 个专家，验证草稿并在低命中时退避。复用完全匹配的提示前缀。在实测的 RTX 4060 Ti 16GB 上，满足内存条件时给长提示单独分配处理空间。
+- **看实际效果**：聊天页区分草稿已加载和本轮是否实际参与，显示上轮采纳、复用、正文首字及整轮耗时。采纳率不是加速比，不承诺输出与其他引擎逐字相同。
+- **兼容性**：旧模型 ID、上下文设置、Full 和质量优先引擎保留。新引擎在就绪前退出时，条件允许则尝试一次稳定版 Full；不会重发已开始的回答。
+
+### 下载与升级
+
+- **已有用户**：结束正在生成的对话，在「模型设置」选择「检查更新 → 一键更新」。无需重新下载模型。
+- **新安装**：只选一种 Windows x64 整合包，下载同名前缀的 7 个文件（.zip.001、.zip.002、.zip.003、.zip.parts.json、.zip.sha256、.zip-ASSEMBLE.bat、.zip-ASSEMBLE.ps1），放在同一目录。运行 .zip-ASSEMBLE.bat，解压合并后的 ZIP，双击 Strata-T8.exe。其余组件由更新器使用。
+- **Portable-NoModels**：含 EXE、Python、引擎和运行依赖，不含模型权重。已有 DeepSeek 或 Qwen4 模型的用户选这个即可。
+- **VisionReady-NoMainModel**：仅额外附带 Qwen3.8 视觉投影器，不含主模型、语音模型或 Qwen4、DeepSeek 视觉权重。
+
+[安装指南](https://github.com/T8mars/Strata-T8/blob/v0.2.31-t8.6/README-PORTABLE.zh-CN.md) · [DeepSeek 设置](https://github.com/T8mars/Strata-T8/blob/v0.2.31-t8.6/docs/DEEPSEEK-T8.zh-CN.md) · [本次变更](https://github.com/T8mars/Strata-T8/compare/v0.2.31-t8.5...v0.2.31-t8.6)
+
 ## Strata-T8 0.2.31-t8.5
 
 ### DeepSeek 上下文可调，8K 不再是上限

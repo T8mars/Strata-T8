@@ -188,6 +188,8 @@ def model_summary(data, portable):
                 'deepseek_saved':_deepseek_preferences(portable, path, model),
                 'context_limit':model.get('context_limit', deepseek.MAX_CONTEXT),
                 'turbo_available':deepseek.turbo_capable(model),
+                'smart_available':(deepseek.smart_capable(model) and (portable.ROOT/deepseek.smart.ENGINE).is_file()
+                                   and (portable.ROOT/deepseek.QUALITY_PROFILE).is_file()),
                 'quality_available':(deepseek.turbo_capable(model) and (portable.ROOT/deepseek.SPRINT_ENGINE).is_file()
                                      and (portable.ROOT/deepseek.QUALITY_PROFILE).is_file())}
                if model['family']=='deepseek41' else {}),

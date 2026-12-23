@@ -322,7 +322,11 @@ def _refresh_updated_config(cfg_path, state, current, *, enable_vision=False, vi
         engine = ROOT/'engine-dsv41'
         from tools import portable_deepseek as ds
         exe = engine/'strata-dsv41.exe'
-        if ds.saved_speed(config.get('args', [])) in ds.LOCAL_MODES:
+        speed = ds.saved_speed(config.get('args', []))
+        if speed == 'smart':
+            exe = ds.check_smart_engine(ROOT, ds.check_hardware(sys.modules[__name__], config), config.get('env'))
+            engine = exe.parent
+        elif speed == 'quality':
             exe = ds.check_sprint_engine(ROOT, ds.check_hardware(sys.modules[__name__], config))
         config.update(exe=str(exe),cwd=str(ROOT),lib_dirs=[str(engine)])
         config.setdefault('fit_max_tokens',False)
@@ -539,8 +543,8 @@ def main():
     ap.add_argument('--qwen4-mtp',choices=['on','off'],help='Use a separately prepared local Qwen4 drafter; no download')
     ap.add_argument('--qwen4-loop',choices=['on','off'],help='Use a separately supplied matching local Qwen4 Loop file; no download')
     ap.add_argument('--runtime-lane',choices=['standard','compat'],help='Existing Qwen packs only: current signed engine or paired T8 compatibility engine')
-    ap.add_argument('--speed', choices=['full', 'faster', 'dspark', 'balance4', 'light3', 'quality'],
-                    help='DeepSeek: full/DSpark/quality use 6 experts, faster 5; OpenUncensored 1214: balance4 uses 4 (text), light3 uses 3 (text or vision); fewer experts may reduce accuracy')
+    ap.add_argument('--speed', choices=['full', 'faster', 'dspark', 'balance4', 'light3', 'quality', 'smart'],
+                    help='DeepSeek: full/DSpark/quality/smart use 6 experts (smart: optional 1214 text engine 0.1.91), faster 5; OpenUncensored 1214: balance4 uses 4 (text), light3 uses 3 (text or vision); fewer experts may reduce accuracy')
     ap.add_argument('--backend', choices=['cuda', 'hip'])
     ap.add_argument('--port', type=int)
     ap.add_argument('--vision', choices=['no', 'auto', 'gpu', 'cpu'], help='use the bundled vision encoder (offline)')

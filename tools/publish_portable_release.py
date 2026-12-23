@@ -171,6 +171,10 @@ def audit_archive(archive, checksum, meta, head, edition, *, root=ROOT):
         features = _zip_json(package, prefix+'/features.json', 1024**2) if 'features.json' in listed else {}
         from portable_qwen4_temporal_runtime import PIN, RUNTIME_DIR
         from portable_deepseek import SPRINT_ARCHS
+        from portable_ds_smart import audit_package
+        audit_package(listed, features.get('deepseek1214_smart_engine'))
+        if features.get('deepseek1214_smart_engine') and not features.get('deepseek1214_accelerator'):
+            raise ValueError('T8 Smart requires the T8 quality profiles')
         if features.get('qwen4_native_runtime') or any(
                 p.casefold().startswith(RUNTIME_DIR.as_posix() + '/') for p in listed):
             audit_temporal(listed, features.get('qwen4_native_runtime'),

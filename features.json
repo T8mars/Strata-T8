@@ -73,6 +73,7 @@
   ],
   "deepseek1214_import": "offline-verified",
   "deepseek1214_draft": "opt-in",
+  "deepseek1214_smart_mode": "opt-in",
   "deepseek1214_video": "timestamped-frames",
   "qwen4_gguf_catalog": 25
 }

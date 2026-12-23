@@ -366,6 +366,74 @@ function setupPage(legacy=false, invalid=false, family='qwen') {
   vm.runInContext(script,context); vm.runInContext('render('+JSON.stringify(current)+')',context);
   return {nodes,calls,navigations,context,run:code=>vm.runInContext(code,context)};
 }
+test('T8 Smart is explicit, preserves 128K and switches pictures to Full',async()=>{
+  const ui=setupPage(), prior=ui.context.fetch;
+  const model={path:'D:/DS',label:'1214',family:'deepseek41',local_weights:true,vision_available:true,
+    dspark_available:true,smart_available:true,turbo_available:true,context_limit:131072};
+  ui.context.fetch=async(url,options)=>url==='/api/check'?{ok:true,json:async()=>({model})}:prior(url,options);
+  ui.nodes['model-path'].value=model.path;
+  const apply=m=>ui.run('applyModelCapabilities('+JSON.stringify(m)+')');
+  apply(model);
+  const speed=ui.nodes['deepseek-speed'];
+  assert.equal(ui.nodes['smart-mode'].hidden,false);
+  assert.notEqual(speed.value,'smart');
+  speed.value='smart'; speed.onchange();
+  assert.equal(ui.nodes.vision.value,'no');
+  assert.match(ui.nodes['deepseek-hint'].textContent,/0\.1\.91/);
+  ui.nodes['mode-frames'].onclick();
+  assert.equal(ui.nodes.vision.value,'gpu');
+  assert.equal(speed.value,'full');
+  speed.value='smart'; speed.onchange();
+  ui.nodes.context.value='131072';
+  await ui.run('importSelectedModel()');
+  const saved=ui.calls.find(c=>c.url==='/api/import').body;
+  assert.equal(saved.speed,'smart');
+  assert.equal(saved.vision,'no');
+  assert.equal(saved.context,131072);
+  apply({...model,smart_available:false});
+  assert.equal(ui.nodes['smart-mode'].hidden,true);
+  assert.equal(speed.value,'full');
+  apply({...model,dspark_available:false});
+  assert.equal(ui.nodes['smart-mode'].disabled,true);
+});
+
+test('Smart chat badge separates proposal counters, memory bypass, startup fallback and unload',()=>{
+  const el={dataset:{}};
+  const ctx=vm.createContext({$:()=>el,t8Text:a=>a});
+  vm.runInContext(source.slice(source.indexOf('function renderSmart('),source.indexOf('function render(m)')),ctx);
+  const show=(fields={},state='idle')=>ctx.renderSmart({version:'0.1.91',route:'verified',draft_loaded:true,...fields},{state});
+  show({offered:10,accepted:8});
+  assert.match(el.textContent,/上轮采纳 8\/10/);
+  show({offered:10,accepted:8,expert_cache_gb:'62',last_request:{finish:'stop',first_body_s:1.8,first_token_s:.25,elapsed_s:4.2}});
+  assert.match(el.textContent,/上轮正文首字 1\.8 s · 上轮总计 4\.2 s/);
+  assert.match(el.title,/首 token 0\.25 s/);
+  assert.match(el.title,/62 GB/);
+  show({draft_loaded:false,direct_for_memory:true,reason:'suffix',offered:16,accepted:16});
+  assert.match(el.textContent,/未加载草稿.*上轮后缀采纳 16\/16/);
+  assert.doesNotMatch(el.textContent,/草稿已加载/);
+  show({prefill_chunk:1536});
+  assert.match(el.title,/独立预填充分块 1536/);
+  ctx.renderSmart({route:'waiting'},{state:'unloaded'},true);
+  assert.match(el.textContent,/正在加载模型/);
+  assert.doesNotMatch(el.textContent,/上轮|草稿已加载/);
+  show({last_request:{finish:'cancel',elapsed_s:6}});
+  assert.doesNotMatch(el.textContent,/总计/);
+  show({route:'full',reason:'short'});
+  assert.match(el.textContent,/短请求直出/);
+  assert.doesNotMatch(el.textContent,/采纳/);
+  show({route:'full',draft_loaded:false,direct_for_memory:true});
+  assert.match(el.textContent,/显存紧张/);
+  show({fallback:true,version:'0.1.59'});
+  assert.equal(el.dataset.fallback,'true');
+  assert.match(el.textContent,/回退 Full/);
+  ctx.t8Text=(a,b)=>b;
+  show({},'unloaded');
+  assert.match(el.textContent,/Awaiting load/);
+  assert.doesNotMatch(el.textContent,/Drafter loaded/);
+  ctx.renderSmart(undefined,{});
+  assert.equal(el.hidden,true);
+});
+
 test('1214 file selection resolves its pack and waits for the choice of GPU pictures before importing',async()=>{
   const ui=setupPage(), prior=ui.context.fetch, root='F:/移动模型';
   const model={path:root,label:'DeepSeek 1214',family:'deepseek41',local_weights:true,vision_available:true,dspark_available:false};
@@ -533,7 +601,7 @@ test('DeepSeek menu has no retired presets or links to them',()=>{
   const html=fs.readFileSync(path.join(__dirname,'../serve/web/portable-setup.html'),'utf8');
   const menu=html.split('<select id="deepseek-speed"')[1].split('</select>')[0];
   assert.deepEqual([...menu.matchAll(/value="([^"]+)"/g)].map(m=>m[1]).sort(),
-    ['balance4','dspark','faster','full','light3','quality']);
+    ['balance4','dspark','faster','full','light3','quality','smart']);
   assert.doesNotMatch(menu,/Sprint|Turbo|2 个专家|2 专家|冲刺/);
 });
 

@@ -406,10 +406,11 @@ async function scan() {
       };
       if (model.family === 'deepseek41' && model.turbo_available && model.dspark_available) {
         // One recommended entry point; faster lossy modes remain in the selector.
-        const mode = model.quality_available ? 'quality' : 'dspark';
+        const mode = model.smart_available ? 'smart' : model.quality_available ? 'quality' : 'dspark';
         const quick = document.createElement('button');
         quick.type = 'button'; quick.className = 'button secondary candidate-turbo';
-        quick.textContent = mode === 'quality' ? '设置质量优先（6 专家）' : '设置 DSpark（6 专家）';
+        quick.textContent = mode === 'smart' ? '设置智能加速（6 专家）'
+          : mode === 'quality' ? '设置质量优先（6 专家）' : '设置 DSpark（6 专家）';
         quick.disabled = button.disabled;
         quick.onclick = () => {
           if (choosing || networkPosting || setupJobBusy(state)) return;
@@ -521,7 +522,7 @@ function renderMediaOptions(available, canUseNative) {
 function syncVisionControls() {
   const ds = selectedFamily === 'deepseek41';
   // Explicitly enabling pictures must never leave an incompatible speed selected.
-  if (ds && $('vision').value === 'gpu' && ['quality', 'balance4'].includes($('deepseek-speed').value)) {
+  if (ds && $('vision').value === 'gpu' && ['quality', 'smart', 'balance4'].includes($('deepseek-speed').value)) {
     $('deepseek-speed').value = 'full';
   }
   const hip = $('backend').value === 'hip';
@@ -548,6 +549,7 @@ function updateDeepSeekHint() {
     full: '保留全部 6 个专家，适合复杂推理。速度优先可切换其他档位。',
     faster: '每个 token 使用 5 个专家，速度与回答质量可能改变。',
     dspark: '由草稿模型预测后再用 6 个专家验证。实际加速取决于命中率。',
+    smart: '仅文本 · 0.1.91 引擎，保留 6 个专家。适合同一份资料连续追问，普通短问不一定更快。草稿命中率低时会暂时直出。切换图片和视频将恢复完整质量，保存后生效。',
     quality: '仅文本 · 支持 sm_89 / sm_120（含 RTX 5090）。保留全部 6 个专家，由主模型严格验证草稿。计算和代码建议把聊天设置中的思考调为高。启用 GPU 视觉时切回完整质量。保存后生效。',
     balance4: '仅文本 · 4 个专家验证 DSpark 草稿，适合日常对话和写作初稿。仍有精度损失，重要推理请选完整质量。启用图片与视频时切回完整质量。保存后生效。',
     light3: ($('vision').value === 'gpu' ? '图片与视频' : '仅文本') +
@@ -556,7 +558,7 @@ function updateDeepSeekHint() {
   hint.dataset.warning = String(['balance4', 'light3'].includes(mode));
 }
 $('deepseek-speed').onchange = () => {
-  if (['quality', 'balance4'].includes($('deepseek-speed').value)) {
+  if (['quality', 'smart', 'balance4'].includes($('deepseek-speed').value)) {
     $('vision').value = 'no';
     syncVisionControls();
   }
@@ -597,6 +599,9 @@ function applyModelCapabilities(model) {
       option.disabled = option.hidden = !turbo;
       if (!turbo && $('deepseek-speed').value === mode) $('deepseek-speed').value = 'full';
     }
+    const smart = turbo && !!model.smart_available;
+    if ($('smart-mode')) $('smart-mode').disabled = $('smart-mode').hidden = !smart;
+    if ((!smart || (changed && !saved)) && $('deepseek-speed').value === 'smart') $('deepseek-speed').value = 'full';
     const quality = turbo && !!model.quality_available;
     $('quality-mode').disabled = $('quality-mode').hidden = !quality;
     if (!quality && $('deepseek-speed').value === 'quality') $('deepseek-speed').value = 'full';

@@ -140,7 +140,13 @@ def main():
                         help='Include the pinned experimental Windows CUDA 13 sm_89 + sm_120 Qwen4 video runtime')
     parser.add_argument('--include-deepseek1214', action='store_true',
                         help='Stage the pinned OpenUncensored 1214 CUDA 13 sm_89 + sm_120 text accelerator')
+    parser.add_argument('--include-deepseek1214-smart', action='store_true',
+                        help='Add the pinned DS 0.1.91 text engine alongside Full and T8 quality')
     options = parser.parse_args()
+    if options.include_deepseek1214_smart:
+        from stage_deepseek_smart import stage as stage_smart, smart
+        smart.verify_engine(ROOT/'.portable-build')
+        options.include_deepseek1214 = True
     edition = options.edition
     NAME = archive_name(META['version'], edition).removesuffix('.zip')
     TARGET = OUT/NAME
@@ -210,6 +216,9 @@ def main():
         from portable_deepseek import SPRINT_ARCHS
         features['deepseek1214_accelerator'] = True
         features['deepseek1214_accelerator_archs'] = [f'sm_{a}' for a in SPRINT_ARCHS]
+    if options.include_deepseek1214_smart:
+        stage_smart(ROOT/'.portable-build', TARGET)
+        features['deepseek1214_smart_engine'] = smart.VERSION
     if options.include_qwen4_temporal:
         features['qwen4_native_runtime'] = stage_for_package(ROOT,TARGET)
     (TARGET/'features.json').write_text(json.dumps(features, indent=2), encoding='utf-8')

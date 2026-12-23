@@ -1204,6 +1204,15 @@ class StrataEngine:
             self.native_video_build = (build.get('capabilities') or {}).get('native_video') is True
         except (OSError, ValueError):
             self.info["version"] = None
+        self.t8_smart = None
+        if '--t8-smart' in args or Path(str(exe)).parent.name.lower() == 'engine-dsv41-smart':
+            from tools import portable_ds_smart as smart
+            if (os.name != 'nt' or not cwd or not env or env.get('T8_DS1214_BOUND_STORE') != '1'
+                    or Path(exe) != Path(cwd) / smart.ENGINE):
+                raise RuntimeError('智能加速要求 Windows 的 1214 独立组件。')
+            smart.options(args)
+            self.t8_smart = smart.Session()
+            self.info['t8_smart'] = self.t8_smart.state
         if lazy:
             return
         # Measure at each actual load, not when the lazy service was created.
@@ -1211,7 +1220,20 @@ class StrataEngine:
         if (os.name == 'nt' and env and env.get('T8_DS1214_BOUND_STORE') == '1'
                 and os.path.basename(str(exe)).lower() == 'strata-dsv41.exe'):
             from tools.portable_deepseek import launch_1214
+            if self.t8_smart is not None:
+                from tools.portable_deepseek import check_smart_launch
+                env = check_smart_launch(cwd, exe, args, env)
+                if not log:
+                    log = self.log_path = smart.local_log(cwd)
             args, env = launch_1214(args, env)
+            if self.t8_smart is not None:
+                gpu = int(args[args.index('--gpus') + 1]) if '--gpus' in args else 0
+                visible = env.get('CUDA_VISIBLE_DEVICES', '').split(',')
+                physical = visible[gpu].strip() if gpu < len(visible) else ''
+                if physical.isdecimal():
+                    gpu = int(physical)
+                args = self.t8_smart.plan(args, card_free_mib(gpu) if not physical or physical.isdecimal() else None)
+                args, env = self.t8_smart.prefill(args, env, gpu)
         self.unloaded = False            # `ended` stays True until READY (below): not alive while starting (#344)
         self.log = open(log, "a", encoding="utf-8") if log else subprocess.DEVNULL
         loading = threading.Event()                     # set once READY: the narrator below stops
@@ -1282,6 +1304,30 @@ class StrataEngine:
                     pass
             elapsed = time.monotonic() - spawned_at
             self.close()  # A bad READY can leave a live child; preserve T8's confirmed-exit cleanup.
+            if self.t8_smart is not None and exit_status is not None and not timed_out:
+                # Only a confirmed exit before READY allows one pinned Full start.
+                # Never overlap two backends, retry a cancellation or replay a stream.
+                check_cancel(cancel)
+                requested, session = self.spawn, self.t8_smart
+                stable, direct, child = smart.stable_start(cwd, requested[1], requested[4])
+                remaining = start_timeout_s
+                if remaining is not None and remaining > 0:
+                    remaining -= time.monotonic() - spawned_at
+                    if remaining <= 0:
+                        raise EngineStarting('Full fallback would exceed the READY deadline')
+                print(f'[strata] T8 Smart exited before READY ({exit_status}); trying Full once, 6 experts', flush=True)
+                check_cancel(cancel)
+                stable_offset = os.path.getsize(log)
+                try:
+                    self._initialize(stable, direct, cwd, log, child, False, cancel, remaining,
+                                     cpus, START_RETRIES, None, None)
+                finally:
+                    self.spawn, self.start_timeout_s = requested, start_timeout_s
+                session.ready(start_log_text(log, stable_offset), direct, self.info)
+                session.fallback()
+                self.t8_smart = session
+                self.info.update(version=session.state['version'], t8_smart=session.state)
+                return
             if (exit_status is not None and _attempt < START_RETRIES and
                     transient_start_failure(log, log_start, elapsed, exit_status)):
                 wait_s = 2.0 * (2 ** _attempt)
@@ -1362,6 +1408,10 @@ class StrataEngine:
             self.info.update(drafting.engine_info(args, start_log_text(log, log_start), drafting.take_note()))
         except Exception:                               # noqa: BLE001 - a note must never stop a start
             pass
+        if self.t8_smart is not None:
+            self.t8_smart.ready(start_log_text(log, log_start), args, self.info)
+            # INFO engine=ds4-0.1 is the wire protocol, not the component build.
+            self.info.update(version=smart.VERSION, t8_smart=self.t8_smart.state)
         self.ended = False                              # READY: alive from here (restart() set it True, #344)
         # the engine's stdout on a thread, so a request can wait with a timeout (heartbeats, cancel checks)
         self.gen = self.__dict__.get("gen", 0) + 1      # which engine process this is (a request notes its own); first, so
@@ -1549,6 +1599,10 @@ class StrataEngine:
         """Release GPU/RAM between requests, retaining the spawn config for automatic reloading."""
         self.close()
         self.unloaded = True
+        if getattr(self, 't8_smart', None) is not None:
+            from tools import portable_ds_smart as smart
+            self.t8_smart = smart.Session()
+            self.info.update(version=smart.VERSION, t8_smart=self.t8_smart.state)
 
     RESTART_RETRY_S = 15.0   # between the tries of restart(): a dying engine's VRAM may take a while to come back
 
@@ -1580,6 +1634,8 @@ class StrataEngine:
         self.starting = True                     # prepare() answers 503 "starting" meanwhile (#344)
         try:
             self.close()
+            if '--t8-smart' in self.spawn[1]:
+                tries = 1  # the bounded startup fallback above owns this load
             for i in range(tries):
                 # #344: not alive until READY - __init__ sets max_context to 0 and blocks until the engine says
                 # READY, and a request that saw alive() in that window skipped load() and failed with "context
@@ -2836,6 +2892,23 @@ class StrataEngine:
             if prefill_only:
                 raise ValueError("Native video cannot be prefill_only")
             head = f"GENIV {int(max_new)}{self.sampling_keys(sampling or {})}{rid_key} {embeddings} {media_spans}"
+        session = getattr(self, 't8_smart', None)
+        choice = turn = None
+        if session is not None and not prefill_only and not embeddings and rid is None and media_spans is None:
+            turn = (sampling or {}).get('_t8_turn')
+            greedy = ' temperature=' not in head
+            choice = (turn.select(session, max_new, greedy) if turn is not None
+                      else session.choose(max_new, greedy=greedy))
+            head += ' spec=' + str(int(choice[0]))
+
+        def record_done(line):
+            # The HTTP parser can close the generator as soon as it sees EOS;
+            # the authoritative DONE counters then arrive in the STOP drain.
+            self._parse_done(line)
+            if turn is None and choice is not None and session is self.t8_smart and self.proc is proc:
+                session.finish(choice, self.last)
+                self.info['t8_smart'] = session.state
+
         # Single-token answers can finish before a draft window pays for its
         # extra reads. Use the same full model directly, only for short greedy
         # text requests in T8 Quality. Never change sampling or expert count.
@@ -2939,7 +3012,7 @@ class StrataEngine:
                     except (IndexError, ValueError):
                         pass
                 elif line.startswith("DONE"):
-                    self._parse_done(line)
+                    record_done(line)
                     done = True
                     if self.last.get("finish") == "nonfinite":   # #879
                         raise EngineNonFinite("the engine's logits became non-finite (#879)")
@@ -2976,7 +3049,7 @@ class StrataEngine:
                     if line is None or line.startswith("ERR"):
                         break
                     if line.startswith("DONE"):
-                        self._parse_done(line)
+                        record_done(line)
                         break
                     if not self.can_stop:
                         heard = time.monotonic()
@@ -4185,6 +4258,13 @@ def engine_args(cfg: dict, exe: str | None = None, *, announce: bool = True) -> 
     (strata_control/drafting.py engine_form). `announce=False` builds the arguments without the "[strata] drafting" lines
     and without leaving a note for the next engine start (the retry arguments of mtp_retry_args)."""
     args = list(cfg["args"])
+    if '--t8-smart' in args:
+        # T8 Smart uses a separate DSpark protocol, not Qwen's draft rules.
+        from tools import portable_ds_smart as smart
+        if (not smart.valid_config(cfg, cfg.get('cwd'))
+                or (exe and Path(exe) != Path(cfg['exe']))):
+            raise RuntimeError('智能加速设置无效，请重新选择 1214 智能档并保存。')
+        return args
     # "user_args" (strata_control/user_args.py): the options the person set by hand, over the generated ones at every start,
     # so a setup run or the app rewriting "args" cannot undo them (#3216 #3215 #3270)
     if cfg.get("user_args"):
@@ -4842,7 +4922,12 @@ def engine_arch_note(cfg: dict, cards: dict[int, int] | None = None, built: dict
             if not isinstance(exe, str) or engine_component.is_reference(exe):
                 return None
             built = json.loads((Path(exe).parent / "BUILD.json").read_text(encoding="utf-8-sig"))
-        archs = sorted({int(re.sub(r"\D", "", str(a))) for a in built.get("archs") or [] if re.sub(r"\D", "", str(a))})
+        # CUDA component manifests can use CMake lists ("75;80;86;89;90;120a").
+        # Iterating that field character-by-character reports sm_0 ... sm_9.
+        entries = built.get("archs") or []
+        if isinstance(entries, str):
+            entries = re.split(r"[,;\s]+", entries)
+        archs = sorted({int(re.sub(r"\D", "", str(a))) for a in entries if re.sub(r"\D", "", str(a))})
         if not archs:
             return None
         if cards is None:
@@ -6204,6 +6289,8 @@ class Service:
             "structured_output": {"formats": ["json_object", "json_schema"], "method": "prompt_and_validate",
                                   "constrained_decoding": False, "stream_buffered": True},
             "engine": (getattr(self.engine, "info", {}) or {}).get("version"),
+            **({"t8_smart": self.engine.t8_smart.state}
+               if getattr(self.engine, 't8_smart', None) is not None else {}),
             "started": int(self.started_at), "uptime_s": int(time.time() - self.started_at),
             "cache_max_tokens": ctx,
             "context": {"native": ctx, "max_positions": ctx},
@@ -6652,10 +6739,23 @@ class Service:
         if not on:
             return
         user_id, system_id = self.deepseek_turn_ids()
-        pts = deepseek_restore_points(ids, user_id, system_id, tail)
+        session = getattr(getattr(self, 'engine', None), 't8_smart', None)
+        smart = session is not None and not session.state.get('fallback')
+        least = RESTORE_LEAST
+        if smart:
+            if os.environ.get('STRATA_DS4_REUSE') == '0':
+                return
+            from tools.portable_ds_smart import PREFIX_MIN
+            least = PREFIX_MIN
+        pts = deepseek_restore_points(ids, user_id, system_id, tail, least=least)
         pref = req.get("strata_prefix")
-        if (isinstance(pref, dict) and pref.get("tokens")) or os.environ.get("STRATA_DS4_RESTORE_SHARED") == "0":
-            pts.pop("shared", None)   # (the system prompt is already the pin's, or STRATA_DS4_RESTORE_SHARED=0: no shared mark)
+        shared = os.environ.get("STRATA_DS4_RESTORE_SHARED") != "0"
+        if (isinstance(pref, dict) and pref.get("tokens")) or not shared:
+            pts.pop("shared", None)
+        if smart:
+            if pts.get("tail", RESTORE_LEAST) < RESTORE_LEAST:
+                pts.pop("tail")  # retain the stock tail cost limit
+            session.restore_marks(pts, pref, shared)
         if pts:
             req["_restore"] = pts
 
@@ -6897,6 +6997,7 @@ class Service:
         # one arrived.  A reasoning-budget continuation is another native generation, not another API request,
         # so the generated reasoning must not become this request's cached input (#615).
         segments = []
+        smart_turn = None
         timed_out = False
         trace = getattr(self.request_trace, "record", None)
         waiting = time.perf_counter()
@@ -6994,6 +7095,10 @@ class Service:
                     before = getattr(self.engine, "last", None)
                     last_print = time.time()
                     prompt, thought = ids, 0            # thought: the reasoning tokens so far (the budget's count)
+                    if getattr(self.engine, 't8_smart', None) is not None:
+                        from tools.portable_ds_smart import Request
+                        smart_turn = Request(bool(thinking))
+                        sampling = dict(sampling or {}, _t8_turn=smart_turn)
                     for ev in opening:
                         yield "event", ev
                     while True:
@@ -7057,6 +7162,9 @@ class Service:
                                         reasoning_text += ev.text or ""
                                     if ev.kind in ("content", "tool_start", "tool_call"):
                                         answered = True
+                                        if (smart_turn is not None and smart_turn.first_body_s is None
+                                                and ev.kind == "content" and (ev.text or "").strip()):
+                                            smart_turn.first_body_s = round(time.perf_counter() - waiting, 3)
                                     yield "event", ev
                                 if evs:
                                     last_out = time.perf_counter()
@@ -7248,6 +7356,9 @@ class Service:
                     with self.status_lock:
                         if st.get("busy") and not timed_out:
                             last = request_stats(segments)          # only this request's own DONEs count
+                            if smart_turn is not None:
+                                smart_turn.settle(self.engine, last, finish, first=first_engine_token_s,
+                                                  elapsed=round(time.perf_counter() - waiting, 3))
                             started = st.get("started", time.time())
                             cvec = (getattr(self.engine, "info", {}) or {}).get("cvec", 0)
                             loaded = str(cvec) not in ("0", "", "None")
@@ -10910,8 +11021,10 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     svc.launch_attestation = launch_attestation
     if cfg.get('arch')=='deepseek41':
         svc.deepseek_release=cfg.get('deepseek_release','1017')
-        svc.t8_quality = svc.deepseek_release == '1214' and '--t8-quality' in cfg.get('args', [])
-        svc.t8_default_effort = svc.t8_quality and cfg.get('t8_quality_default_effort') is True
+        svc.t8_quality = svc.deepseek_release == '1214' and any(
+            flag in cfg.get('args', []) for flag in ('--t8-quality', '--t8-smart'))
+        svc.t8_default_effort = (svc.t8_quality and '--t8-quality' in cfg.get('args', [])
+                                 and cfg.get('t8_quality_default_effort') is True)
     if (cfg.get("arch") or "") == "deepseek41" and vision is None and a.engine == "strata":
         # DeepSeek-V4.1 reads pictures with the engine's own tower (--vision on, the default): no separate reader process.
         # `--vision off` in the config's args, or a pack without a tower, leaves svc.vision None: pictures are refused with the 400 as before.

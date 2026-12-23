@@ -6,6 +6,11 @@ import os
 from pathlib import Path
 import re
 
+if __package__:
+    from . import portable_ds_smart as smart
+else:
+    import portable_ds_smart as smart
+
 
 DEFAULT_CONTEXT = 8192
 MAX_CONTEXT = 131072  # shared upper bound of the portable settings and chat UI
@@ -284,16 +289,24 @@ def _cache(root):
 
 
 
-def inspect_pack(directory, *, cache=None):
-    """Check every indexed tensor's byte range without reading multi-GB weights."""
-    directory = selected_root(directory)
+def _read_geometry(directory):
     geometry = {}
     for line in small_text(directory/'ds4.txt', 65536).splitlines():
         if line.strip():
-            key, value = line.split(None, 1)
+            fields = line.split(None, 1)
+            if len(fields) != 2:
+                raise RuntimeError('Invalid DeepSeek geometry field')
+            key, value = fields
             if key in geometry:
                 raise RuntimeError('Duplicate DeepSeek geometry field: '+key)
             geometry[key] = value
+    return geometry
+
+
+def inspect_pack(directory, *, cache=None):
+    """Check every indexed tensor's byte range without reading multi-GB weights."""
+    directory = selected_root(directory)
+    geometry = _read_geometry(directory)
     expected = {'hidden_size':'5120', 'num_hidden_layers':'40', 'vocab_size':'129280'}
     if any(geometry.get(k) != v for k, v in expected.items()):
         raise RuntimeError('This pack does not match DeepSeek V4.1 Flash (1017/1214)')
@@ -350,6 +363,7 @@ def inspect_pack(directory, *, cache=None):
            and geometry.get('dspark_block_size','0') not in ('','0')
            and len(geometry.get('compress_ratios','').split(','))==43)
     return {'family':'deepseek41','model':'LOCAL','model_name':name,'ds_release':release,
+            'smart_layout':smart.compatible_layout(geometry),
             'context_limit':context_limit, 'dspark_available':draft and 'mtp.0.main_proj.weight' in tensors,
             'pack_dir':str(directory), 'text_only':not pictures, 'vision_available':pictures,
             **({'local_weights':True} if local else {}),
@@ -398,6 +412,11 @@ def matches_config(model, cfg):
     speed = saved_speed(args)
     if profile_conflict(args, speed):
         return False
+    if speed == 'smart':
+        if not smart_capable(model) or not cfg.get('cwd') or not smart.valid_config(cfg, cfg['cwd']):
+            return False
+    elif Path(cfg.get('exe') or '').parent.name.lower() == smart.FOLDER:
+        return False
     if speed == 'quality':
         if (not turbo_capable(model) or not valid_local_args(args, speed)
                 or not cfg.get('cwd') or Path(cfg.get('exe') or '') != Path(cfg['cwd']) / SPRINT_ENGINE):
@@ -445,10 +464,10 @@ def set_option(args, flag, value):
 TURBO_PROFILE = 'data/deepseek1214-ou.profile'
 TURBO_SHA256 = 'ee4f22bf9ec3a418505776736618e2c75ec10572f4edd1a02ff11d6f4a823019'
 SPEEDS = {'full': (6, 'none'), 'faster': (5, 'none'), 'dspark': (6, 'on'),
-          'balance4': (4, 'on'), 'light3': (3, 'on'), 'quality': (6, 'on')}
-QUALITY_PROFILE = 'data/deepseek1214-ou-quality.profile'
+          'balance4': (4, 'on'), 'light3': (3, 'on'), 'quality': (6, 'on'), 'smart': (6, 'on')}
+QUALITY_PROFILE = smart.PROFILE
 QUALITY_SHA256 = '6da5b3af79c45749cfee9a4fd16bcdfb5fad923ecd8241792cbf458c0f8f0254'
-LOCAL_MODES = ('quality',)
+LOCAL_MODES = ('quality', 'smart')
 REDUCED_MODES = ('balance4', 'light3')
 PROFILE_MODES = (*REDUCED_MODES, *LOCAL_MODES)
 # Local build, not a replacement for the bundled multi-architecture engine.
@@ -510,7 +529,9 @@ def launch_1214(args, env):
     """Apply transient text tuning, never save it into a later Full/vision profile."""
     if retired_speed(args):
         raise RuntimeError('旧档位已移除，请重新选择 3 至 6 专家。')
-    if '--t8-quality' in args:
+    if smart.FLAG in args:
+        args, env = smart.translate(args, env)
+    elif '--t8-quality' in args:
         # Keep headroom for the Windows compositor during verification. Keep
         # the established LRU default. The reuse policy is opt-in.
         defaults = [('--reserve-mib', 1250), ('--ssd-policy', 'lru')]
@@ -542,7 +563,7 @@ def valid_local_args(args, speed):
     required = {'--expert-profile':profile, '--vision':'off', '--experts':str(SPEEDS[speed][0]), '--dspark':'on'}
     flags = [item.split('=', 1)[0] for item in args]
     return (args.count('--t8-' + speed) == 1 and flags.count('--profile-readonly') == 1 and '--profile-readonly' in args
-            and flags.count('--t8-quality') + flags.count('--t8-sprint') == 1
+            and flags.count('--t8-quality') + flags.count('--t8-sprint') + flags.count(smart.FLAG) == 1
             and _option(args, '--parallel') in (None, '1') and ',' not in (_option(args, '--gpus') or '')
             and all(flags.count(k) == 1 and _option(args, k) == v for k, v in required.items()))
 
@@ -552,10 +573,17 @@ def check_quality_profile(root):
     if (not path.is_file() or path.stat().st_size != 40 * 384 * 4
             or hashlib.sha256(path.read_bytes()).hexdigest() != QUALITY_SHA256):
         raise RuntimeError('六专家路由统计文件缺失或损坏，请校验整合包或选择完整质量。')
-    for key in ('DS4_LANE_SKIP','DS4_SKIP_CPU','DS4_YOCO_KEEP','STRATA_DS4_DISK_SKIP_W',
+    for key in ('DS4_TOPK','DS4_LANE_SKIP','DS4_SKIP_CPU','DS4_YOCO_KEEP','STRATA_DS4_DISK_SKIP_W',
                 'STRATA_DS4_RAM_SKIP_W','STRATA_DS4_PROMPT_SKIP','DS4_YOCO'):
         if key in os.environ:
             raise RuntimeError('质量优先档禁止覆盖专家或提示词计算，请先移除环境变量 ' + key)
+
+
+def check_smart_engine(root, card, env=None):
+    smart.check_platform(card, _compute_capability(card))
+    smart.check_env(os.environ)
+    smart.check_env(env or {})
+    return smart.verify_pair(root)
 
 
 def check_sprint_engine(root, card):
@@ -584,9 +612,15 @@ def check_saved_speed(portable, cfg):
         check_turbo_profile(portable.ROOT)
     if speed in REDUCED_MODES and not valid_reduced_mode(cfg, speed, portable.ROOT):
         raise RuntimeError('所选档位与引擎或专家数不一致，请重新保存。')
-    if speed == 'quality':
-        check_quality_profile(portable.ROOT)
     if speed in LOCAL_MODES:
+        check_quality_profile(portable.ROOT)
+    if speed == 'smart':
+        if not smart.valid_config(cfg, portable.ROOT):
+            raise RuntimeError('智能加速仅适用于 1214 原模型、6 专家、单卡单会话，请重新保存设置。')
+        check_smart_engine(portable.ROOT, check_hardware(portable, cfg), cfg.get('env'))
+    elif Path(cfg.get('exe') or '').parent.name.lower() == smart.FOLDER:
+        raise RuntimeError('智能加速组件与当前档位不匹配，请重新保存。')
+    elif speed == 'quality':
         if not valid_local_args(cfg['args'], speed):
             raise RuntimeError('加速参数与所选档位不一致，请重新保存。')
         engine = check_sprint_engine(portable.ROOT, check_hardware(portable, cfg))
@@ -597,6 +631,25 @@ def check_saved_speed(portable, cfg):
 def turbo_capable(model):
     return (model.get('ds_release') == '1214' and model.get('dspark_available') is True
             and model.get('model_name') == 'deepseek-v4.1-flash-1214-openuncensored')
+
+
+def smart_capable(model):
+    return turbo_capable(model) and model.get('smart_layout') is True
+
+
+def check_smart_launch(root, exe, args, env):
+    if (not env or env.get('T8_DS1214_BOUND_STORE') != '1' or not root
+            or Path(exe) != Path(root) / smart.ENGINE):
+        raise RuntimeError('智能加速仅支持整合包内已验证的独立引擎。')
+    opts = smart.options(args)
+    smart.check_env(env)
+    smart.verify_pair(root)
+    check_quality_profile(root)
+    # The portable may have built a local view of a relocated index. Recheck
+    # its small geometry file, not hundreds of GB of weights, on every reload.
+    if not smart.compatible_layout(_read_geometry(Path(opts['--pack']))):
+        raise RuntimeError('智能加速只接受当前 1214 模型和配套 DSpark 结构。')
+    return smart.isolated_env(env, root, opts['--pack'])
 
 
 def check_turbo_profile(root):
@@ -641,7 +694,7 @@ def upgrade_retired(cfg, root):
     # Replace retired settings only; never change the selected pack, tokenizer or API.
     if cfg.get('arch') != 'deepseek41' or not retired_speed(cfg.get('args', [])):
         return cfg
-    args = [a for a in cfg['args'] if a.partition('=')[0] not in ('--t8-sprint', '--t8-quality')]
+    args = [a for a in cfg['args'] if a.partition('=')[0] not in ('--t8-sprint', '--t8-quality', smart.FLAG)]
     _speed_profile(args, 'full', root)
     args = set_option(set_option(args, '--experts', 6), '--dspark', 'none')
     engine = Path(root)/'engine-dsv41/strata-dsv41.exe'
@@ -652,6 +705,8 @@ def upgrade_retired(cfg, root):
 
 def profile_conflict(args, speed):
     """A later override must not make bundled T8 profile flags look like stock mode."""
+    if any(arg.partition('=')[0] == smart.FLAG for arg in args) and speed != 'smart':
+        return True
     if speed in PROFILE_MODES:
         return False  # These modes already validate every required flag and its count.
     for i, arg in enumerate(args):
@@ -669,6 +724,8 @@ def profile_conflict(args, speed):
 def saved_speed(args):
     if retired_speed(args):
         return 'full'
+    if smart.FLAG in args:
+        return 'smart'
     if '--t8-quality' in args:
         return 'quality'
     if _option(args, '--dspark') == 'on':
@@ -695,13 +752,13 @@ def _speed_profile(args, speed, root):
         if args[i:i+1] == ['--profile-readonly']:
             del args[i]
     if speed in PROFILE_MODES:
-        if speed == 'quality':
+        if speed in LOCAL_MODES:
             check_quality_profile(root)
         else:
             check_turbo_profile(root)
         if _option(args, '--expert-profile') is not None:
-            raise RuntimeError('已配置自定义专家统计文件。请保留原模式或移除自定义 --expert-profile 后再启用轻量或均衡档。')
-        args.extend(['--expert-profile', QUALITY_PROFILE if speed == 'quality' else TURBO_PROFILE])
+            raise RuntimeError('已配置自定义专家统计文件。请保留原模式或移除自定义 --expert-profile 后再启用内置加速档。')
+        args.extend(['--expert-profile', QUALITY_PROFILE if speed in LOCAL_MODES else TURBO_PROFILE])
         if '--profile-readonly' not in args:
             args.append('--profile-readonly')
 
@@ -729,7 +786,7 @@ def build_config(portable, directory, context=None, backend=None, vision=None, p
     if vision == 'cpu':
         raise RuntimeError('DeepSeek pictures use its own CUDA vision tower; CPU vision is available for Qwen')
     if speed is not None and (not isinstance(speed,str) or speed not in SPEEDS):
-        raise RuntimeError('Invalid DeepSeek speed: choose full, faster, dspark, balance4, light3 or quality')
+        raise RuntimeError('Invalid DeepSeek speed: choose full, faster, dspark, balance4, light3, quality or smart')
     if speed in ('dspark', *PROFILE_MODES) and not model.get('dspark_available'):
         raise RuntimeError('DSpark requires a matching prepared drafter for this model')
     if speed in PROFILE_MODES and not turbo_capable(model):
@@ -790,13 +847,19 @@ def build_config(portable, directory, context=None, backend=None, vision=None, p
     if speed == 'balance4' and vision == 'gpu':
         raise RuntimeError('均衡档仅支持文本。图片与视频请选择轻量或完整质量。')
     if speed is not None:
-        args = [x for x in args if x.partition('=')[0] not in ('--t8-sprint', '--t8-quality')]
+        args = [x for x in args if x.partition('=')[0] not in ('--t8-sprint', '--t8-quality', smart.FLAG)]
         if speed in LOCAL_MODES:
             if vision == 'gpu':
                 raise RuntimeError('本地加速档仅支持文本，请关闭视觉或选择轻量。')
             if (_option(args, '--parallel') not in (None, '1') or ',' in (_option(args, '--gpus') or '')):
                 raise RuntimeError('本地加速档仅支持单卡、单会话。')
-            engine = check_sprint_engine(portable.ROOT, card)
+            if speed == 'smart':
+                if not smart_capable(model):
+                    raise RuntimeError('智能加速只支持带匹配 DSpark 的 OpenUncensored 1214，请选择完整质量。')
+                engine = check_smart_engine(portable.ROOT, card, cfg.get('env'))
+                lib_dir = engine.parent
+            else:
+                engine = check_sprint_engine(portable.ROOT, card)
             args.append('--t8-' + speed)
         _speed_profile(args, speed, portable.ROOT)
         experts, drafter = SPEEDS[speed]
@@ -815,6 +878,10 @@ def build_config(portable, directory, context=None, backend=None, vision=None, p
         cfg.pop('reasoning_effort')
     if speed == 'quality' and 'reasoning_effort' not in cfg:
         cfg.update(reasoning_effort='high', t8_quality_default_effort=True)
+    if speed == 'smart':
+        smart.options(args)
+        if not smart.valid_config(cfg, portable.ROOT):
+            raise RuntimeError('智能加速需要 1214 纯文本、单卡和单会话配置。')
     cfg.setdefault('engine_ready_s',3600)
     cfg.setdefault('fit_max_tokens',False)
     cfg['port'] = port if port is not None else cfg.get('port',8080)

@@ -439,12 +439,66 @@ $("unload-btn").onclick = async () => {
   }
 };
 
+function renderSmart(s, live, loading = false) {
+  const el = $('smart-status');
+  if (!el) return;
+  el.hidden = !s;
+  if (!s) return;
+  const unloaded = live.state === 'unloaded' || s.route === 'waiting';
+  const fallback = !unloaded && !loading && s.fallback;
+  el.dataset.fallback = fallback ? 'true' : 'false';
+  const parts = [t8Text('T8 智能', 'T8 Smart'), t8Text('6 专家', '6 experts')];
+  if (loading) {
+    parts.push(t8Text('正在加载模型，首次运行需要读盘…', 'Loading model from disk…'));
+  } else if (unloaded) {
+    parts.push(t8Text('等待加载', 'Awaiting load'));
+  } else {
+    parts.push(s.version);
+    if (fallback) {
+      parts.push(t8Text('新引擎未启动，已回退 Full', 'Startup failed, using Full'));
+    } else {
+      if (s.draft_loaded === true) parts.push(t8Text('草稿已加载', 'Drafter loaded'));
+      if (s.draft_loaded === false) parts.push(s.direct_for_memory
+        ? (s.free_mib_before === null ? t8Text('显存余量未知，未加载草稿', 'Free VRAM unknown, drafter off')
+          : t8Text('显存紧张，未加载草稿', 'Low VRAM, drafter off'))
+        : t8Text('未加载草稿', 'Drafter not loaded'));
+      if (s.offered > 0) {
+        const source = s.reason === 'suffix' ? t8Text('上轮后缀采纳 ', 'Last suffix accepted ') : t8Text('上轮采纳 ', 'Last accepted ');
+        parts.push(source + s.accepted + '/' + s.offered);
+      } else if (s.route === 'full') {
+        parts.push(s.reason === 'short' ? t8Text('上轮短请求直出', 'Last: short, direct')
+          : s.reason === 'backoff' ? t8Text('上轮低命中退避', 'Last: low acceptance, direct')
+          : t8Text('上轮主模型直出', 'Last: direct'));
+      } else {
+        parts.push(t8Text('按请求自动选择', 'Auto per request'));
+      }
+      if (s.reused > 0) parts.push(t8Text('复用 ', 'Reused ') + s.reused + ' tokens');
+      if (s.backoff_next) parts.push(t8Text('同类直出剩余 ', 'Direct requests left: ') + s.backoff_next);
+    }
+  }
+  const last = !loading && !unloaded && s.last_request;
+  const help = [t8Text('采纳数 / 提议数不是提速比例。时间从进入引擎队列开始。', 'Accepted / offered drafts are not speedup. Times start at engine queue entry.')];
+  if (last && ['stop', 'length'].includes(last.finish) && Number.isFinite(last.elapsed_s)) {
+    if (Number.isFinite(last.first_body_s)) {
+      parts.push(t8Text('上轮正文首字 ', 'Last: first text ') + last.first_body_s.toFixed(1) + ' s');
+    }
+    parts.push(t8Text('上轮总计 ', 'Last: total ') + last.elapsed_s.toFixed(1) + ' s');
+    if (Number.isFinite(last.first_token_s)) help.push(t8Text('首 token ', 'First token ') + last.first_token_s.toFixed(2) + ' s');
+  }
+  if (!loading && !unloaded && !fallback && s.prefill_chunk) help.push(t8Text('独立预填充分块 ', 'Dedicated prefill chunk ') + s.prefill_chunk);
+  if (!loading && !unloaded && s.expert_cache_gb) help.push(t8Text('专家缓存预算 ', 'Expert cache budget ') + s.expert_cache_gb + ' GB');
+  const label = parts.join(' · ');
+  if (label !== el.textContent) el.textContent = label;
+  el.title = help.join(' · ');
+}
+
 function render(m) {
   const live = m.live || {}, hw = m.hardware || {}, st = m.hardware_static || {}, eng = m.engine || {}, h = m.history || {};
   const last = (m.requests || [])[0];
   // the header pill. modelOp and a local load win over "N queued": with parallel requests, queued stays up through
   // ensure_loaded(), and metrics stay "unloaded" until the engine is READY. An image POST in that window is still a load.
   const localLoad = live.state === "unloaded" && (busy != null || imageBusy);
+  renderSmart(eng.t8_smart, live, localLoad || modelOp === "load");
   if (modelOp === "load") {
     setPill("idle", tr("model.loading", "Loading…"));
   } else if (modelOp === "unload") {
