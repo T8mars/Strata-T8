@@ -55,6 +55,10 @@ third_party/strata-ggml/** text eol=lf
 # These two legacy native inputs are pinned byte-for-byte in the published CUDA build.
 tools/vision/CMakeLists.txt text eol=lf
 tools/vision/strata_vision.cpp text eol=lf
+# The pinned DeepSeek build also used LF. Do not convert these on Windows.
+src/dsv41/ds4_main.cpp text eol=lf
+src/dsv41/ds4_model.cu text eol=lf
+src/dsv41/ds4_model.hpp text eol=lf
 # Release manifests are signed over their exact wire bytes, not Git's native line endings.
 data/upstream-*/strata-feed.json binary
 data/upstream-*/strata-feed.json.sig binary
