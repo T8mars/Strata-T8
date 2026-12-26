@@ -2,6 +2,8 @@
 
 从 **0.2.30-t8.2** 开始，两种 Windows 发行包均附带可选的 SQV1 时序组件。整合包不附带主权重或这个模型的视觉权重。
 
+**30 系看不到「原生视频」？** `0.2.30-t8.2` 不含 sm_86 的 SQV1 引擎。请更新完整组件，确认选的是下列两种主权重之一，且对应的 mmproj 在同一目录。点「检查目录」→「原生视频」→「保存并进入」（运行中选「保存并切换模型」）。VisionReady 自带的 Qwen3.8 投影器不能代替 Qwen4 的 mmproj。其他量化或发版不一定支持 SQV1。30 系已核对机器码和模拟启动配置，未做真机推理。
+
 ## 模型和路径
 
 从 [作者的同一固定版 GGUF](https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF/tree/81a0b3d826fcfb27cdc3a04ee91df94218a451d7) 取以下文件，放入同一个独立目录。在 Strata 模型设置选择该目录，不要把模型复制到整合包内。
@@ -19,12 +21,12 @@ API ID：`qwen4-35b-a3b-openuncensored-q4_k_m`。客户端以模型设置可复�
 
 [AtomicChat 固定版](https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF/tree/cad1f6be6a0dfaf5fa1fbdd47b2f7a18dd547681) 是不同发布者的构建，不是上面的 OpenUncensored 权重。目录含单体 `Qwen4-35B-A3B-Uncensored-AD-Q4_K_M.gguf`（38.58 GB）；如需视觉，同目录使用该发布的 `mmproj-Qwen4-35B-A3B-BF16.gguf`（0.903 GB），不要混用。能证明同版的是 SHA-256，而不是文件夹名字。
 
-API ID：`qwen4-35b-a3b-atomicchat-ad-q4_k_m`。加载已有文件不需要重新下载，无匹配 projector 时只提供文本。下面的 CUDA 13 / sm_89、sm_120 原生设定同样属于实验候选，不会在普通启动时自动打开。
+API ID：`qwen4-35b-a3b-atomicchat-ad-q4_k_m`。加载已有文件不需要重新下载，无匹配 projector 时只提供文本。下面的 CUDA 13 / sm_86、sm_89、sm_120 原生设定同样属于实验候选，不会在普通启动时自动打开。
 
 ## 视频：多图与真正的时序编码是两条路
 
 - **抽帧多图**使用普通 Qwen4 图片读取器，每帧单独编码；不需要专用时序组件。
-- **原生时序（实验）**默认关闭。双架构组件适用于 Windows NVIDIA CUDA 13、`sm_89` 或 `sm_120`（含 RTX 5090），视觉编码在 CPU。模型设置启用后，会校验两份组件及 GPU 条件。启动后的引擎和编码器都要完成 SQV1 握手；`GET /v1/status` 的 `native_verified` 代表握手，不代表模型盲测已通过。失败时报错，不切成多图。
+- **原生时序（实验）**默认关闭。0.2.31-t8.6 的组件适用于 Windows NVIDIA CUDA 13、`sm_86`（RTX 30）、`sm_89` 或 `sm_120`（含 RTX 5090），视觉编码在 CPU。模型设置启用后，会校验两份组件及 GPU 条件。启动后的引擎和编码器都要完成 SQV1 握手；`GET /v1/status` 的 `native_verified` 代表握手，不代表模型盲测已通过。失败时报错，不切成多图。
 - **源帧率**按实际帧时间戳分段，适用于变帧率。分析的秒数不等于帧数上限；每次请求仍有上下文、像素和时长预算。超过整片分段预算时缩短范围，不能把处理前几秒当作处理全片。
 - **语音**不是模型的原生音频能力。可选 [Confucius4-R2T2 2B 配置](VIDEO-SPEECH.zh-CN.md) 或导入已有时标字幕。转录默认关闭。启用后对白和画面按源视频时间结合，转录内容不能替代画面证据。
 - [ComfyUI 节点](https://github.com/T8mars/Comfyui-Strata-T8) 连接正在运行的 Strata API，不从 ComfyUI 直接加载这些权重。长视频用 `StrataVideoAnalyzeFull`；`sampling_strategy=source` 单独选择原始帧率。
@@ -47,4 +49,4 @@ Windows、RTX 4060 Ti（16 GB 显存）、128 GB 内存：两套模型均完成�
 
 在 VS 2022 x64 开发者命令行配置 CUDA 13、CMake 和 Ninja 后运行 `python tools/build_cuda_addons.py`。
 输出在 `.portable-build/cuda-addons/`。仅复查已有产物可加 `--inspect-only`。
-脚本用 cuobjdump 检查两个架构的原生机器码，不会安装程序或改写校验值。通过实机验证后再更新 SQV1 清单及 DeepSeek 加速引擎的 SHA-256。
+脚本用 cuobjdump 分别检查 SQV1 的 sm_86、sm_89、sm_120 和 DeepSeek 的 sm_89、sm_120 原生机器码，不会安装程序或改写校验值。通过实机验证后再更新 SQV1 清单及 DeepSeek 加速引擎的 SHA-256。

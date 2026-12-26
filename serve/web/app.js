@@ -122,7 +122,27 @@ $("api-key-save").onclick = () => saveApiKey(true);
 let health = {model: "strata", images: false, max_context: 0};
 const t8Text = (zh, en) => StrataI18n.lang === 'zh' ? zh : en;
 let setupLink = null, lastVideoModes = null;
+function historyFitHelp() {
+  return t8Text('仅在纯文本对话快满时生效。保留系统指令、当前问题和最近对话；更早的内容会取首尾摘录或整轮略过。原聊天记录不变。',
+    'Only for text chats near the limit. Keep instructions, the current question and recent turns. Earlier turns may be excerpted or omitted. The saved chat is unchanged.');
+}
+$('history-fit').checked = store.get('ds1214_autofit', false) === true;
+$('history-fit').onchange = () => {
+  const enabled = $('history-fit').checked;
+  const saved = store.set('ds1214_autofit', enabled);
+  toast('info', enabled ? t8Text('已开启自动压缩', 'Auto-fit enabled') : t8Text('已关闭自动压缩', 'Auto-fit disabled'),
+    (enabled ? historyFitHelp() : '') + (saved ? '' : t8Text('本次更改仅对当前页面有效。', 'This change applies only to this page.')), 7500);
+};
 function contextChoices() {
+  const option = $('history-fit-option');
+  if (option) {
+    option.hidden = health.strata_compact_history !== true;
+    if (!option.hidden) {
+      $('history-fit-text').textContent = t8Text('自动压缩', 'Auto-fit');
+      option.title = historyFitHelp();
+      $('history-fit').disabled = !!busy;
+    }
+  }
   const select = $('quick-context');
   if (!select) return;
   const current = Number(health.max_context);
@@ -195,6 +215,8 @@ async function loadHealth() {
     $("attach-btn").title = health.images ? "Attach a text file, picture or video (or drop it here)"
                                           : "Attach a text file (or drop it here)";
     contextChoices();
+    // Saved messages may have rendered before /health advertised Auto-fit.
+    if (messages.at(-1)?.fitRetry) syncActions();
     const videoStatus = await (await fetch('v1/status', {headers: headers()})).json();
     const modes = videoStatus.capabilities?.video?.modes || [];
     $('video-mode').hidden = !modes.includes('frames');
@@ -1280,6 +1302,7 @@ function setBusy(on) {
   syncActions();
   syncChatTools();
   $('quick-context').disabled = on;
+  $('history-fit').disabled = on;
   $('quick-lang').disabled = $('lang').disabled = on || !!panel;
   $("s-list").disabled = $("s-edit").disabled = !!busy || !!panel;      // they change the messages on the screen
   renderUndoBar();
@@ -1432,8 +1455,13 @@ async function send(payload) {
   }
   return generateReply(true);
 }
+function historyFitNote(report) {
+  const counts = fmt(report.original_tokens) + ' → ' + fmt(report.prompt_tokens) + ' tokens';
+  return t8Text('本轮压缩 ' + counts + ' · 摘录 ' + report.excerpt_turns + ' 轮，略过 ' + report.omitted_turns + ' 轮 · 原记录保留',
+    'Auto-fit ' + counts + ' · ' + report.excerpt_turns + ' excerpted, ' + report.omitted_turns + ' omitted · history kept');
+}
 // an answer for the messages as they are: the last one is a user turn
-async function generateReply(newTurn = false) {
+async function generateReply(newTurn = false, fitOnce = false) {
   const denseVideo = messages[messages.length - 1]?.videos?.find(v => v.plan);
   const cachedAnalysis = !newTurn && denseVideo && StrataHistory.completedVideoAnalysis(denseVideo);
   const m = {role: "assistant", text: "", reasoning: "", time: Date.now()};
@@ -1463,7 +1491,10 @@ async function generateReply(newTurn = false) {
   if (projectionLoaded()) body.experimental_speed_projection = !!settings.esp;
   if (settings.mcp !== false && mcpInfo.tools > 0) body.strata_mcp = true;   // this server may run MCP tools for it
 
-  let firstAt = null, thinkStart = null, usage = null, frame = 0;
+  const textChat = !denseVideo && health.strata_compact_history === true &&
+    body.messages.every(turn => typeof turn.content === 'string');
+  if (textChat && (fitOnce || $('history-fit').checked)) body.strata_compact_history = true;
+  let firstAt = null, thinkStart = null, usage = null, frame = 0, fitReport = null;
   let videoAnswerFailed = false, interruptionDetail = '';
   let reader;
   const paint = () => { frame = 0; updateAssistant(el, m, true); scrollDown(); };
@@ -1515,6 +1546,14 @@ async function generateReply(newTurn = false) {
       let msg = `HTTP ${r.status}`;
       try { msg = (await r.json()).error.message || msg; } catch (e) { /* not json */ }
       if (r.status === 401) msg = tr("toast.keyNeeded", "This server needs an API key: add it under About > Settings.");
+      if (r.status === 400 && health.strata_compact_history &&
+          /exceeds the context window|exceed context limit|prompt is too long/i.test(msg)) {
+        m.fitRetry = textChat && !body.strata_compact_history && body.messages.some(turn => turn.role === 'assistant');
+        const action = m.fitRetry
+          ? t8Text('勾选输入框旁的「自动压缩」后再发一次，或调大上下文。', 'Enable Auto-fit beside the input and resend, or increase context.')
+          : t8Text('请缩短当前问题或附件，或调大上下文。', 'Shorten the current input or attachments, or increase context.');
+        msg = t8Text('对话已超出当前上下文。', 'The conversation exceeds the current context. ') + action;
+      }
       throw new Error(msg);
     }
     reader = r.body.getReader();
@@ -1547,6 +1586,11 @@ async function generateReply(newTurn = false) {
         }
         if (j.error) throw new Error(j.error.message || tr("toast.engineError", "the engine reported an error"));
         if (j.usage) usage = j.usage;
+        if (body.strata_compact_history && j.strata_context) {
+          fitReport = j.strata_context;
+          m.meta = historyFitNote(fitReport);
+          if (!frame) frame = requestAnimationFrame(paint);
+        }
         if (j.choices?.[0]?.finish_reason) finishReason = j.choices[0].finish_reason;
         if (j.strata_mcp) {
           onTool(m, j.strata_mcp);
@@ -1575,6 +1619,11 @@ async function generateReply(newTurn = false) {
     }
     if (!denseVideo && !m.text.trim() && !m.tools?.length && !controller.signal.aborted) {
       const short = finishReason === 'length' || !!m.reasoning;
+      if (finishReason === 'length' && textChat && !body.strata_compact_history &&
+          body.messages.some(turn => turn.role === 'assistant')) {
+        throw new Error(t8Text('思考或生成已达到上限，没有正文。可勾选「自动压缩」后重试，或调大上下文和输出上限。',
+          'No answer before the length limit. Retry with Auto-fit, or increase context and output limits.'));
+      }
       throw new Error(short
         ? t8Text('本轮没有生成正文。请调大下方的上下文，或在聊天设置中关闭思考；视频较长时请用全程分段分析。', 'No answer was generated. Increase context, disable thinking, or use segmented video analysis.')
         : t8Text('没有收到回答，请检查服务状态后重试。', 'No response. Check the service and retry.'));
@@ -1624,7 +1673,24 @@ async function generateReply(newTurn = false) {
     m.meta = m.meta ? m.meta + ' · ' + notice : notice;
     toast('warn', notice);
   }
-  if (m.truncated) m.meta = (m.meta || '') + t8Text(' · 回答达到长度上限，可调大上下文或输出上限。', ' · Length limit reached. Increase context or output limit.');
+  if (fitReport) m.meta = [m.meta, historyFitNote(fitReport)].filter(Boolean).join(' · ');
+  const nearLimit = usage && health.max_context > 0 &&
+    (Number(usage.prompt_tokens) + Number(usage.completion_tokens) >= health.max_context * 0.75);
+  if (textChat && !body.strata_compact_history && nearLimit && !m.stopped && !m.error &&
+      (!m.truncated || body.messages.some(turn => turn.role === 'assistant'))) {
+    const note = m.truncated
+      ? t8Text('回答已达长度上限。可勾选「自动压缩」后重试，或调大上下文和输出上限。',
+        'Length limit reached. Retry with Auto-fit, or increase context and output limits.')
+      : t8Text('上下文快满了，可勾选「自动压缩」或调大上下文。',
+        'Context nearly full. Enable Auto-fit or increase context.');
+    m.meta = [m.meta, note].filter(Boolean).join(' · ');
+    toast('warn', note);
+  } else if (m.truncated) {
+    const note = nearLimit
+      ? t8Text('上下文已不足，请调大上下文或缩短输入。', 'Not enough context. Increase context or shorten the input.')
+      : t8Text('回答达到长度上限，可调大上下文或输出上限。', 'Length limit reached. Increase context or output limit.');
+    m.meta = [m.meta, note].filter(Boolean).join(' · ');
+  }
   if (denseVideo?.analysis?.coverage) m.meta = `${m.meta || ''} · ${videoCoverageText(denseVideo)}`;
   for (const t of m.tools || []) if (t.state === "writing" || t.state === "running") { t.state = "skipped"; t.ms = null; }
   const ran = (m.tools || []).filter((t) => t.state === "done" || t.state === "error").length;

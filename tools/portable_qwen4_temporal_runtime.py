@@ -11,7 +11,7 @@ PROTOCOL = 'qwen4-sqv1'
 RUNTIME_DIR = Path('runtime/qwen4-temporal-v2')
 PIN = Path('data/portable-qwen4-temporal.json')
 # One reviewed fatbinary for these exact SMs; the companion reader is CPU-only.
-NATIVE_ARCHS = ('sm_89', 'sm_120')
+NATIVE_ARCHS = ('sm_86', 'sm_89', 'sm_120')
 PACKAGE_TARGET = {'arch': NATIVE_ARCHS[0], 'backend': 'cuda', 'variant': 'cuda13'}
 
 
@@ -27,7 +27,7 @@ def files(root, *, arch, backend, variant):
         raise ValueError('SQV1 组件清单不匹配，请同时更新引擎和校验文件。')
     if backend != 'cuda' or variant != 'cuda13' or arch not in NATIVE_ARCHS:
         raise ValueError(f'Qwen4 native video runtime does not match this GPU/driver ({arch}, {variant}); '
-                         'SQV1 需要 CUDA 13、sm_89 或 sm_120（RTX 5090），不会自动切换为抽帧。')
+                         'SQV1 需要兼容 CUDA 13 的驱动和 sm_86（RTX 30）、sm_89（RTX 40）或 sm_120（RTX 50）。不会自动切换为抽帧。')
     folder = root / RUNTIME_DIR
     found = []
     for name in ('strata.exe','strata-vision.exe'):

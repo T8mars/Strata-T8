@@ -137,7 +137,7 @@ def main():
     parser.add_argument('--edition', choices=['Portable-NoModels', 'VisionReady-NoMainModel'], default='VisionReady-NoMainModel')
     parser.add_argument('--folder-only', action='store_true', help='Build the complete offline folder; publish via bounded component assets')
     parser.add_argument('--include-qwen4-temporal', action='store_true',
-                        help='Include the pinned experimental Windows CUDA 13 sm_89 + sm_120 Qwen4 video runtime')
+                        help='Include the pinned experimental Windows CUDA 13 sm_86 + sm_89 + sm_120 Qwen4 video runtime')
     parser.add_argument('--include-deepseek1214', action='store_true',
                         help='Stage the pinned OpenUncensored 1214 CUDA 13 sm_89 + sm_120 text accelerator')
     parser.add_argument('--include-deepseek1214-smart', action='store_true',

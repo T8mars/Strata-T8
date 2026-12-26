@@ -364,6 +364,20 @@ async function quickBranch(i) {
   if (branchWouldReplaceDraft(plan)) return;
   return makeBranch(plan);
 }
+// A rejected text request has no generated answer. Let the user retry only
+// this last question, without enabling chat editing or changing preferences.
+function canRetryWithFit(m, i) {
+  return m?.fitRetry === true && m.role === 'assistant' && !!m.error && !m.text && !m.reasoning &&
+    i === messages.length - 1 && messages[i] === m && messages[i - 1]?.role === 'user' &&
+    health.strata_compact_history === true && !messages.some(turn =>
+      turn.files?.length || turn.images?.length || turn.videos?.length || turn.tools?.length || turn.speechPending);
+}
+function retryWithFit(m, i) {
+  if (historyLocked() || !canRetryWithFit(m, i)) return false;
+  // Replace only the rejected error bubble. Do not append the question twice.
+  setMessages(messages.slice(0, i));
+  return generateReply(false, true);
+}
 function msgActions(m, i) {
   if (busy && busy.msg === m) return null;              // the answer being written has no buttons until it is done
   const row = node("div", "history-actions");
@@ -374,6 +388,9 @@ function msgActions(m, i) {
     row.appendChild(b);
   };
   add(t8Text('从此处分支', 'Branch here'), t8Text('保留原对话，从此处继续', 'Continue from here without changing the original'), () => quickBranch(i));
+  if (canRetryWithFit(m, i)) {
+    add(t8Text('仅本次压缩重试', 'Retry with Auto-fit once'), historyFitHelp(), () => retryWithFit(m, i));
+  }
   if (!settings.chatEdit) return row;
   const last = i === messages.length - 1;
   if (m.role === "assistant" || last) {

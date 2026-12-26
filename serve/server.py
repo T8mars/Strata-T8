@@ -6450,9 +6450,10 @@ class Service:
         self.embeddings.spans = None
         self.embeddings.keys = None
 
-    def prepare(self, messages, tools, kwargs, max_new=None, cancel=None, force=None, req=None):
+    def prepare(self, messages, tools, kwargs, max_new=None, cancel=None, force=None, req=None, *, history_report=None):
         try:
-            return self._prepare(messages, tools, kwargs, max_new, cancel=cancel, force=force, req=req)
+            return self._prepare(messages, tools, kwargs, max_new, cancel=cancel, force=force, req=req,
+                                 history_report=history_report)
         except Exception:
             self.discard_embeddings()
             raise
@@ -6567,7 +6568,7 @@ class Service:
             ids += self.tok.encode(force, parse_special=True)
         self._video_context_precheck(ids, max_new)
 
-    def _prepare(self, messages, tools, kwargs, max_new=None, cancel=None, force=None, req=None):
+    def _prepare(self, messages, tools, kwargs, max_new=None, cancel=None, force=None, req=None, *, history_report=None):
         """-> (ids, thinking, max_new). An unset or non-positive max_new (some clients send -1) means "unlimited":
         the rest of the context. `force` is a forced tool call prefix."""
         check_cancel(cancel)
@@ -6585,6 +6586,21 @@ class Service:
         if getattr(self,'deepseek_release',None)=='1214':
             from serve.deepseek1214 import encode
             ids,ordered_images=encode(self.tok,messages,tools,kwargs)
+            if (history_report is not None and not force and not has_video and not ordered_images
+                    and req is not None and req.get('strata_prefix') is None):
+                from serve.deepseek1214 import fit_text_history
+                ctx = self.reported_ctx()
+                reserve = min(ctx // 4, 8192)
+                if max_new and max_new > 0:
+                    reserve = min(max_new, ctx // 2) if self.fit_max_tokens else max_new
+                kept, ids, report = fit_text_history(
+                    self.tok, messages, tools, kwargs, ids, capacity=ctx - CTX_SLACK,
+                    reserve=reserve, check=lambda: check_cancel(cancel))
+                if report:
+                    # This list belongs to openai_to_messages, not req or the
+                    # saved chat. MCP follow-ups and prefix marks use this same view.
+                    messages[:] = kept
+                    history_report.update(report)
             encoded_ids=ids
         else:
             ids = encoded_ids = self.encode_prompt(messages, tools, kwargs)
@@ -7877,7 +7893,7 @@ def prompt_progress(svc: Service):
             "time_ms": int(getattr(engine, "progress_ms", 0) or 0)}
 
 
-def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel, run=None, force=None):
+def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel, run=None, force=None, *, history_report=None):
     """`run`: the events to send instead of Service.run's (run_with_mcp); its ("mcp", {...}) items become chunks with
     an empty delta and a `strata_mcp` field, which only the web app reads.  `force`: see Service.run."""
     cid, created = "chatcmpl-" + uuid.uuid4().hex[:24], int(time.time())
@@ -7890,7 +7906,10 @@ def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel
         return {"id": cid, "object": "chat.completion.chunk", "created": created, "model": model,
                 "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
 
-    yield chunk({"role": "assistant", "content": ""})
+    first = chunk({"role": "assistant", "content": ""})
+    if history_report:
+        first["strata_context"] = history_report
+    yield first
     lp = LogprobEntries(svc, allowed_ids(req), cancel) if top_logprobs(req) is not None else None
 
     def with_lp(c, key):
@@ -7940,6 +7959,8 @@ def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel
             whole = calls and streamed.keys() <= finished
             finish = "tool_calls" if whole and x["finish"] == "stop" else {"cancel": "stop"}.get(x["finish"], x["finish"])
             last = chunk({}, finish)
+            if history_report:
+                last["strata_context"] = history_report
             pt = x.get("prompt_tokens", len(ids))     # after MCP rounds: the last round's prompt
             last["usage"] = {"prompt_tokens": pt, "completion_tokens": x["completion_tokens"],
                              "total_tokens": pt + x["completion_tokens"],
@@ -8012,6 +8033,8 @@ def openai_collect(chunks) -> dict:
             {"reasoning_content": lps["reasoning_content"]} if lps.get("reasoning_content") else {})}
     if last.get("timings"):
         out["timings"] = last["timings"]
+    if last.get("strata_context"):
+        out["strata_context"] = last["strata_context"]
     if last.get("strata_rejected_tool_calls"):
         out["strata_rejected_tool_calls"] = last["strata_rejected_tool_calls"]
     return out
@@ -8809,6 +8832,8 @@ def make_handler(svc: Service):
                                  "images": svc.vision is not None, "api_key": bool(svc.api_key),
                                  "image_generation": svc.images is not None,
                                  "loaded": svc.loaded(), "service": "strata"}
+                if getattr(svc, 'deepseek_release', None) == '1214':
+                    health['strata_compact_history'] = True
                 setup_url = getattr(svc, 'portable_settings_url', None)
                 if setup_url:
                     health['portable_model_settings'] = setup_url
@@ -9350,12 +9375,16 @@ def make_handler(svc: Service):
             svc.video_precheck(messages, tools, kw, max_new, force)
             svc.load(self.cancel)
             bias_api.validate_request(req, svc.engine, len(getattr(svc.tok, "tokens", ())) or None)
-            ids, thinking, max_new = svc.prepare(messages, tools, kw, max_new, cancel=self.cancel, force=force, req=req)
+            history_report = {} if (req.get('strata_compact_history') is True
+                                    and getattr(svc, 'deepseek_release', None) == '1214') else None
+            ids, thinking, max_new = svc.prepare(messages, tools, kw, max_new, cancel=self.cancel,
+                                                 force=force, req=req, history_report=history_report)
             _debug_req("openai", req, messages, tools, max_new, thinking, len(ids))
             cancel = self.cancel
             run = run_with_mcp(svc, svc.mcp, messages, tools, kw, ids, thinking, max_new, max_req, req, cancel,
                                {t["name"] for t in extra}) if use_mcp else None
-            chunks = openai_chunks(svc, req, ids, thinking, tools, max_new, cancel, run=run, force=force)
+            chunks = openai_chunks(svc, req, ids, thinking, tools, max_new, cancel, run=run, force=force,
+                                   history_report=history_report)
             if validator is not None:
                 chunks = structured_chunks(chunks, validator, compatibility=req.get('strata_json_compatibility') is True)
             chunks = self._capture(chunks, "openai")
@@ -9969,7 +9998,7 @@ SHARED_KEYS = ("reasoning_effort", "reasoning_budget_tokens", "temperature", "to
 
 def validate_inference_request(req) -> None:
     """Reject fields which otherwise fail after loading the inference engine."""
-    for key in ('strata_json_compatibility', 'strata_history_compatibility'):
+    for key in ('strata_json_compatibility', 'strata_history_compatibility', 'strata_compact_history'):
         if key in req and not isinstance(req[key], bool):
             raise ValueError(f'{key} must be a boolean')
     if req.get('stream') is not None and not isinstance(req['stream'], bool):

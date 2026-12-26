@@ -2841,6 +2841,17 @@ test('Qwen4 identical API IDs in different folders do not share opt-ins',()=>{
   }
 });
 
+test('Qwen4 explains a missing SQV1 choice without claiming the bundled projector is compatible',()=>{
+  const ui=setupPage();
+  for(const available of [false,true]) {
+    ui.context.model={family:'qwen4-35b-a3b',shape_engine:true,path:'A',vision_available:available,qwen4_temporal:false};
+    ui.run('applyModelCapabilities(model)');
+    assert.match(ui.nodes['media-note'].textContent,/OpenUncensored.*AtomicChat.*mmproj.*VisionReady.*不能用于 Qwen4/);
+    assert.equal(ui.nodes['native-video'].disabled,true);
+    assert.equal(ui.nodes['q4-modes'].hidden,true);
+  }
+});
+
 test('T8 Qwen4 has explicit modes and never inherits text-only or native from a different model',()=>{
   const ui=setupPage();
   ui.run("applyModelCapabilities({family:'qwen4-35b-a3b',shape_engine:true, path:'A',vision_available:false})");
@@ -2849,7 +2860,7 @@ test('T8 Qwen4 has explicit modes and never inherits text-only or native from a 
   ui.run("applyModelCapabilities({family:'qwen4-35b-a3b',shape_engine:true,path:'B',vision_available:true,qwen4_temporal:true})");
   assert.equal(ui.nodes.vision.value,'cpu');
   assert.equal(ui.nodes['native-video'].checked,false);
-  assert.match(ui.nodes['native-video-hint'].textContent,/sm_89.*sm_120.*5090/);
+  assert.match(ui.nodes['native-video-hint'].textContent,/sm_86.*RTX 30.*sm_89.*sm_120.*5090/);
   ui.nodes['mode-native'].onclick();
   assert.equal(ui.nodes['native-video'].checked,true);
   ui.run("applyModelCapabilities({family:'qwen4-35b-a3b',shape_engine:true,path:'C',vision_available:true,qwen4_temporal:true})");
@@ -2881,6 +2892,134 @@ test('T8 video answer clipped while thinking shows a useful error instead of a b
   assert.equal(payload.reasoning_budget_tokens,2048);
   assert.match(ui.context.messages.at(-1).error,/上下文/);
   assert.equal(ui.context.busy,null);
+});
+
+function fitPage(active=true) {
+  const ui=videoPage();installChat(ui);
+  ui.context.health={model:'ds',family:'deepseek41',max_context:8192,strata_compact_history:active};
+  ui.context.messages=[{role:'user',text:'旧问题'},{role:'assistant',text:'旧答案'},{role:'user',text:'最新问题'}];
+  return ui;
+}
+
+test('1214 Auto-fit is opt-in, saved separately, and hidden on unsupported servers',()=>{
+  const ui=fitPage();
+  ui.context.Option=function(label,value){this.value=value;};
+  ui.context.setupLink='';
+  ui.run(source.slice(source.indexOf('function historyFitHelp()'),source.indexOf("$('quick-context').onchange")));
+  ui.run('contextChoices()');
+  assert.equal(ui.fields['history-fit-option'].hidden,false);
+  assert.match(ui.fields['history-fit-option'].title,/摘录/);
+  assert.equal(ui.fields['history-fit'].checked,false);
+  ui.run("$('history-fit').checked=true; $('history-fit').onchange()");
+  assert.equal(ui.saved.ds1214_autofit,true);
+  ui.run("health={family:'qwen',max_context:32768}; contextChoices()");
+  assert.equal(ui.fields['history-fit-option'].hidden,true);
+});
+
+test('1214 Auto-fit transmits full history, presents the actual server budget once and keeps the local text',async()=>{
+  const ui=fitPage();
+  ui.run("$('history-fit').checked=true");
+  const seen=[];
+  ui.context.fetch=async(url,options)=>{
+    seen.push(JSON.parse(options.body));
+    const report={original_tokens:9250,prompt_tokens:3341,omitted_turns:3,excerpt_turns:1};
+    const lines=[{choices:[{delta:{role:'assistant'}}],strata_context:report},
+      {choices:[{delta:{content:'365'},finish_reason:'stop'}],strata_context:report,
+       usage:{prompt_tokens:3341,completion_tokens:3}}];
+    const packet=lines.map(value=>'data: '+JSON.stringify(value)+'\n\n').join('')+'data: [DONE]\n\n';
+    let done=false;
+    return {ok:true,body:{getReader:()=>({read:async()=>{
+      if(done)return {done:true};done=true;
+      return {done:false,value:new TextEncoder().encode(packet)};
+    }})}};
+  };
+  await ui.run('generateReply()');
+  assert.equal(seen.length,1);
+  assert.equal(seen[0].strata_compact_history,true);
+  assert.deepEqual(seen[0].messages.map(m=>m.content),['旧问题','旧答案','最新问题']);
+  const m=ui.context.messages.at(-1);
+  assert.equal(m.text,'365');
+  assert.equal(m.meta.split('本轮压缩').length,2);
+  assert.match(m.meta,/9250 → 3341 tokens.*摘录 1 轮，略过 3 轮.*原记录保留/);
+  assert.equal(ui.saved.chat[1].text,'旧答案');
+  assert.equal(ui.context.busy,null);
+});
+
+test('Auto-fit never leaks into image, opt-out or other-model requests',async()=>{
+  for(const kind of ['images','disabled','unsupported']) {
+    const ui=fitPage(kind!=='unsupported');
+    if(kind!=='disabled')ui.run("$('history-fit').checked=true");
+    if(kind==='images')ui.context.messages[0].images=[{url:'data:image/png;base64,YQ=='}];
+    await ui.run('generateReply()');
+    const body=ui.calls.find(c=>c.url==='v1/chat/completions').body;
+    assert.equal('strata_compact_history' in body,false);
+    if(kind==='images')assert.equal(body.messages[0].content[1].type,'image_url');
+  }
+});
+
+test('1214 context errors explain when an older turn can help, and do not silently retry',async()=>{
+  for(const mode of ['older','single','already']) {
+    const ui=fitPage();
+    if(mode==='single')ui.context.messages=ui.context.messages.slice(-1);
+    if(mode==='already')ui.run("$('history-fit').checked=true");
+    let calls=0;
+    ui.context.fetch=async()=>{calls++;return {ok:false,status:400,json:async()=>({
+      error:{message:'request exceeds the context window: prompt (9250 tokens) leaves no room'}})};};
+    await ui.run('generateReply()');
+    assert.equal(calls,1);
+    assert.match(ui.context.messages.at(-1).error,mode==='older'?/勾选.*自动压缩/:/缩短当前问题/);
+    assert.equal(ui.context.messages.at(-2).text,'最新问题');
+    assert.equal(ui.context.messages.at(-1).fitRetry,mode==='older');
+  }
+});
+
+test('1214 retry is one-shot, guards stale actions and does not duplicate the rejected question',async()=>{
+  const ui=fitPage(), actions=fs.readFileSync(path.join(__dirname,'../serve/web/chats-ui.js'),'utf8');
+  Object.assign(ui.context,{historyLocked:()=>!!ui.context.busy,setMessages:next=>{ui.context.messages=next;}});
+  ui.run(actions.slice(actions.indexOf('function canRetryWithFit('),actions.indexOf('function msgActions(')));
+  const failed=ui.context.failed={role:'assistant',text:'',error:'context',fitRetry:true};
+  ui.context.messages.push(failed);
+  ui.context.busy={};
+  assert.equal(ui.run('retryWithFit(failed,3)'),false);
+  ui.context.busy=null;
+  ui.context.messages[2].files=[{name:'missing.txt'}];
+  assert.equal(ui.run('retryWithFit(failed,3)'),false);
+  delete ui.context.messages[2].files;
+  await ui.run('retryWithFit(failed,3)');
+  assert.equal(ui.run('retryWithFit(failed,3)'),false);
+  assert.equal(ui.calls.length,1);
+  assert.equal(ui.calls[0].body.strata_compact_history,true);
+  assert.deepEqual(ui.calls[0].body.messages.map(m=>m.content),['旧问题','旧答案','最新问题']);
+  assert.equal(ui.context.messages.length,4);
+  assert.equal(ui.saved.ds1214_autofit,undefined);
+});
+
+test('1214 short remaining budget while thinking explains Auto-fit without replacing reasoning',async()=>{
+  const ui=fitPage();
+  const packet={usage:{prompt_tokens:8100,completion_tokens:84},choices:[{delta:{reasoning_content:'partial'},finish_reason:'length'}]};
+  ui.context.fetch=async()=>({ok:true,body:{getReader:()=>({read:async()=>({
+    done:false,value:new TextEncoder().encode('data: '+JSON.stringify(packet)+'\n\ndata: [DONE]\n\n')
+  })})}});
+  await ui.run('generateReply()');
+  const m=ui.context.messages.at(-1);
+  assert.equal(m.reasoning,'partial');
+  assert.equal(m.fitRetry,undefined);
+  assert.match(m.error,/自动压缩/);
+});
+
+test('1214 warns before the next turn fills 8K and keeps a clipped reply visible',async()=>{
+  for(const reason of ['stop','length']) {
+    const ui=fitPage();
+    const packet={usage:{prompt_tokens:8100,completion_tokens:84},choices:[{delta:{content:'partial'},finish_reason:reason}]};
+    ui.context.fetch=async()=>({ok:true,body:{getReader:()=>({read:async()=>({
+      done:false,value:new TextEncoder().encode('data: '+JSON.stringify(packet)+'\n\ndata: [DONE]\n\n')
+    })})}});
+    await ui.run('generateReply()');
+    const m=ui.context.messages.at(-1);
+    assert.equal(m.text,'partial');
+    assert.match(m.meta,/自动压缩/);
+    assert.match(m.meta,reason==='length'?/回答已达长度上限/:/上下文快满/);
+  }
 });
 
 test('DeepSeek quick selector uses all portable sizes and keeps a custom active value',()=>{

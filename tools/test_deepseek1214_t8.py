@@ -812,6 +812,149 @@ class Templates(unittest.TestCase):
         self.assertEqual([r['source'] for r in media['images']],['first','last'])
 
 
+class HistoryFit1214(unittest.TestCase):
+    """Use a byte tokenizer, the 1214 formatter and the real HTTP handler."""
+
+    def setUp(self):
+        from serve.test_dsv41 import mini_tokenizer
+        self.tok = mini_tokenizer()
+        self.kw = {'enable_thinking': False}
+        self.header = [{'role': 'system', 'content': 'Keep the notes.'}]
+        self.brief = [{'role': 'user', 'content': 'Name: T8'}, {'role': 'assistant', 'content': 'OK'}]
+        self.long = [{'role': 'user', 'content': 'Long document'},
+                     {'role': 'assistant', 'content': 'start' + ' A' * 4600 + 'end',
+                      'reasoning_content': 'not for excerpts'}]
+        self.recent = [{'role': 'user', 'content': 'Final code: 365'}, {'role': 'assistant', 'content': 'OK'}]
+        self.latest = [{'role': 'user', 'content': 'What is the final code?'}]
+
+    def fit(self, turns, room=2048, check=lambda: None):
+        from serve.deepseek1214 import encode, fit_text_history
+        ids, images = encode(self.tok, turns, None, self.kw)
+        self.assertFalse(images)
+        kept, result, report = fit_text_history(
+            self.tok, turns, None, self.kw, ids, capacity=room + 512, reserve=512, check=check)
+        self.assertEqual(result, encode(self.tok, kept, None, self.kw)[0])
+        if report:
+            self.assertEqual(report['original_tokens'], len(ids))
+            self.assertEqual(report['prompt_tokens'], len(result))
+            self.assertEqual(report['remaining_tokens'], max(0, room + 512 - len(result)))
+        return kept, report
+
+    def test_keeps_instructions_brief_and_latest_without_mutating_history(self):
+        import copy
+        turns = self.header + self.brief + self.long + self.recent + self.latest
+        before = copy.deepcopy(turns)
+        kept, report = self.fit(turns)
+        self.assertEqual(turns, before)
+        self.assertEqual(kept[:3], self.header + self.brief)
+        self.assertEqual(kept[-3:], self.recent + self.latest)
+        self.assertLessEqual(report['prompt_tokens'], 2048)
+        self.assertEqual((report['excerpt_turns'], report['omitted_turns'], report['recent_turns']), (1, 0, 1))
+        self.assertEqual(report['retained_earlier_turns'], 1)
+        self.assertNotIn('not for excerpts', str(kept))
+        self.assertRegex(kept[4]['content'], r'(?s)^start.*excerpt.*end$')
+
+    def test_no_pressure_no_render_and_current_turn_is_never_cut(self):
+        def unexpected():
+            self.fail('unnecessary render')
+        for turns in (self.header + self.brief + self.latest, self.header + self.long[:1] + self.latest):
+            kept, report = self.fit(turns, check=unexpected)
+            self.assertIs(kept, turns)
+            self.assertIsNone(report)
+        huge = [{'role': 'user', 'content': 'x' * 3200}] + self.latest
+        kept, report = self.fit(self.header + self.long + huge)
+        self.assertEqual(kept, self.header + huge)
+        self.assertEqual(report['remaining_tokens'], 0)
+        with self.assertRaisesRegex(RuntimeError, 'cancelled'):
+            self.fit(self.header + self.long + self.latest, check=self.cancel)
+
+    @staticmethod
+    def cancel():
+        raise RuntimeError('cancelled')
+
+    def test_tool_round_not_split_or_quoted_and_media_never_edited(self):
+        from serve.deepseek1214 import fit_text_history
+        tool = [{'role': 'user', 'content': 'Fetch'},
+                {'role': 'assistant', 'content': '', 'tool_calls': [
+                    {'function': {'name': 'fetch', 'arguments': {}}, '_call_id': 'x'}]},
+                {'role': 'tool', 'content': 'z' * 4200, '_call_id': 'x'},
+                {'role': 'assistant', 'content': 'Done'}]
+        kept, report = self.fit(self.header + tool + self.recent + self.latest)
+        self.assertEqual(kept, self.header + self.recent + self.latest)
+        self.assertEqual((report['excerpt_turns'], report['omitted_turns']), (0, 1))
+        for extra in ([{'role': 'user', 'content': [{'type': 'image', 'url': 'pic'}]}],
+                      [{'role': 'system', 'content': 'late instruction'}], tool[:-1]):
+            turns = self.header + self.long + extra
+            if extra != tool[:-1]:
+                turns += self.latest
+            ids = list(range(300))
+            result = fit_text_history(self.tok, turns, None, self.kw, ids,
+                                      capacity=150, reserve=50, check=self.cancel)
+            self.assertEqual(result, (turns, ids, None))
+
+    def test_many_turns_bounded_search_and_exact_partition(self):
+        turns = self.header + self.brief * 128 + self.latest
+        checks = []
+        kept, report = self.fit(turns, room=320, check=lambda: checks.append(1))
+        self.assertLessEqual(len(checks), 12)
+        self.assertLessEqual(report['prompt_tokens'], 320)
+        self.assertGreater(report['omitted_turns'], 0)
+        self.assertEqual(report['omitted_turns'] + (len(kept)-2)//2, 128)
+        self.assertEqual(kept[-1], self.latest[0])
+
+    def test_8k_http_strict_stream_and_collected(self):
+        from serve.test_dsv41 import DsEngine
+        from serve.server import Service, serve
+        from serve import frontend
+        engine = DsEngine(self.tok, '365', max_context=8192)
+        svc = Service(engine, self.tok, frontend.ChatTemplate(ROOT/'data/deepseek1214.jinja'),
+                      model_name='test-1214', fit_max_tokens=True)
+        self.addCleanup(frontend.use_family, None)
+        svc.set_family('deepseek41')
+        svc.deepseek_release = '1214'
+        server = serve(svc, port=0)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        def post(turns, **params):
+            c = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=20)
+            data = dict(messages=turns, reasoning_effort='none', max_tokens=2048, **params)
+            try:
+                c.request('POST', '/v1/chat/completions', json.dumps(data), {'Content-Type': 'application/json'})
+                response = c.getresponse()
+                raw = response.read().decode('utf-8')
+                if response.status == 200 and params.get('stream'):
+                    return response.status, [json.loads(line[6:]) for line in raw.splitlines()
+                                             if line.startswith('data: {')]
+                return response.status, json.loads(raw)
+            finally:
+                c.close()
+
+        turns = self.header + self.long + self.recent + self.latest
+        for params in ({}, {'strata_compact_history': False}, {'strata_compact_history': 1}):
+            status, reply = post(turns, **params)
+            self.assertEqual(status, 400)
+            self.assertIn('strata_compact_history' if params.get('strata_compact_history') else 'context',
+                          reply['error']['message'])
+        status, reply = post(turns, strata_compact_history=True)
+        self.assertEqual(status, 200, reply)
+        self.assertEqual(reply['choices'][0]['message']['content'], '365')
+        report = reply['strata_context']
+        self.assertEqual(report['prompt_tokens'], reply['usage']['prompt_tokens'])
+        self.assertGreater(report['original_tokens'], 8192)
+        self.assertGreaterEqual(report['remaining_tokens'], 2048)
+        status, chunks = post(turns, strata_compact_history=True, stream=True)
+        self.assertEqual(status, 200)
+        self.assertEqual(chunks[0]['strata_context'], report)
+        self.assertEqual(chunks[-1]['strata_context'], report)
+        self.assertEqual(chunks[-1]['choices'][0]['finish_reason'], 'stop')
+        status, short = post(self.latest, strata_compact_history=True)
+        self.assertEqual(status, 200)
+        self.assertNotIn('strata_context', short)
+        huge = [{'role': 'user', 'content': 'U' * 9000}]
+        self.assertEqual(post(turns[:-1] + huge, strata_compact_history=True)[0], 400)
+
+
 class ReleaseAccelerator(unittest.TestCase):
     def test_stage_and_audit_only_pinned_program_and_profiles(self):
         import shutil

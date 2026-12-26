@@ -428,10 +428,12 @@ class Component(unittest.TestCase):
                       ' if line.startswith("GEN"): print("T 81\\nDONE 1 1 1 1 stop 0 0 0",flush=True)\n')
             return subprocess.Popen([sys.executable, '-B', '-u', '-c', script], **kw)
 
+        # The fake engine and mocked VRAM refer to card 0. A parent process
+        # with CUDA disabled must not accidentally turn this into a low-VRAM test.
         with patch.object(server, 'popen', side_effect=launch), patch.object(server, 'end_leftover_engines'), \
                 patch.object(server, 'card_free_mib', return_value=13500):
             engine = server.StrataEngine(cfg['exe'], cfg['args'], str(self.app), str(self.home/'start.log'),
-                                         self.env, lazy=True, start_timeout_s=20)
+                                         dict(self.env, CUDA_VISIBLE_DEVICES='0'), lazy=True, start_timeout_s=20)
             try:
                 self.assertFalse(calls)
                 engine.restart()

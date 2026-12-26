@@ -19,18 +19,19 @@ else:
     from windows_utf8_manifest import patch_executable
 
 ROOT = Path(__file__).resolve().parents[1]
-ARCHS = ('89', '120')
+# Only SQV1 is rebuilt for Ampere. The DeepSeek accelerator has its own pin.
+ARCHS = {'sqv': ('86', '89', '120'), 'ds': ('89', '120')}
 TARGETS = {
     'sqv': (ROOT/'vendor/strata/engine', 'strata', '-DSTRATA_GEOMETRY=q4_lite'),
     'ds': (ROOT, 'strata-dsv41', '-DSTRATA_BUILD_DSV41=ON'),
 }
 
 
-def inspect_cuda(exe, tool='cuobjdump'):
+def inspect_cuda(exe, tool='cuobjdump', *, target='sqv'):
     """Check native machine code, not PTX, compiler flags or a JSON claim."""
     raw = subprocess.check_output([tool, '--list-elf', str(exe)], text=True, errors='replace')
     entries = re.findall(r'\.sm_(\d+)\.cubin\b', raw)
-    counts = {'sm_'+cc: entries.count(cc) for cc in ARCHS}
+    counts = {'sm_'+cc: entries.count(cc) for cc in ARCHS[target]}
     if not all(counts.values()) or len(set(counts.values())) != 1:
         raise ValueError(f'Incomplete CUDA architecture coverage: {exe} {counts}')
     return counts
@@ -57,11 +58,11 @@ def main():
             subprocess.run(['cmake','-S',source,'-B',build,'-G','Ninja','-DCMAKE_BUILD_TYPE=Release',
                             '-DSTRATA_PORTABLE=ON','-DSTRATA_ENABLE_CUDA=ON','-DSTRATA_BUILD_TESTS=OFF',
                             '-DCMAKE_CUDA_COMPILER='+nvcc,
-                            '-DCMAKE_CUDA_ARCHITECTURES='+';'.join(cc+'-real' for cc in ARCHS),option],
+                            '-DCMAKE_CUDA_ARCHITECTURES='+';'.join(cc+'-real' for cc in ARCHS[kind]),option],
                            check=True)
             subprocess.run(['cmake','--build',build,'-j',str(args.jobs),'--target',target], check=True)
             patch_executable(exe)
-        counts = inspect_cuda(exe)
+        counts = inspect_cuda(exe, target=kind)
         with exe.open('rb') as stream:
             digest = hashlib.file_digest(stream, 'sha256').hexdigest()
         print(json.dumps(dict(exe=str(exe), size=exe.stat().st_size, sha256=digest, cubins=counts)))

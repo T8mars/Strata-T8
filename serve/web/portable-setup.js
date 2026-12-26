@@ -507,13 +507,16 @@ function renderMediaOptions(available, canUseNative) {
     ? '当前为仅文本。使用配套视觉塔或还原包内 vision/vision.bin 后点「检查目录」。'
     : text ? '当前仅文本。点击「图片和视频」启用 NVIDIA GPU 视觉，再保存。'
       : '已选择 GPU 视觉：支持图片与带时间戳的视频抽帧，不是 Qwen 原生时序编码。保存后生效。';
-  else if (!available) note.textContent = shapeSelected
+  else if (selectedFamily === 'qwen4-35b-a3b' && !q4Temporal) {
+    note.textContent = (available ? '此版本可用图片和抽帧视频。' : '此目录目前只能进行文字对话。') +
+      '原生视频需要 OpenUncensored Q4_K_M 或 AtomicChat AD Q4_K_M 和同版 mmproj，放在同一目录后点「检查目录」。VisionReady 附带的 Qwen3.8 投影器不能用于 Qwen4。';
+  } else if (!available) note.textContent = shapeSelected
     ? '此目录目前只能进行文字对话。请使用支持视觉的模型，并把匹配的 mmproj 视觉文件放在模型目录后重新检查。'
     : '当前模型或显卡配置未启用视觉，不能分析图片或视频。';
   else if (q4Temporal) {
     const hint = text ? '仅文本不能识别图片或视频。请选择「图片和视频」或「原生视频」。'
-      : mode === 'native' ? '支持图片和视频。Qwen4 原生模式用 CPU 联合编码相邻两帧，需匹配的 NVIDIA 组件。'
-      : '支持图片和抽帧视频，使用 CPU 视觉。需要分析连续动作时可选「原生视频」。';
+      : mode === 'native' ? 'Qwen4 原生模式用 CPU 联合编码相邻两帧，需要 RTX 30 / 40 / 50 系列、支持 CUDA 13 的驱动及配套 mmproj。'
+      : '支持图片和抽帧视频，使用 CPU 视觉。需要分析连续动作时可选「原生视频」（RTX 30 / 40 / 50 系列，CUDA 13）。';
     note.textContent = hint + (canUseNative ? '' : '原生视频需选择 NVIDIA 显卡。') + ' 修改后点击下方「' +
       (state?.running ? '保存并切换模型' : '保存并进入') + '」生效。';
   } else note.textContent = text ? '仅文本不能分析图片或视频。请选择可用的视觉模式，保存后生效。'
@@ -665,7 +668,7 @@ function applyModelCapabilities(model) {
   previousModelId = modelId;
   const hint = $('native-video-hint');
   if (hint) hint.textContent = q4Temporal
-    ? 'Qwen4 专用时序编码。支持 CUDA 13 的 sm_89（RTX 40）和 sm_120（RTX 50，含 5090），视觉编码使用 CPU；默认关闭，启动后检查握手。'
+    ? 'Qwen4 专用时序编码。支持 CUDA 13 的 sm_86（RTX 30）、sm_89（RTX 40）和 sm_120（RTX 50，含 5090），视觉编码使用 CPU；默认关闭，启动后检查握手。'
     : '需要兼容的 Qwen 模型和视觉权重；默认关闭。';
   const regular = ['qwen','qwen36'].includes(model.family) && !shapeSelected;
   const standard = regular && $('runtime-lane')?.value === 'standard';

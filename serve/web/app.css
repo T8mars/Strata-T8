@@ -384,6 +384,11 @@ main { flex: 1; min-height: 0; display: flex; }
 
 /* T8: the live service context, not a maximum output-token control. */
 #quick-context { width: auto; max-width: 100%; padding: 6px 9px; color: var(--st-ink); background: var(--st-surface); border: 1px solid var(--st-line); border-radius: var(--st-r-pill); font: inherit; font-size: var(--st-fs-xs); cursor: pointer; }
+#history-fit-option:not([hidden]) {
+  display: inline-flex; align-items: center; gap: 5px; min-height: 34px; padding-inline: 4px;
+  font-size: 13px; color: var(--st-ink); cursor: pointer; white-space: nowrap;
+}
+#history-fit { margin: 0; width: 15px; height: 15px; accent-color: var(--st-accent, #209872); }
 #quick-lang { flex: none; min-width: 58px; padding: 0 11px; }
 .chat-tools { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding: 7px 16px; }
 .chat-tools .st-btn { height: 30px; padding: 0 11px; font-size: var(--st-fs-xs); }
