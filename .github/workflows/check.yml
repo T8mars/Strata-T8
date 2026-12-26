@@ -204,7 +204,11 @@ jobs:
         if: ${{ startsWith(matrix.only, 'py-') }}
         run: python tools/bootstrap_portable.py --gguf-only
       - name: tools/check
-        run: python tools/check --only "${{ matrix.only }}" --keep --scratch "${{ runner.temp }}/check" --json "${{ runner.temp }}/check/result.json"
+        # On macOS the tools suite outgrew the 20 min Linux limit before
+        # pytest wrote its XML. Keep every case and record its name on timeout.
+        env:
+          PYTEST_ADDOPTS: -vv --tb=short
+        run: python tools/check --only "${{ matrix.only }}" ${{ matrix.only == 'py-tools' && '--timeout-scale 2' || '' }} --keep --scratch "${{ runner.temp }}/check" --json "${{ runner.temp }}/check/result.json"
       - name: Logs
         if: ${{ failure() }}
         uses: actions/upload-artifact@v4

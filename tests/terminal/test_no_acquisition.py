@@ -35,8 +35,10 @@ INSTALLER_MODULES = {"setup", "pip", "ensurepip", "venv", "huggingface_hub", "mo
                      "sycl.setup_intel"}
 #: Files that may be loaded on the start/serve side besides the control, cli and serve packages.
 ALLOWED_TOOLS = {"tools.strata_tokenizer", "tools.gguf_reader", "tools.strata_video", "tools.portable_io"}
-# DeepSeek 1214 runtime checks only local packs, hardware and the saved speed.
-ALLOWED_TOOLS.add("tools.portable_deepseek")
+# These local 1214 helpers inspect the pack, hardware and saved speed. Include
+# both in the serving-side import, installer and network scans below.
+DEEPSEEK_RUNTIME = ("tools.portable_deepseek", "tools.portable_ds_smart")
+ALLOWED_TOOLS.update(DEEPSEEK_RUNTIME)
 
 #: argv words that mean "acquire": a subprocess whose literal argv contains one of these is an installer.
 INSTALL_WORDS = {"pip", "pip3", "git", "cmake", "ninja", "npm", "npx", "pnpm", "yarn", "winget", "apt-get", "apt",
@@ -69,6 +71,8 @@ def _sources():
                 continue
             yield p
     yield ROOT / "strata.py"
+    for module in DEEPSEEK_RUNTIME:
+        yield ROOT.joinpath(*module.split(".")).with_suffix(".py")
 
 
 class ImportGraphTests(unittest.TestCase):
@@ -108,7 +112,9 @@ class ImportGraphTests(unittest.TestCase):
                 if isinstance(node, ast.Import):
                     names = [a.name for a in node.names]
                 elif isinstance(node, ast.ImportFrom) and node.module:
-                    names = [node.module]
+                    # Check both "from tools.x import y" and "from tools import x as y".
+                    names = ([f"{node.module}.{a.name}" for a in node.names]
+                             if node.module in ("tools", "metal", "sycl") else [node.module])
                 for n in names:
                     top = n.split(".")[0]
                     if top == "setup" or n.startswith(("tools.", "metal.", "sycl.")) and n not in ALLOWED_TOOLS:

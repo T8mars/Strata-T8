@@ -49,10 +49,16 @@ jobs:
       PYTHONUTF8: '1'
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Node provenance reads the pinned ASR blobs with git show. The pin
+          # can predate the current app release by more than one commit.
+          fetch-depth: 0
+          persist-credentials: false
       - name: Check independent node compatibility
         uses: actions/checkout@v4
         with:
           repository: T8mars/Comfyui-Strata-T8
+          persist-credentials: false
           ref: e2f4a0ac2532fc10d54d35258fa202ae1007531a # Node 1.3.6, protocol 1
           path: .portable-build/node-regression
       - uses: actions/setup-python@v5
