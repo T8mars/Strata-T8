@@ -200,6 +200,20 @@ class NoBrowser(unittest.TestCase):
         code, out, cfg, _ = self.run_setup("--browser", configs=[("strata-q2_0.json", {"open_browser": False})])
         self.assertIs(cfg["open_browser"], True)
 
+    def test_batch_preserves_non_ascii_and_literal_install_paths(self):
+        with tempfile.TemporaryDirectory() as d, unittest.mock.patch.object(setup, "WIN", True), \
+                unittest.mock.patch.object(setup, "home", return_value=Path(d)):
+            for label in ("ascii", "本地模型 100%", "!model! %TEMP%"):
+                directory = Path("C:/") / label
+                with self.subTest(label=label), unittest.mock.patch.object(setup, "ROOT", directory), \
+                        unittest.mock.patch.object(sys, "executable", "python.exe"):
+                    data = setup.write_run_script("Q2_0", directory / "strata.json", 8080, False).read_bytes()
+                    self.assertNotIn(b"\r\r\n", data)
+                    self.assertNotIn(b"\n", data.replace(b"\r\n", b""))
+                    self.assertEqual(b"chcp 65001" in data, not label.isascii())
+                    self.assertEqual(b"DisableDelayedExpansion" in data, "!" in label)
+                    self.assertIn(label.replace("%", "%%"), data.decode("utf-8"))
+
     def test_run_script(self):
         with tempfile.TemporaryDirectory() as d, unittest.mock.patch.object(setup, "ROOT", Path(d)):
             text = lambda p: p.read_text(encoding="utf-8")   # noqa: E731

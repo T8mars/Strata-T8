@@ -346,7 +346,7 @@ class ExistingUpdatePlan(unittest.TestCase):
         self.assertEqual(path.read_bytes(),previous); self.assertFalse(stage.exists())
 
     def test_noop_clears_a_stale_plan_for_a_different_pending_edition(self):
-        root,release,fetch=self.fixture(); control=root/'.portable-update'; control.mkdir()
+        root,release,_=self.fixture(); control=root/'.portable-update'; control.mkdir()
         path=control/'plan.json'; path.write_text('{"edition":"VisionReady-NoMainModel"}')
         release=dict(release,tag_name='v0.1.39-t8.1')
         with mock.patch.object(update,'running_processes',return_value=[]), mock.patch.object(update,'fetch') as fetch:

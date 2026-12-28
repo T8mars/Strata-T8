@@ -237,6 +237,27 @@ class Parser(unittest.TestCase):
         evs = self.run_parser(call(("lookup", [("id", "7", False)])), thinking=False)
         self.assertEqual([e.call.arguments for e in evs if e.kind == "tool_call"], [{"id": 7}])
 
+    def test_same_tool_mixed_types_in_one_or_many_chunks(self):
+        kinds = ["integer", "string"]
+        tools = [{"name": "lookup", "parameters": {"properties": {"id": {"type": kinds}}}}]
+        for values in (["12", 12, "12"], [12, "12", 12]):
+            text = call(*[("lookup", [("id", str(n), isinstance(n, str))]) for n in values])
+            for size in (1, 5, len(text)):
+                for stream in (True, False):
+                    with self.subTest(values=values, chunk=size, stream=stream):
+                        parser = DsmlOutputParser(thinking=False, tools=tools, stream_tools=stream, recover=True)
+                        events = []
+                        for offset in range(0, len(text), size):
+                            events.extend(parser.feed(text[offset:offset + size]))
+                        events.extend(parser.finish("stop"))
+                        calls = [e.call for e in events if e.kind == "tool_call"]
+                        self.assertEqual([c.arguments for c in calls], [{"id": n} for n in values])
+                        if stream:
+                            for c in calls:
+                                data = "".join(e.text for e in events if e.kind == "tool_args" and e.call.id == c.id)
+                                self.assertEqual(json.loads(data), c.arguments)
+                        self.assertIs(tools[0]["parameters"]["properties"]["id"]["type"], kinds)
+
     def test_a_non_string_value_is_json(self):
         evs = self.run_parser(call(("lookup", [("id", '{"a": [1, 2]}', False)])), thinking=False)
         self.assertEqual([e.call.arguments for e in evs if e.kind == "tool_call"], [{"id": {"a": [1, 2]}}])
@@ -333,6 +354,81 @@ class ApiBase(unittest.TestCase):
     def chat(self, **extra):
         body = {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 400, **extra}
         return self.post("/v1/chat/completions", body)
+
+
+class CountAndPrepare(ApiBase):
+    def setUp(self):
+        self.start("ok")
+        self.svc.deepseek_release = "1214"
+
+    def picture(self):
+        from serve.test_ds_pictures import Image, png
+        from serve.ds_pictures import DsPictures
+        import base64
+        import tempfile
+        if Image is None:
+            self.skipTest("the picture reader requires Pillow")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        marker = self.tok.encode("<｜deepseek_image｜>", parse_special=True)[0]
+        self.svc.vision = DsPictures(marker, tmp_dir=tmp.name)
+        return base64.b64encode(png(336, 196)).decode("ascii")
+
+    def check_count(self, req):
+        status, body = self.post("/v1/messages/count_tokens", req)
+        self.assertEqual(status, 200, body)
+        self.assertFalse(self.engine.last_prompt)
+        if self.svc.vision:
+            self.assertEqual(list(self.svc.vision.dir.iterdir()), [])
+        status, result = self.post("/v1/messages", req)
+        self.assertEqual(status, 200, result)
+        self.assertEqual(body["input_tokens"], len(self.engine.last_prompt))
+        self.assertEqual(body["input_tokens"], sum(n for k, n in result["usage"].items() if k.endswith("input_tokens")))
+
+    def test_counts_each_image_without_starting_or_staging_a_file(self):
+        image = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": self.picture()}}
+        req = {"model": "x", "max_tokens": 40, "messages": [{"role": "user", "content": [
+            image, {"type": "text", "text": "Compare."}, image]}]}
+        self.check_count(req)
+
+    def test_text_only_server_counts_tool_picture_omission(self):
+        image = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": self.picture()}}
+        self.svc.vision = None
+        self.check_count({"model": "x", "max_tokens": 40, "messages": [
+            {"role": "user", "content": "Use a tool."},
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_1", "name": "photo", "input": {}}]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": [image]}]}]})
+
+    def test_count_skips_disabled_tools(self):
+        self.check_count({"model": "x", "max_tokens": 40, "messages": [{"role": "user", "content": "hello"}],
+                          "tools": [{"name": "look", "input_schema": {"type": "object", "properties": {}}}],
+                          "tool_choice": {"type": "none"}})
+
+    def test_tool_image_validates_without_waking_engine(self):
+        import threading
+        from unittest import mock
+        pic = {"type": "image", "source": "data:image/png;base64," + self.picture()}
+        turns = [{"role": "tool", "content": [pic]}]
+        with mock.patch.object(self.svc, "ensure_loaded", side_effect=AssertionError("unexpected engine load")):
+            self.svc._note_unreadable_tool_images(turns, threading.Event())
+        self.assertIs(turns[0]["content"][0], pic)
+
+    def test_image_overflow_does_not_mask_context_error_and_cleans_file(self):
+        pic = {"type": "image", "source": "data:image/png;base64," + self.picture()}
+        self.engine.max_context = 100
+        with self.assertRaises(server.ContextOverflow):
+            self.svc.prepare([{"role": "user", "content": [pic, {"type": "text", "text": "Hi" * 90}]}], None, {}, 32)
+        self.assertEqual(list(self.svc.vision.dir.iterdir()), [])
+        self.assertIsNone(self.svc.embeddings.path)
+
+    def test_offline_count_never_fetches_remote_image(self):
+        from unittest import mock
+        self.picture()
+        self.svc.offline = True
+        with mock.patch.object(server.Vision, "download", side_effect=AssertionError("network fetch")):
+            with self.assertRaisesRegex(ValueError, "offline"):
+                self.svc.count_prompt_tokens([{"role": "user", "content": [
+                    {"type": "image", "source": "https://example.invalid/a.png"}]}], None, {})
 
 
 class Api(ApiBase):

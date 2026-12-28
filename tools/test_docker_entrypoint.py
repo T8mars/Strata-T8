@@ -8,6 +8,7 @@ Runs the real script in a temporary tree with a stub for the `strata` command (P
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -48,8 +49,11 @@ class Entrypoint(unittest.TestCase):
         stub.chmod(0o755)
         self.log = self.tmp / "calls.log"
         text = (ROOT / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
-        text = (text.replace("/opt/strata", str(self.tmp / "opt")).replace("/data", str(self.tmp / "data"))
-                .replace("/run/strata-phase", str(self.tmp / "phase")).replace("mkdir -p ", "mkdir -p " + str(self.tmp / "run") + " ", 1))
+        # Map the mount points once, including the bare /run in mkdir.
+        # A second replace could rewrite an already inserted /Users/runner/... .
+        mounts = {"/opt/strata": "opt", "/data": "data", "/run": "run"}
+        text = re.sub(r"(?<![\w./])(?:/opt/strata|/data|/run)(?![\w.-])",
+                      lambda m: str(self.tmp / mounts[m[0]]), text)
         self.script = self.tmp / "entry.sh"
         self.script.write_text(text, encoding="utf-8")
 

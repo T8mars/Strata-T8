@@ -73,6 +73,18 @@
       </div>
       <div class="composer-wrap">
       <div class="smart-status" id="smart-status" role="status" hidden></div>
+      <div class="smart-status glimmer-speed" id="glimmer-speed" hidden>
+        <select id="glimmer-mode" aria-label="DFlash 草稿策略" aria-describedby="glimmer-status" hidden>
+          <option value="auto">DFlash · 自动</option>
+          <option value="off">DFlash · 关闭</option>
+          <option value="on">DFlash · 始终尝试</option>
+        </select>
+        <label id="glimmer-reuse-group" hidden>
+          <input id="glimmer-reuse" type="checkbox" autocomplete="off">
+          <span id="glimmer-reuse-name">多轮加速 · 内存 5 分钟</span>
+        </label>
+        <span id="glimmer-status" role="status" aria-live="polite"></span>
+      </div>
       <section id="video-sampling" class="video-sampling" hidden aria-label="视频采样设置">
         <details><summary>视频分析设置</summary>
         <div class="video-sampling__fields">

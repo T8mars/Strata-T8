@@ -36,9 +36,12 @@ let checkedAt = 0;
  * checklist row U12 asks for ("no success path using demo responses/metrics").
  */
 export function requiresRealEngine() {
-  if (process.env.STRATA_FORCE_DEMO === '1' && process.env.STRATA_PACKAGED !== '1') return false;
-  if (process.env.STRATA_REAL_ENGINE === '1') return true;
-  return process.env.STRATA_PACKAGED === '1';
+  return process.env.STRATA_PACKAGED === '1' || process.env.STRATA_REAL_ENGINE === '1';
+}
+
+function demoOnly() {
+  return !requiresRealEngine() &&
+    (process.env.STRATA_REAL_ENGINE === '0' || process.env.STRATA_FORCE_DEMO === '1');
 }
 
 /** Where the Strata API worker is, if it was named explicitly. */
@@ -82,17 +85,18 @@ async function probeStrata(baseUrl) {
 }
 
 export async function detectBackend({ force = false } = {}) {
+  // Explicit demo sessions must never send a prompt to an unrelated running service.
+  if (demoOnly()) {
+    backend = { kind: 'demo', name: 'Strata demo engine', baseUrl: null, models: [], binary: null, simulated: true };
+    checkedAt = 0;
+    return backend;
+  }
   // 1. Strata's own engine, always first: it is the product's inference path.
   const strata = await probeStrata(strataUrl());
   if (strata) {
     backend = strata;
     checkedAt = Date.now();
     return backend;
-  }
-
-  if (requiresRealEngine() && !supervisor.isRunning()) {
-    // No simulation is permitted here. Try the supervisor and the identified candidates below,
-    // and if none is a real engine the caller gets a typed error rather than invented tokens.
   }
 
   if (supervisor.isRunning()) {
@@ -107,18 +111,22 @@ export async function detectBackend({ force = false } = {}) {
     return backend;
   }
 
-  if (!force && backend && backend.kind !== 'engine' && Date.now() - checkedAt < 20_000) return backend;
+  if (!force && backend && backend.kind !== 'engine' && !(backend.simulated && requiresRealEngine())
+      && Date.now() - checkedAt < 20_000) return backend;
 
   for (const c of CANDIDATES) {
     try {
       const res = await fetch(`${c.url}/models`, { signal: AbortSignal.timeout(700) });
       if (res.ok) {
-        const data = await res.json().catch(() => ({}));
+        const data = await res.json().catch(() => null);
+        if (!Array.isArray(data?.data)) continue;
+        const models = [...new Set(data.data.map(m => m?.id).filter(id => typeof id === 'string' && id.trim()))];
+        if (!models.length) continue;
         backend = {
           kind: 'openai-compatible',
           name: c.name,
           baseUrl: c.url,
-          models: (data?.data ?? []).map((m) => m.id),
+          models,
         };
         checkedAt = Date.now();
         return backend;
@@ -157,6 +165,7 @@ export async function detectBackend({ force = false } = {}) {
 }
 
 export function currentBackend() {
+  if (demoOnly()) return backend?.simulated ? backend : null;
   if (supervisor.isRunning()) {
     const status = supervisor.status();
     return {
@@ -214,7 +223,14 @@ export async function streamChat({ message, history = [], systemPrompt = '', mod
   }
 
   if (be.kind === 'engine' || be.kind === 'openai-compatible') {
+    let modelId;
+    if (be.kind === 'openai-compatible') {
+      const { loaded, current } = getStore();
+      modelId = be.models.length === 1 ? be.models[0] : [loaded, current].find(id => be.models.includes(id));
+      if (!modelId) throw new Error('Multiple local models are available. Select a matching model before sending.');
+    }
     return proxyCompletion({
+      modelId,
       baseUrl: be.baseUrl,
       message,
       history,

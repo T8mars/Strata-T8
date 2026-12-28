@@ -1037,10 +1037,12 @@ class HeadlessMonitorTests(unittest.TestCase):
         from strata_cli.dashboard import MonitorHistory, _spark, render_dashboard
         from strata_cli.monitor import choose_glyphs
 
-        self.assertEqual(choose_glyphs("auto", "utf-8", "xterm-256color"), "unicode")
-        self.assertEqual(choose_glyphs("auto", "ascii", "xterm-256color"), "ascii")
-        self.assertEqual(choose_glyphs("auto", "utf-8", "dumb"), "ascii")
-        self.assertEqual(choose_glyphs("braille", "ascii", "dumb"), "braille")
+        # This fixture models a modern terminal, regardless of the CI runner's console.
+        with mock.patch("strata_cli.consoleinfo.legacy_console", return_value=False):
+            self.assertEqual(choose_glyphs("auto", "utf-8", "xterm-256color"), "unicode")
+            self.assertEqual(choose_glyphs("auto", "ascii", "xterm-256color"), "ascii")
+            self.assertEqual(choose_glyphs("auto", "utf-8", "dumb"), "ascii")
+            self.assertEqual(choose_glyphs("braille", "ascii", "dumb"), "braille")
 
         sample = four_gpu_snapshot()
         sample["sampled_at"] = time.time()

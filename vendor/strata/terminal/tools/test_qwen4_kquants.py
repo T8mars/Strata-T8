@@ -22,13 +22,13 @@ import setup  # noqa: E402
 from strata_control import model_scan, qwen4_family as F, qwen4_fit  # noqa: E402
 
 KQ = ("GSQ-RCO-Q3_K_XXS", "GSQ-RCO-Q3_K", "GSQ-RCO-Q3_K_XL", "GSQ-RCO-Q4_K_S")
-#: helcig/qwen4-35B-kquants at 76f53b1e (2026-12-14): the API's sizes and LFS SHA-256
-PINS = {"GSQ-RCO-Q3_K_XXS": ("Qwen4-35B-A3B-GSQ-RCO-Q3_K_XXS-00001-of-00002.gguf", 14_460_526_880, "a14506ffd049926cfa7e3b15992c7c190759c1e1170f728fd7d33055f3e731bd"),
-        "GSQ-RCO-Q3_K": ("Qwen4-35B-A3B-GSQ-RCO-Q3_K-00001-of-00002.gguf", 16_614_736_160, "a1c3c47b3c37f4163e7618c92d5b2acab8d0d41300593e84bfaf1ad80bb7d06b"),
+#: the makers' files (first read 2026-12-14): the API's sizes and LFS SHA-256; the repo and revision are qwen4_family.KQ_REPO / KQ_REVISION
+PINS = {"GSQ-RCO-Q3_K_XXS": ("Qwen4-35B-A3B-GSQ-RCO-Q3_K_XXS-00001-of-00002.gguf", 14_460_526_880, "34b840dd43e0fe8a261718571c7e0d114a201cdf2369e2bdbe492ee292d1a6fe"),
+        "GSQ-RCO-Q3_K": ("Qwen4-35B-A3B-GSQ-RCO-Q3_K-00001-of-00002.gguf", 16_614_736_160, "9dfb9b4696d471f16497e8053fd209550858f3dd64ebee7e2572a6e76cfc54f5"),
         "GSQ-RCO-Q3_K_XL": ("Qwen4-35B-A3B-GSQ-RCO-Q3_K_XL-00001-of-00002.gguf", 18_772_705_568, "4e2eb154f46317735a9d6ab93e6dc20526b648d2e3840ce6e8e543e8dbd735ad"),
         "GSQ-RCO-Q4_K_S": ("Qwen4-35B-A3B-GSQ-RCO-Q4_K_S-00001-of-00002.gguf", 20_924_383_520, "1176f80cdc04a581ce8490405217ee98112fd96fec488d02d8bd6d4f4390f374")}
 BF16 = ("Qwen4-35B-A3B-ngram-BF16.gguf", 40_960_917_696, "7acac59cc1bc60d702b85cb99bee81f9912a011b91e6051f836af5d45f70ad49")
-WITH_CHOICE = KQ + ("GSQ-RCO-IQ3_S",)
+WITH_CHOICE = KQ + ("GSQ-RCO-IQ3_S",) + F.ABIRAY_BUILDS
 
 
 def engine(version):
@@ -36,10 +36,10 @@ def engine(version):
 
 
 class Rows(unittest.TestCase):
-    def test_the_four_are_appended_last_and_are_gsq_rco_builds(self):
+    def test_the_four_follow_ukis_and_are_gsq_rco_builds(self):
         self.assertEqual(F.KQ_BUILDS, KQ)
-        self.assertEqual(F.GGUF_BUILDS[-4:], KQ)
-        self.assertEqual(F.GSQ_BUILDS[-4:], KQ)
+        self.assertEqual(F.GGUF_BUILDS[-13:], KQ + F.ATOMIC_BUILDS + F.ABIRAY_BUILDS)
+        self.assertEqual(F.GSQ_BUILDS[-5:], KQ + F.ABIRAY_BUILDS)
         self.assertEqual(qwen4_fit.GGUF_QUANT_NAMES, F.GGUF_BUILDS)
         for b in KQ:
             self.assertTrue(F.is_gsq_build(b), b)
@@ -66,7 +66,10 @@ class Rows(unittest.TestCase):
 
     def test_a_move_to_another_repo_is_one_constant(self):
         src = (HERE.parent / "strata_control" / "qwen4_family.py").read_text(encoding="utf-8")
-        self.assertEqual(src.count('"helcig/qwen4-35B-kquants"'), 1)
+        self.assertRegex(F.KQ_REPO, r"^[A-Za-z0-9][\w.-]*/[\w.-]+$")                              # owner/name: a move to another repo is this one line (the files are pinned by size and SHA-256)
+        self.assertEqual(src.count(f'KQ_REPO = "{F.KQ_REPO}"'), 1)                                # one line names it (another family's rows may name the same repo: the makers' own)
+        self.assertEqual(src.count("KQ_REPO = "), 1)
+        self.assertEqual(src.count("KQ_REVISION = "), 1)
 
     def test_bits_per_weight_grow_with_the_files(self):
         sizes = [F.GGUF_QUANTS[b]["shard1"][1] for b in KQ]
@@ -75,9 +78,11 @@ class Rows(unittest.TestCase):
 
 
 class Offer(unittest.TestCase):
+    def test_the_shipped_switch_is_public(self):
+        self.assertIs(F.KQ_PUBLIC, True)                                                          # the makers published the repo: the four builds are offered (the next test pins what False does)
+
     def test_not_public_means_never_offered_with_one_plain_reason(self):
-        self.assertFalse(F.KQ_PUBLIC)
-        with engine(None):
+        with mock.patch.object(F, "KQ_PUBLIC", False), engine(None):
             for be in ("cuda", "hip", "sycl", "metal"):
                 for b in KQ:
                     why = F.gsq_hidden(b, be)
@@ -106,7 +111,8 @@ class Offer(unittest.TestCase):
                 self.assertIsNone(F.gsq_hidden("GSQ-RCO-Q4_K_S", "cuda"))
                 self.assertIn("needs engine 9.9.9", F.gsq_hidden("GSQ-RCO-Q4_K_S", "metal"))
             with engine(None):
-                self.assertIn("no kernels", F.gsq_hidden("GSQ-RCO-IQ3_S", "metal"))                  # the earlier GSQ-RCO rows are not touched by this gate
+                self.assertIsNone(F.gsq_hidden("GSQ-RCO-IQ3_S", "metal"))                            # GSQ-RCO-IQ3_S runs natively on Metal (IQ2_S/IQ2_XS/IQ2_XXS/IQ3_S down kernels)
+                self.assertIn("no kernels", F.gsq_hidden("GSQ-RCO-IQ2_S", "metal"))                  # IQ2_S still lacks IQ1_S gate/up on Metal
 
     def test_the_engine_and_app_versions(self):
         self.assertEqual((F.ENGINE_FEATURE_MIN["gsq_kq"], F.METAL_KQ_ENGINE), ("0.1.81", "0.1.81"))       # 0.2.32 ships Control and engine components 0.1.81 (0.2.31 shipped Control 0.1.80)
@@ -446,13 +452,13 @@ class OwnFolderFullTable(unittest.TestCase):
         a = argparse.Namespace(gguf_dir=str(own), models_dir=str(strata), gguf_file=None)
         quiet = dict(say=lambda *x, **k: None, ok=lambda *x, **k: None, warn=lambda *x, **k: None)
         with mock.patch.multiple(setup, download=download, verify_sha256=lambda *x, **k: None, **quiet), \
-                mock.patch.object(setup, "qwen4_auto_plan", lambda urls, role, build, size: (urls, (), None)):
+                mock.patch.object(setup, "qwen4_auto_plan", lambda urls, role, build, size, *, sha=None: (urls, (), None)):
             path = setup.qwen4_gguf_fetch(a, role, own, True, build)
         return path, got
 
     def test_an_own_folder_without_the_table_downloads_it_into_strata_s_folder(self):
-        for b in ("GSQ-RCO-Q4_K_S", "GSQ-RCO-IQ3_S"):
-            with tempfile.TemporaryDirectory() as d:
+        for pub, b in ((p, b) for p in (False, True) for b in ("GSQ-RCO-Q4_K_S", "GSQ-RCO-IQ3_S")):          # the same with the kquants' repo private or public
+            with tempfile.TemporaryDirectory() as d, mock.patch.object(F, "KQ_PUBLIC", pub):
                 own, strata = Path(d) / "own", Path(d) / "models"
                 own.mkdir()
                 (own / F.gguf_files(b)["shard1"][0]).write_bytes(b"x")
@@ -463,7 +469,6 @@ class OwnFolderFullTable(unittest.TestCase):
                 self.assertEqual(sorted(x.name for x in own.iterdir()), [F.gguf_files(b)["shard1"][0]], b)                                   # the person's folder is not written to
                 path2, got2 = self._fetch(own, strata, b)                                                                                   # a second run: it is there now
                 self.assertEqual((path2, got2), (strata / F.FAMILY / BF16[0], []))
-        self.assertFalse(F.KQ_PUBLIC)                                                                                                       # the committed tree: works with the private kquants
 
     def test_the_standard_table_follows_the_same_rule(self):
         """The coordinator (12-15): the build's own table (shard 2, Q8_0) missing from the person's folder is downloaded from Unsloth's pinned repo into Strata's folder too (it used to stop)."""
@@ -649,9 +654,29 @@ class OwnFiles(unittest.TestCase):
         self.assertEqual(len(sets), 2)
         for s in sets:
             slots = {sl["role"]: sl for sl in s["slots"]}
-            self.assertEqual([p["name"] for p in slots["mmproj"]["pins"]], [F.GGUF_FILES["mmproj"][0], F.KQ_MMPROJ_ALT[0]])
+            self.assertEqual([p["name"] for p in slots["mmproj"]["pins"]], [F.GGUF_FILES["mmproj"][0], F.KQ_MMPROJ_ALT[0], F.GGUF_MMPROJ_F16_ALT[0]])
         kq = next(s for s in sets if s["model"] == "GSQ-RCO-Q4_K_S")
         self.assertIn(BF16[0], [p["name"] for p in {sl["role"]: sl for sl in kq["slots"]}["shard2"]["pins"]])
+
+    def test_explicit_ple_gguf_and_ple_switch_reconfiguration(self):
+        """#10702: --ple-gguf naming the BF16 table infers bf16, and --ple default|bf16 triggers reconfiguration."""
+        from strata_cli.launch import modelstate, runner, settings as S
+        # 1) qwen4_gguf_ple_pick infers bf16 when user passes --ple-gguf <BF16 file> without --ple
+        a = SimpleNamespace(ple=None, extra_args=["--ple-gguf", f"/m/{BF16[0]}"])
+        self.assertEqual(setup.qwen4_gguf_ple_pick(a, "GSQ-RCO-Q4_K_S"), ("bf16", True))
+        # 2) runner.qwen4_ple_changed detects default <-> bf16 switches on installed GGUF configs
+        cfg_bf16 = {"arch": F.ARCH, "model_name": "qwen4-35b-a3b-gsq-rco-q4_k_s", F.PLE_CHOICE_KEY: "bf16", "args": []}
+        cfg_def = {"arch": F.ARCH, "model_name": "qwen4-35b-a3b-gsq-rco-q4_k_s", F.PLE_CHOICE_KEY: "default", "args": []}
+        self.assertTrue(runner.qwen4_ple_changed(cfg_bf16, S.LaunchSettings(family=F.FAMILY, model="GSQ-RCO-Q4_K_S", ple="default")))
+        self.assertTrue(runner.qwen4_ple_changed(cfg_def, S.LaunchSettings(family=F.FAMILY, model="GSQ-RCO-Q4_K_S", ple="bf16")))
+        self.assertFalse(runner.qwen4_ple_changed(cfg_bf16, S.LaunchSettings(family=F.FAMILY, model="GSQ-RCO-Q4_K_S", ple="bf16")))
+        self.assertFalse(runner.qwen4_ple_changed(cfg_bf16, S.LaunchSettings(family=F.FAMILY, model="GSQ-RCO-Q4_K_S", ple=None)))
+        # 3) modelstate.qwen4_ple_part reports missing standard table when switching back to default
+        with tempfile.TemporaryDirectory() as d:
+            part = modelstate.qwen4_ple_part("GSQ-RCO-Q4_K_S", "default", [d], check_default=True)
+            self.assertIsNotNone(part)
+            self.assertEqual(part.kind, "ple")
+            self.assertEqual(part.label, "the standard word table")
 
 
 if __name__ == "__main__":

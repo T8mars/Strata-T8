@@ -250,8 +250,11 @@ class MonitorApp(App):
         self.query_one("#content", Static).update(display)
         idle_message = ("Read only  |  q keeps server on" if size.width < 60 else
                         "Read only  |  q detaches without stopping Strata")
-        if self.classic and self.classic.get("tip"):             # the classic Windows console: one line about the full look
-            idle_message = ("Read only  |  q detaches  |  " if size.width >= 100 else "") + self.classic["tip"]
+        # Never let the font hint push the read-only / detach shortcut off a narrow console.
+        if self.classic and self.classic.get("tip"):
+            hint = "Read only  |  q detaches  |  " + self.classic["tip"]
+            if len(hint) <= size.width - self.margin:
+                idle_message = hint
         note = getattr(self, "quiet_note", None)             # one quiet line (an engine update is available), only where the screen has room for it
         if note and self.connection_state in ("connected", "stale", "telemetry_unavailable") and not self.frozen:
             idle_message = note if size.width < 100 else f"{note}  |  q detaches without stopping Strata"

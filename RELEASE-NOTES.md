@@ -1,3 +1,23 @@
+## Strata-T8 0.2.44-t8.1
+
+### Muse-Glimmer 1.5 30B
+
+- **已有 ComfyUI 单文件**：接入本机 ComfyUI 文本服务。**已有 GGUF**：选择主文件，安装匹配的 strata-glimmer 引擎。二选一，不需要重复下载。模型和 ComfyUI 不随包提供。
+- **可选 Windows CPU 文本加速**：适用于 W4A8 单文件，需 AVX2 + AVX-VNNI、至少 32 GiB 可用内存和自己的 ComfyUI 环境。独立入口需按文档构建本机内核，不是普通整合包的默认模式。
+- **DFlash 自动判断**：独立 CPU 入口可选自动、关闭或始终尝试。自动模式在草稿收益不足时切回主模型。页面区分请求和实际执行，支持在同一对话里复用相同前缀。已实测 W4A8 文本生成；不同内容的收益不同，不承诺固定倍数。外部 ComfyUI 桥接无法确认实际草稿批次。
+- **兼容性**：同步上游 0.2.44 控制组件，旧 Hy4.0 和已有配置保留 0.2.31 兼容路径。保留 DeepSeek 1214 智能加速和 Qwen4 SQV1 视频组件。未对所有 GGUF 和显卡组合逐一实测。
+
+[模型选择、CPU 构建及启动说明](https://github.com/T8mars/Strata-T8/blob/v0.2.44-t8.1/docs/GLIMMER-T8.zh-CN.md)
+
+### 下载与升级
+
+- **已有用户**：结束正在生成的对话，在「模型设置」选择「检查更新 → 一键更新」。无需重新下载模型。
+- **新安装**：只选一种 Windows x64 整合包，下载同名前缀的 7 个文件（.zip.001、.zip.002、.zip.003、.zip.parts.json、.zip.sha256、.zip-ASSEMBLE.bat、.zip-ASSEMBLE.ps1），放在同一目录。运行 .zip-ASSEMBLE.bat，解压合并后的 ZIP，双击 Strata-T8.exe。其余组件由更新器使用。
+- **Portable-NoModels**：含 EXE、Python、引擎和运行依赖，不含模型权重。已有 DeepSeek 或 Qwen4 模型的用户选这个即可。
+- **VisionReady-NoMainModel**：仅额外附带 Qwen3.8 视觉投影器，不含主模型、语音模型或 Qwen4、DeepSeek 视觉权重。
+
+[安装指南](https://github.com/T8mars/Strata-T8/blob/v0.2.44-t8.1/README-PORTABLE.zh-CN.md) · [DeepSeek 设置](https://github.com/T8mars/Strata-T8/blob/v0.2.44-t8.1/docs/DEEPSEEK-T8.zh-CN.md) · [本次变更](https://github.com/T8mars/Strata-T8/compare/v0.2.31-t8.6...v0.2.44-t8.1)
+
 ## Strata-T8 0.2.31-t8.6
 
 ### 两处用户反馈

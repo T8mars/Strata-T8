@@ -191,7 +191,7 @@ class SeveralCards(unittest.TestCase):
 
 
 class FooterAndViews(unittest.TestCase):
-    def screen_text(self, classic):
+    def screen_text(self, classic, width=120):
         import asyncio
         from tests.terminal.test_overview import Source
 
@@ -200,7 +200,7 @@ class FooterAndViews(unittest.TestCase):
             style = consoleinfo.decide_style(legacy=bool(classic), cascadia_ok=classic == "full", font="Consolas")
             with mock.patch.object(consoleinfo, "legacy_console", return_value=bool(classic)), mock.patch.object(consoleinfo, "classic_style", return_value=style):
                 app = monitor.MonitorApp(Source(three_cards()), None, interval=30)
-                async with app.run_test(size=(120, 40)) as pilot:
+                async with app.run_test(size=(width, 40)) as pilot:
                     await pilot.pause(0.5)
                     return "\n".join(s.text for s in app.screen._compositor.render_strips())
         try:
@@ -212,6 +212,13 @@ class FooterAndViews(unittest.TestCase):
         self.assertIn(TIP, self.screen_text("solid"))
         self.assertIn(TIP, self.screen_text("full"))                  # also when the font was switched: one line, always
         self.assertNotIn(TIP, self.screen_text(None))                  # Windows Terminal, Linux, macOS
+
+    def test_the_classic_hint_never_hides_detach_on_a_narrow_console(self):
+        for width, shortcut in ((40, "q keeps server on"), (80, "q detaches")):
+            last = self.screen_text("solid", width).splitlines()[-1]
+            self.assertIn("Read only", last)
+            self.assertIn(shortcut, last)
+            self.assertNotIn("full look", last)
 
     def test_the_monitor_draws_the_several_cards_in_every_look(self):
         for classic in ("solid", "full", None):

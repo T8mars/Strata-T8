@@ -6,6 +6,7 @@ card with no room, the words for the Terminal's summary go with it (Vision.cpu_n
 """
 import contextlib
 import io
+import os
 import subprocess
 import sys
 import tempfile
@@ -153,8 +154,9 @@ class Fallback(unittest.TestCase):
         v = self.vision("""
             print("ERR cannot load the vision encoder x.gguf", flush=True)
             sys.exit(1)
-        """, self.READY)
-        error, said = self.start(v)
+        """, self.READY, env={"CUDA_VISIBLE_DEVICES": "0"})
+        with mock.patch.object(server.sys, "platform", "win32" if os.name == "nt" else "linux"):
+            error, said = self.start(v)
         self.assertIsNone(error)
         self.assertTrue(v.on_cpu)
         self.assertIn("ERR cannot load the vision encoder", said)

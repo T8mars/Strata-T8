@@ -36,9 +36,13 @@ def server_entry(root,cfg):
         return root/'serve/server.py'
     if cfg['t8_runtime'] != RUNTIME:
         raise ValueError('Unsupported portable runtime: '+str(cfg['t8_runtime']))
+    if cfg.get('t8_shape')=='comfy_glimmer':return root/'tools/portable_comfy_server.py'
     return root/'tools/portable_modern_server.py'
 
 def hardware(backend,model,system,catalog):
+    if model.get('legacy31'):
+        from tools.portable_feed_catalog import legacy31
+        catalog=legacy31()
     cards=system['gpu']; amd=system['amd']
     if backend in ('auto',None):backend='cuda' if cards else 'hip' if amd else None
     if backend=='cuda' and cards:
@@ -138,14 +142,19 @@ def saved_qwen4_cache(data, model, old):
             or model.get('format') != 'gguf' or old.get('model_name') != model.get('model_name')
             or old.get('t8_shape') != 'q4_lite' or not isinstance(old.get('tokenizer'), str)):
         return None
-    digest = model['files'][0]['sha256']
-    name = 'qwen4-' + digest[:16]
-    default = data.parent / '.strata-t8-cache' / name
+    # Same-size GGUF revisions can share a model ID but never the prepared
+    # pack. Consider both reviewed hashes before falling back to a new cache.
+    digests = {model['files'][0]['sha256']}
+    if model.get('previous_primary'):
+        digests.add(model['previous_primary']['sha256'])
     tokenizer = Path(old['tokenizer'])
     if not tokenizer.is_absolute() or tokenizer.drive.startswith('\\\\') or '..' in tokenizer.parts:
         return None
     cache = tokenizer.parent.parent
-    if cache == default or tokenizer.parts[-3:] != (name, 'pack', 'tokenizer'):
+    name = cache.name
+    digests = {d for d in digests if name == 'qwen4-' + d[:16]}
+    default = data.parent / '.strata-t8-cache' / name
+    if not digests or cache == default or tokenizer.parts[-3:] != (name, 'pack', 'tokenizer'):
         return None
     try:
         if (default / 'prepared.json').is_file() or not tokenizer.is_dir():
@@ -155,7 +164,8 @@ def saved_qwen4_cache(data, model, old):
                 or any(p.resolve() != p for p in (marker, tokenizer))):
             return None
         saved = json.loads(marker.read_bytes())
-        if isinstance(saved, dict) and saved.get('input') == digest and saved.get('outputs'):
+        if (isinstance(saved, dict) and isinstance(saved.get('input'), str)
+                and saved['input'] in digests and saved.get('outputs')):
             return cache.parent
     except (OSError, RuntimeError, ValueError):
         pass
@@ -169,6 +179,17 @@ def build_shape_config(portable,data,model,context,backend,vision,port,native_vi
     if vision=='gpu':raise ValueError('Use the model-specific CPU reader for this shape; GPU vision is not verified')
     root=portable.ROOT; data=Path(data).resolve()
     old = old or {}
+    if model.get('family')=='glimmer':
+        if native_video:raise ValueError('Muse-Glimmer does not implement SQV1 video')
+        opts=q4_sidecars or {}
+        if model['shape']=='comfy_glimmer':
+            if vision not in (None,'no','auto'):raise ValueError('This ComfyUI adapter is text only')
+            from tools.portable_glimmer import comfy_config
+            return comfy_config(data,model,port or old.get('port',8080),context or 4096,
+                                opts.get('comfy_port',old.get('comfy_port',8188)),
+                                opts.get('glimmer_draft','off')=='on',RUNTIME)
+        if 'comfy_port' in opts:raise ValueError('Comfy port is not a GGUF option')
+        if vision is None:vision='no'
     saved = saved_qwen4_options(data, model, old) if model['shape'] == 'q4_lite' else {}
     if context is None:
         context = saved.get('qwen4_saved_context')
@@ -191,6 +212,8 @@ def build_shape_config(portable,data,model,context,backend,vision,port,native_vi
                 cmd+=['--qwen4-'+key,choice]
         cache = saved_qwen4_cache(data, model, old)
         if cache is not None:cmd+=['--cache',str(cache)]
+        if model['shape']=='glimmer' and opts.get('glimmer_draft')=='on':cmd+=['--glimmer-draft']
+        if model.get('legacy31'):cmd.append('--legacy31')
         if q4_temporal:cmd+=['--qwen4-temporal']
         if arch:cmd+=['--gpu-arch',arch]
         if card.get('driver') and item['backend']=='cuda':cmd+=['--driver',str(card['driver'])]
@@ -236,7 +259,7 @@ def standard_qwen(root, cfg, system, backend):
     eng=Path(receipt['directory']).resolve()
     if not eng.is_relative_to((root/'optional-engines').resolve()) or receipt['sha256']!=item['sha256'] or not (eng/'strata.exe').is_file():
         raise ValueError('Unexpected verified standard engine identity')
-    cfg={**cfg,'t8_runtime':RUNTIME,'t8_shape':'engine','t8_legacy_delivery':True,
+    cfg={**cfg,'t8_runtime':RUNTIME,'t8_control':'044','t8_shape':'engine','t8_legacy_delivery':True,
          't8_component_sha256':item['sha256'],'exe':str(eng/'strata.exe'),'lib_dirs':[str(eng)],'backend':item['backend']}
     if cfg.get('vision'):
         if not (eng/'strata-vision.exe').is_file():raise ValueError('This component has no matching image reader')
@@ -248,6 +271,10 @@ def verify_saved_runtime(root, cfg, system):
     _check_temporal_route(cfg)
     root=Path(root).resolve()
     shape, backend=cfg.get('t8_shape'), cfg.get('backend')
+    if shape=='comfy_glimmer':
+        from tools.portable_glimmer import validate_comfy
+        validate_comfy(cfg)
+        return
     pin=cfg.get('t8_component_sha256')
     item=saved_component(root,pin,shape,backend)
     variant=item.get('variant') or ''

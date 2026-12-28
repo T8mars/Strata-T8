@@ -31,9 +31,14 @@ function privateWindowsAcl(path, directory) {
     `$acl=[System.Security.AccessControl.${security}]::new(); $acl.SetAccessRuleProtection($true,$false); ` +
     `$acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(${rule})); ` +
     `Set-Acl -LiteralPath ${literal(path)} -AclObject $acl`;
+  // Some launchers uppercase the keys. Node sorts duplicate Windows environment
+  // keys before spawning; PSMODULEPATH would win over our safe PSModulePath.
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) if (key.toLowerCase() === 'psmodulepath') delete env[key];
+  env.PSModulePath = system32('WindowsPowerShell/v1.0/Modules');
   execFileSync(system32('WindowsPowerShell/v1.0/powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', script],
     { stdio: 'ignore', timeout: 15000, windowsHide: true,
-      env: { ...process.env, PSModulePath: system32('WindowsPowerShell/v1.0/Modules') } });
+      env });
   // The owner too, so a file an elevated run made is not left owned by Administrators (needs the right to; best effort).
   try { execFileSync(system32('icacls.exe'), [path, '/setowner', `*${currentUserSid()}`], { stdio: 'ignore', timeout: 15000, windowsHide: true }); } catch { /* the explicit entry above already opens it to the user */ }
 }

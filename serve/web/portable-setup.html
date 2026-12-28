@@ -28,8 +28,8 @@
           <p id="running-notice" class="running-notice" hidden>点击下方其他模型卡片即可自动停止当前服务并切换。正在生成的回答会中断。</p>
           <label for="model-path">模型目录</label>
           <div class="path-row"><input id="model-path" name="path" type="text" placeholder="例如 E:\Strata-data" autocomplete="off" spellcheck="false" required><button type="button" id="browse" class="button secondary">选择文件夹</button></div>
-          <p class="field-help">选择模型根目录或点击下方模型卡片。DeepSeek 1214 也可选 <strong>weights</strong> 文件夹或直接选择包内的主 GGUF，支持任意盘符。</p>
-          <div class="directory-actions"><button type="button" id="check" class="text-button">检查目录</button><button type="button" id="scan" class="text-button">发现本机模型</button><button type="button" id="browse-deepseek" class="text-button" hidden>选择 DeepSeek 1214 GGUF</button></div>
+          <p class="field-help">选择模型根目录或点击下方模型卡片。Muse-Glimmer 可直接选择 .safetensors 或 .gguf 主文件。DeepSeek 1214 也可选 <strong>weights</strong> 文件夹或直接选择包内的主 GGUF，支持任意盘符。</p>
+          <div class="directory-actions"><button type="button" id="check" class="text-button">检查目录</button><button type="button" id="scan" class="text-button">发现本机模型</button><button type="button" id="browse-deepseek" class="text-button" hidden>选择 Muse-Glimmer / DeepSeek 1214 文件</button></div>
           <div id="candidates" class="candidates" hidden aria-label="本机发现的模型"></div>
           <section id="deepseek-options" class="media-options" hidden>
             <p id="ds-components" class="field-help" role="status" hidden></p>
@@ -60,6 +60,12 @@
             <label for="checked-api-model-id">检查后的 API 模型 ID</label>
             <div class="path-row"><input id="checked-api-model-id" type="text" readonly spellcheck="false"><button id="copy-checked-api-model" type="button" class="button secondary">复制 ID</button></div>
             <p class="field-help" id="checked-api-copy-status" role="status"></p>
+          </div>
+          <div id="glimmer-options" hidden>
+            <strong>Muse-Glimmer 1.5 · 30B</strong>
+            <p id="glimmer-note" role="status"></p>
+            <label id="glimmer-comfy">本机 ComfyUI 端口（127.0.0.1）<input id="comfy-port" type="number" min="1" max="65535" value="8188"></label>
+            <label><input type="checkbox" id="glimmer-draft">尝试 DFlash 2 草稿（可选，不保证提速）</label>
           </div>
           <div id="q4-sidecars" hidden><label><input type="checkbox" id="q4-mtp">Qwen4 本地 MTP 草稿器</label><label><input type="checkbox" id="q4-loop">Qwen4 Loop（两步）</label><p class="field-help">默认关闭，不会下载文件。Windows 下一次只启用一项；Loop 对关闭思考的请求无效。</p></div>
           <label id="runtime-lane-field" hidden>Qwen 引擎<select id="runtime-lane"><option value="compat">兼容引擎（支持原有工作流、原生时序视频）</option><option value="standard">新版通用引擎（需安装匹配组件，无原生时序）</option></select></label>

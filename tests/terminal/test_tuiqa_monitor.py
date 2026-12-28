@@ -4,6 +4,7 @@ Connect that says what is vendor history and what is this server's live result, 
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 import unittest
 from unittest import mock
@@ -265,8 +266,17 @@ class LightTheme(unittest.TestCase):
             async with app.run_test(size=size) as pilot:
                 await pilot.pause(0.4)
                 return await coro(app, pilot)
-        with Home():
+        # Colour assertions need a colour-capable fixture even on a NO_COLOR runner.
+        # Do not change the operator's setting or the actual monitor's precedence.
+        with Home(), mock.patch("strata_cli.monitor.os", wraps=os) as monitor_os:
+            monitor_os.environ = {k: v for k, v in os.environ.items() if k != "NO_COLOR"}
             return asyncio.run(go())
+
+    def test_operator_no_color_keeps_the_terminal_defaults(self):
+        with Home(), mock.patch("strata_cli.monitor.os", wraps=os) as monitor_os:
+            monitor_os.environ = dict(os.environ, NO_COLOR="1")
+            app = LaunchMonitor(Source(metrics("idle")), None, info=dict(INFO), interval=30, theme="light", color="always")
+            self.assertEqual(app.color_choice, "never")
 
     def test_connect_uses_the_light_colours_only(self):
         async def case(app, pilot):

@@ -17,3 +17,30 @@ if (!process.env.STRATA_TEST_KEEP_PROFILE) {
   process.env.XDG_STATE_HOME = join(scratch, 'xdg-state');
   process.env.XDG_CONFIG_HOME = join(scratch, 'xdg-config');
 }
+
+/** Wait for the endpoint under test, not an assumed sub-8s cold start.
+ * Owner-only ACLs and first-run component detection can be slow on Windows. */
+export async function waitForTestHost(child, url, timeout = 35000) {
+  const end = Date.now() + timeout;
+  let why = 'no response';
+  do {
+    if (child.exitCode !== null || child.signalCode != null) {
+      throw new Error(`the host exited: ${child.signalCode || child.exitCode}`);
+    }
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(1500) });
+      await response.arrayBuffer();
+      if (response.status === 200) return;
+      why = 'HTTP ' + response.status;
+    } catch (e) { why = e.cause?.code || e.message; }
+    await new Promise(r => setTimeout(r, 100));
+  } while (Date.now() < end);
+  throw new Error(`No test host at ${url} after ${timeout} ms: ${why}`);
+}
+
+/** A failed or already-closed process must never leave us waiting for a past exit event. */
+export async function stopTestHost(child) {
+  if (child.exitCode !== null || child.signalCode != null) return;
+  const done = new Promise(resolve => child.once('exit', resolve));
+  if (child.kill('SIGKILL')) await done;
+}

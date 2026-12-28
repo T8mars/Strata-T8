@@ -1,3 +1,4 @@
+import { waitForTestHost, stopTestHost } from './helpers/isolate-profile.mjs';
 import { ROOMY_HOST } from './helpers/hardware.mjs';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
@@ -9,14 +10,14 @@ import {join} from 'node:path';
 import {createServer} from 'node:net';
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function freePort(){const server=createServer();await new Promise(r=>server.listen(0,'127.0.0.1',r));const port=server.address().port;await new Promise(r=>server.close(r));return port;}
-test('HTTP gateway lists all models, routes both protocols exactly, and isolates lifecycle requests',{timeout:30000},async()=>{
+test('HTTP gateway lists all models, routes both protocols exactly, and isolates lifecycle requests',{timeout:90000},async()=>{
  const home=await mkdtemp(join(tmpdir(),'strata-multiple-model-test-'));await mkdir(join(home,'data'));
  await writeFile(join(home,'data','state.json'),JSON.stringify({installed:{'qwen38-q4_k_m':{installedAt:'2026-10-14',simulated:true},'qwen36-q4_k_m':{installedAt:'2026-10-14',simulated:true}}}));
  const port=await freePort(),base=`http://127.0.0.1:${port}`;
- const host=spawn(process.execPath,['server/index.mjs'],{cwd:fileURLToPath(new URL('..',import.meta.url)),env:{...process.env,STRATA_HOME:home,STRATA_MODELS_DIR:join(home,'models'),STRATA_REAL_ENGINE:'0',STRATA_TEST_HARDWARE:ROOMY_HOST,STRATA_PORT:String(port),STRATA_BIND:'127.0.0.1'},stdio:'ignore'});
+ const host=spawn(process.execPath,['server/index.mjs'],{windowsHide:true,cwd:fileURLToPath(new URL('..',import.meta.url)),env:{...process.env,STRATA_HOME:home,STRATA_MODELS_DIR:join(home,'models'),STRATA_REAL_ENGINE:'0',STRATA_TEST_HARDWARE:ROOMY_HOST,STRATA_PORT:String(port),STRATA_BIND:'127.0.0.1'},stdio:'ignore'});
  async function call(path,body){const response=await fetch(base+path,{method:body===undefined?'GET':'POST',headers:{'content-type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});return {status:response.status,body:await response.json()};}
  try{
-  let ready=false;for(let i=0;i<80;i++){try{ready=(await call('/api/runtime')).status===200;if(ready)break;}catch{}await delay(100);}assert.ok(ready,'test host started');
+  await waitForTestHost(host, base + '/api/runtime');
   const engine=(await call('/api/engine')).body;
   const config={beginner:{...engine.beginner,contextLength:'32k'},expert:engine.expert.map(p=>({id:p.id,value:p.id==='ctx.length'?'32K':p.value})),extra:{headroom:'shared'}};
   const hardware=(await call('/api/hardware')).body;
@@ -44,5 +45,5 @@ test('HTTP gateway lists all models, routes both protocols exactly, and isolates
   const legacy=await call('/api/models/qwen36-q4_k_m/load',{});assert.equal(legacy.status,200,JSON.stringify(legacy.body));
   assert.equal((await call('/v1/models')).body.data.length,1);assert.equal((await call('/api/runtime')).body.instances[0].variantId,'qwen36-q4_k_m');
 
- }finally{host.kill('SIGTERM');await new Promise(r=>host.once('exit',r));await rm(home,{recursive:true,force:true});}
+ }finally{await stopTestHost(host);await rm(home,{recursive:true,force:true});}
 });

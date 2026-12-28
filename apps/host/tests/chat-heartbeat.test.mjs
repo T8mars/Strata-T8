@@ -1,3 +1,4 @@
+import { waitForTestHost } from './helpers/isolate-profile.mjs';
 /**
  * #4878: a quiet desktop chat stream stays open. The chat answer is NDJSON; during a long silence (prompt processing, a tool,
  * an approval wait) a `{"type":"beat"}` frame goes out every 15 seconds so the web view does not drop the request at 60 s.
@@ -126,11 +127,8 @@ async function setup(t, beatMs) {
     await worker.close(); cleanup(home);
   });
   const base = `http://127.0.0.1:${port}`;
-  for (let i = 0; i < 100; i++) {
-    try { if ((await fetch(`${base}/api/health`)).ok) break; } catch { /* not up yet */ }
-    if (child.exitCode !== null) throw new Error(`the host exited: ${log.slice(-500)}`);
-    await sleep(100);
-  }
+  try { await waitForTestHost(child, base + '/api/health'); }
+  catch (e) { throw new Error(e.message + ': ' + log.slice(-500), { cause: e }); }
   const saved = await fetch(`${base}/api/model-providers`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind: 'custom', name: 'Scripted API', baseUrl: worker.url, protocol: 'openai-chat', apiKey: 'sk-host-test-0123456789', models: [{ id: 'cloud-model', name: 'Cloud model', contextMax: 64000 }] }) });
   assert.equal(saved.status, 200);
   const connectionId = (await saved.json()).connections[0].id;
@@ -157,7 +155,7 @@ async function setup(t, beatMs) {
 }
 const until = async (fn, ms = 8000) => { const end = Date.now() + ms; while (Date.now() < end) { if (fn()) return true; await sleep(25); } return false; };
 
-test('route: a silent API model gets beats; a client that leaves cancels the model request before the next beat', { timeout: 40_000 }, async t => {
+test('route: a silent API model gets beats; a client that leaves cancels the model request before the next beat', { timeout: 70_000 }, async t => {
   const s = await setup(t, 300);
   let first = null;
   const quiet = s.chat('chat-beat-a', 'SCRIPT:hang', f => { if (f.type === 'beat' && first === null) first = Date.now(); });
@@ -175,7 +173,7 @@ test('route: a silent API model gets beats; a client that leaves cancels the mod
   assert.ok(s.alive(), 'the host is alive');
 });
 
-test('route: two chats at once are independent; leaving one does not touch the other', { timeout: 40_000 }, async t => {
+test('route: two chats at once are independent; leaving one does not touch the other', { timeout: 70_000 }, async t => {
   const s = await setup(t, 250);
   const a = s.chat('chat-beat-1', 'SCRIPT:hang');
   const b = s.chat('chat-beat-2', 'SCRIPT:hang');
@@ -195,7 +193,7 @@ test('route: two chats at once are independent; leaving one does not touch the o
   assert.ok(s.alive());
 });
 
-test('route: a normal answer is unchanged (beats only fill silence) and the stream still ends', { timeout: 40_000 }, async t => {
+test('route: a normal answer is unchanged (beats only fill silence) and the stream still ends', { timeout: 70_000 }, async t => {
   const s = await setup(t, 20_000);   // longer than the test: no beat should appear in a fast answer
   const frames = await s.chat('chat-beat-fast', 'SCRIPT:echo hello there').done;
   assert.equal(frames.filter(f => f.type === 'delta').map(f => f.text).join(''), 'hello there');

@@ -3305,3 +3305,36 @@ test('engine install locks service actions until an authoritative poll after acc
   assert.equal(n['shape-plan'].disabled,false);
   assert.equal(n['shape-install-go'].disabled,true);
 });
+
+test('Glimmer Comfy file stays text-only and preserves the selected local queue on submit',async()=>{
+  const ui=setupPage(),orig=ui.context.fetch;
+  const model={family:'glimmer',glimmer:'comfy',shape_engine:true,path:'E:\\new.safetensors',
+               api_model_id:'glimmer-comfy-test',vision_available:false,draft_available:true};
+  ui.context.fetch=async (url,options)=>url==='/api/check' ? {ok:true,json:async()=>({model})} : orig(url,options);
+  ui.nodes['model-path'].value=model.path;
+  ui.run('applyModelCapabilities('+JSON.stringify(model)+')');
+  const n=ui.nodes;
+  assert.equal(n['shape-install'].hidden,true);
+  assert.equal(n['glimmer-options'].hidden,false);
+  assert.equal(n['glimmer-draft'].checked,false);
+  assert.equal(n['context'].value,'4096');
+  n['glimmer-draft'].checked=true;
+  n['comfy-port'].value='8199';
+  await ui.run('importSelectedModel()');
+  const body=ui.calls.find(c=>c.url==='/api/import').body;
+  assert.equal(body.comfy_port,8199);
+  assert.equal(body.glimmer_draft,'on');
+  assert.equal(body.vision,'no');
+  assert.equal(body.native_video,false);
+  assert.ok(!('qwen4_mtp' in body) && !('speed' in body));
+});
+test('Glimmer GGUF refuses missing draft, keeps engine installation and never shows native video',()=>{
+  const ui=setupPage();
+  ui.run("applyModelCapabilities({path:'gguf',family:'glimmer',glimmer:'gguf',shape_engine:true,vision_available:true,draft_available:false})");
+  assert.equal(ui.nodes['glimmer-comfy'].hidden,true);
+  assert.equal(ui.nodes['glimmer-draft'].disabled,true);
+  assert.equal(ui.nodes['shape-install'].hidden,false);
+  assert.equal(ui.nodes['native-video'].disabled,true);
+  ui.run("applyModelCapabilities({path:'qwen',family:'qwen'})");
+  assert.equal(ui.nodes['glimmer-options'].hidden,true);
+});

@@ -467,6 +467,86 @@ class Update(Base):
             with mock.patch.object(shape_engine, "_test_start", return_value=(True, "x")):
                 self.assertIsNotNone(self.ensure(), v)
 
+    def damaged_release(self):
+        self.installed("0.1.59")
+        item = shape_engine.installed(SHAPE, self.comp)[0]
+        library = next(item.root / rel for rel, _, _ in item.files if rel != item.entrypoint)
+        original = library.read_bytes()
+        library.write_bytes(b"X" * len(original))   # the manifest, name and sizes are unchanged
+        ctx = updater.Context(components=self.comp, source=self.url, trusted=signing.load_trusted_keys(), hardware=self.hw)
+        feed = feedmod.fetch(self.url, ctx.trusted)
+        step = updater._shape_steps(ctx, feed, True)[0][1]
+        return item, library, original, step
+
+    def test_manual_update_repairs_same_version_without_rehash_on_launch(self):
+        item, library, original, step = self.damaged_release()
+        with mock.patch.object(updater, "_download", side_effect=AssertionError("routine start fetched a library")):
+            self.assertIsNotNone(self.ensure())
+        with mock.patch.object(shape_engine, "_test_start", return_value=(True, "ok")):
+            self.assertTrue(step()["changed"])
+        self.assertEqual(library.read_bytes(), original)
+        ec.verify(item, full=True)
+        with mock.patch.object(updater, "_download", side_effect=AssertionError("fetched an intact package")):
+            self.assertFalse(step()["changed"])
+
+    def test_failed_same_version_repair_restores_original_directory(self):
+        item, library, original, step = self.damaged_release()
+        library.unlink()
+        before = tree(item.root)
+        with mock.patch.object(shape_engine, "_test_start", return_value=(False, "no READY")):
+            with self.assertRaises(updater.UpdateError):
+                step()
+        self.assertEqual(tree(item.root), before)
+        self.assertFalse(library.exists())
+
+    def test_install_io_error_restores_backup_and_reports_update_error(self):
+        item, _, _, step = self.damaged_release()
+        before = tree(item.root)
+        real_move = os.replace
+
+        def fail_publish(src, dst, *args, **kwargs):
+            if Path(dst) == item.root and Path(src).name == item.root.name:
+                raise PermissionError("locked staging file")
+            return real_move(src, dst, *args, **kwargs)
+
+        with mock.patch.object(os, "replace", side_effect=fail_publish):
+            with self.assertRaisesRegex(updater.UpdateError, "locked staging file"):
+                step()
+        self.assertEqual(tree(item.root), before)
+        self.assertFalse(list(item.root.parent.glob(".repair-*")))
+
+    def test_rollback_io_error_reports_and_preserves_exact_backup(self):
+        item, _, _, step = self.damaged_release()
+        before = tree(item.root)
+        real_move = os.replace
+
+        def fail_restore(src, dst, *args, **kwargs):
+            if Path(dst) == item.root and Path(src).name.startswith(".repair-"):
+                raise PermissionError("locked old folder")
+            return real_move(src, dst, *args, **kwargs)
+
+        with mock.patch.object(os, "replace", side_effect=fail_restore), \
+             mock.patch.object(shape_engine, "_test_start", return_value=(False, "no READY")):
+            with self.assertRaisesRegex(updater.UpdateError, "locked old folder") as refused:
+                step()
+        [backup] = item.root.parent.glob(".repair-*")
+        self.assertIn(str(backup), str(refused.exception))
+        self.assertEqual(tree(backup), before)
+        self.assertFalse(shape_engine.installed(SHAPE, self.comp))  # never select the hidden backup
+
+    def test_busy_engine_is_not_replaced_before_or_after_staging(self):
+        from strata_control import dsv41_paths
+        item, library, original, step = self.damaged_release()
+        before = tree(item.root)
+        with mock.patch.object(dsv41_paths, "in_use", return_value=True), \
+                mock.patch.object(updater, "_download", side_effect=AssertionError("busy engine fetched")):
+            with self.assertRaisesRegex(updater.UpdateError, "in use"):
+                step()
+        with mock.patch.object(dsv41_paths, "in_use", side_effect=[False, True]):
+            with self.assertRaisesRegex(updater.UpdateError, "in use"):
+                step()
+        self.assertEqual(tree(item.root), before)
+
     def test_a_newer_package_goes_next_to_the_old_and_the_oldest_beyond_two_goes(self):
         self.publish("0.1.59")
         with mock.patch.object(shape_engine, "_test_start", return_value=(True, "x")):

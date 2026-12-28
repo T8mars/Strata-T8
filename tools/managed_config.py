@@ -97,10 +97,12 @@ def main():
     portable.isolate_setup()
     model = portable.model_delivery(data)
     deepseek = model['family'] == 'deepseek41'
-    context = min(args.context, 8192) if deepseek else args.context
+    context = min(args.context, model.get('context_limit', 8192)) if deepseek else args.context
     modern = bool(model.get('t8_shape_engine'))
     if args.qwen4_temporal and (not modern or args.vision != 'cpu'):
         raise RuntimeError('Managed Qwen4 temporal video requires a supported pinned Qwen4 model and CPU vision mode')
+    if model.get('shape')=='comfy_glimmer':
+        raise RuntimeError('已使用 ComfyUI 的单文件请走已启动的 Strata 本地 API，不能在同一 ComfyUI 队列中回调自身。')
     if modern:
         from tools.portable_shape_launch import build_shape_config,server_entry
         config = build_shape_config(portable,data,model,context,None,args.vision,None,args.qwen4_temporal,None)

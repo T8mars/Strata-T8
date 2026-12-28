@@ -157,10 +157,26 @@ class DsPictures:
             return bg
         return im if im.mode == "RGB" else im.convert("RGB")
 
+    def _size(self, im) -> tuple[int, int]:
+        return fit_size(im.width, im.height, self.max_tokens, self.min_pixels, self.patch, self.merge)
+
+    def prompt_length(self, ids, pictures) -> int:
+        """Count the same spans as build(), without creating an engine file or retaining pixel buffers."""
+        marks = ids.count(self.image_token)
+        total = len(ids) - marks
+        seen = 0
+        for data in pictures:
+            w, h = self._size(self.decode(data))
+            total += span_length(w, h, self.patch, self.merge)
+            seen += 1
+        if marks != seen:
+            raise ValueError("the prompt and its images do not match")
+        return total
+
     def prepare(self, data: bytes) -> tuple[int, int, bytes]:
         """-> (width, height, RGB bytes) of the picture at the size the tower takes."""
         im = self.decode(data)
-        w, h = fit_size(im.width, im.height, self.max_tokens, self.min_pixels, self.patch, self.merge)
+        w, h = self._size(im)
         if (w, h) != im.size:
             from PIL import Image
             im = im.resize((w, h), Image.LANCZOS)
@@ -172,7 +188,7 @@ class DsPictures:
         if data is None:
             from serve.server import Vision
             data = Vision.load(source)
-        self.prepare(data)
+        self._size(self.decode(data))
 
     def build(self, ids: list[int], pictures: list[bytes]) -> tuple[list[int], str]:
         """The prompt ids with each placeholder expanded to its picture's span, and the path of the DSI1 file for the GENI line.

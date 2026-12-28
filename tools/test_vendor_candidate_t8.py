@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unittest
 sys.path[:0]=[str(Path(__file__).resolve().parent),str(Path(__file__).resolve().parents[1])]
-from portable_vendor_sync import append_candidate, LOCK, rebase_video
+from portable_vendor_sync import append_candidate, LOCK, rebase_video, _align_video_anchors
 ROOT=Path(__file__).resolve().parents[1]
 
 
@@ -57,7 +57,31 @@ assert ('q4_lite', 'cuda', 'cuda13') in catalog
             with self.assertRaisesRegex(ValueError,'Unexpected file'):
                 rebase_video(p,a,tree((p/name).read_bytes()),c)
 
+    def test_ready_and_cache_edits_keep_both_sides_and_reject_uncertain_anchors(self):
+        ready = br'std::printf("READY %lld stop hold holdb\n", (long long) o.max_context);'
+        sqv = (br'std::printf("READY %lld stop hold holdb%s\n", (long long) o.max_context, '
+               br'o.qwen4_temporal ? " qwen4_temporal=1 sqv=1" : "");')
+        engine = 'engine/src/program/generate.cpp'
+        other = b'init_copy_stream();\n'
+        self.assertEqual(_align_video_anchors(engine, other+ready, ready, sqv),
+                         (other+sqv, sqv, sqv))
+        cache = b'not (hasattr(self.vision, "all_cached") and self.vision.all_cached(images)):'
+        strict = b'not self._vision_all_cached(images, strict=True):'
+        server = 'terminal/serve/server.py'
+        patch = b'if temporal or ' + cache
+        self.assertEqual(_align_video_anchors(server, b'if '+strict, b'if '+cache, patch),
+                         (b'if '+strict, b'if '+strict, b'if temporal or '+strict))
+        for name, triple in [(engine,(ready*2,ready,sqv)), (engine,(ready,ready,sqv+b' '+ready)),
+                             (server,(b'if '+strict*2,cache,patch)), (server,(b'if '+strict,cache,cache)),
+                             ('elsewhere',(ready,ready,sqv))]:
+            self.assertEqual(_align_video_anchors(name, *triple), triple)
+
     def test_docs_ahead_noop_fail_closed_and_legacy_preservation(self):
+        for curated in (False, True):
+            with self.subTest(curated=curated):
+                self.check_sync(curated)
+
+    def check_sync(self, curated):
         raw=(ROOT/'data/upstream-v0.2.26/strata-feed.json').read_bytes()
         sig=(ROOT/'data/upstream-v0.2.26/strata-feed.json.sig').read_bytes()
         with tempfile.TemporaryDirectory() as work:
@@ -75,6 +99,9 @@ assert ('q4_lite', 'cuda', 'cuda13') in catalog
                      stable_tag='v0.2.26',stable_commit=stable,feed_sha256=hashlib.sha256(raw).hexdigest(),sequence=142)
             (p/LOCK).parent.mkdir();(p/LOCK).write_text(json.dumps(old),'utf8')
             (p/'deepseek-preserved.txt').write_bytes(b'legacy ABI and pins')
+            (p/'vendor/sibling').write_bytes(b'independent snapshot')
+            if curated:
+                (p/'README-UPSTREAM.md').write_bytes(b'T8 portable docs\n')
             git('add','.');git('commit','-qm','portable');base=git('rev-parse','HEAD')
             noop=append_candidate(p,base,old,stable,stable,'v0.2.26',raw,sig,mode='release')
             self.assertFalse(noop['changed'])
@@ -86,5 +113,7 @@ assert ('q4_lite', 'cuda', 'cuda13') in catalog
             result=append_candidate(p,base,old,new,stable,'v0.2.26',raw,sig,mode='main')
             self.assertTrue(result['changed']);self.assertEqual(git('rev-parse','HEAD:vendor/strata'),git('rev-parse',new+'^{tree}'))
             self.assertEqual((p/'deepseek-preserved.txt').read_bytes(),b'legacy ABI and pins')
-            self.assertEqual((p/'README-UPSTREAM.md').read_bytes(),b'future docs\n')
+            self.assertEqual((p/'vendor/sibling').read_bytes(),b'independent snapshot')
+            self.assertEqual((p/'vendor/strata/README.md').read_bytes(), b'future docs\n')
+            self.assertEqual((p/'README-UPSTREAM.md').read_bytes(), b'T8 portable docs\n' if curated else b'future docs\n')
             self.assertEqual(json.loads((p/LOCK).read_text())['stable_tag'],'v0.2.26')

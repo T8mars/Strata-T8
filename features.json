@@ -76,5 +76,10 @@
   "deepseek1214_smart_mode": "opt-in",
   "deepseek1214_compact_text_history": "opt-in",
   "deepseek1214_video": "timestamped-frames",
-  "qwen4_gguf_catalog": 25
+  "qwen4_gguf_catalog": 34,
+  "glimmer_comfy": "opt-in-loopback-text",
+  "glimmer_gguf": "opt-in",
+  "glimmer_dflash": "opt-in",
+  "glimmer_w4a8_cpu": "opt-in-standalone-avx-vnni-loopback",
+  "compat_control_031": true
 }

@@ -11,10 +11,25 @@ import tempfile
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 import portable
 from serve import portable_ui as ui
+
+
+class LoopbackBind(unittest.TestCase):
+    def test_settings_bind_without_dns_and_reject_duplicate_listeners(self):
+        app = SimpleNamespace()
+        with mock.patch.object(socket, 'getfqdn', side_effect=OSError('offline')) as lookup:
+            with ui.create_server(app) as server:
+                self.assertEqual(server.server_name, '127.0.0.1')
+                self.assertEqual(server.server_port, server.socket.getsockname()[1])
+                self.assertEqual(app.url, f'http://127.0.0.1:{server.server_port}/')
+                with self.assertRaises(OSError):
+                    with ui.create_server(SimpleNamespace(), server.server_port):
+                        pass
+                lookup.assert_not_called()
 
 
 class SetupPage(unittest.TestCase):
@@ -188,9 +203,14 @@ class H(BaseHTTPRequestHandler):
   body=json.dumps({'service':'strata','model':sys.argv[3],'portable_launcher_instance':os.environ['STRATA_PORTABLE_UI_ID']}).encode()
   self.send_response(200); self.send_header('Content-Length',str(len(body))); self.end_headers(); self.wfile.write(body)
  def log_message(self,*args): pass
-# Match serve.server.Server: Windows does not allow address reuse.
-HTTPServer.allow_reuse_address = os.name != 'nt'
-HTTPServer(('127.0.0.1',int(sys.argv[1])),H).serve_forever()
+# Match the real server: no reverse DNS and no Windows address reuse.
+import socketserver
+class FixtureServer(HTTPServer):
+ allow_reuse_address = os.name != 'nt'
+ def server_bind(self):
+  socketserver.TCPServer.server_bind(self)
+  self.server_name,self.server_port=self.server_address[:2]
+FixtureServer(('127.0.0.1',int(sys.argv[1])),H).serve_forever()
 '''
                 port = args[args.index('--port')+1]
                 replaced = [sys.executable,'-c',code,port,'fail' if fail_backend else 'ok',backend_model_id]

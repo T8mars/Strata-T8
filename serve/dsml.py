@@ -51,11 +51,12 @@ class DsmlTranslator:
     on_param(tool, name, is_string) is called when a parameter tag is read, before its text is returned, so the parser
     behind it can treat a string="true" value as the string it is."""
 
-    def __init__(self, on_param=None):
+    def __init__(self, on_param=None, on_invoke=None):
         self.buf = ""
         self.state = "text"        # text | calls (inside the block) | invoke | param (inside a value)
         self.tool = None
         self.on_param = on_param
+        self.on_invoke = on_invoke
 
     @property
     def held(self) -> str:
@@ -63,15 +64,15 @@ class DsmlTranslator:
         return self.buf
 
     def feed(self, delta: str) -> str:
-        self.buf += delta
-        return self._run(final=False)
+        return "".join(self.parts(delta))
 
     def flush(self) -> str:
         """The end of the output: whatever is held is text."""
-        return self._run(final=True)
+        return "".join(self.parts("", final=True))
 
-    # ------------------------------------------------------------------------------------------------
-    def _run(self, final: bool) -> str:
+    def parts(self, delta: str, *, final=False):
+        """Emit call boundaries before a later invocation can change parameter types."""
+        self.buf += delta
         out: list[str] = []
         while self.buf:
             lt = self.buf.find("<")
@@ -88,10 +89,17 @@ class DsmlTranslator:
                     self._text(self.buf, out)
                     self.buf = ""
                 break
-            if tag is None:                     # an ordinary '<'
+            if tag == "invoke":
+                # A closing tag may be buffered until the following opener.
+                # Finish that call with its own types before reading the next one.
+                yield "".join(out)
+                if self.on_invoke is not None:
+                    self.on_invoke(self.tool)
+                out = [f"<function={self.tool}>\n"]
+            elif tag is None:                   # an ordinary '<'
                 self._text("<", out)
                 self.buf = self.buf[1:]
-        return "".join(out)
+        yield "".join(out)
 
     def _text(self, text: str, out: list[str]) -> None:
         if self.state in ("calls", "invoke"):
@@ -101,7 +109,7 @@ class DsmlTranslator:
         out.append(text)
 
     def _tag(self, outl: list[str]):
-        """Handle the tag at the start of self.buf.  Returns True (a tag was consumed), "wait" (it may still become
+        """Handle the tag at the start of self.buf.  Returns "invoke" (a new call), True (another tag), "wait" (it may still become
         one) or None (it is not one)."""
         s = self.buf
         gt = s.find(">")
@@ -150,8 +158,8 @@ class DsmlTranslator:
                 out("</function>\n</tool_call>\n")
             self.buf = s[gt + 1:]
             self.state, self.tool = "invoke", m.group(1)
-            out(f"<tool_call>\n<function={m.group(1)}>\n")
-            return True
+            out("<tool_call>\n")
+            return "invoke"
         m = _PARAM.fullmatch(head)
         if m and self.state in ("calls", "invoke"):
             self.buf = s[gt + 1:]
@@ -168,7 +176,8 @@ class DsmlOutputParser(OutputParser):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.dsml = DsmlTranslator(self._on_param)
+        self._declared = self.schemas.copy()
+        self.dsml = DsmlTranslator(self._on_param, self._on_invoke)
         # The 2-bit sets often write the whole answer after <think> and stop (EOS) without </think>: everything would be reasoning and
         # the reply empty (P2003 install test, 4 of 4 prompts).  The reasoning text is kept here; finish() hands it over as the answer
         # when the turn ended on a stop with no answer and no call.
@@ -183,28 +192,41 @@ class DsmlOutputParser(OutputParser):
                 self._answered = True
         return evs
 
+    def _on_invoke(self, tool) -> None:
+        tool = self.aliases.get(tool, tool)
+        if tool in self._declared:
+            self.schemas[tool] = self._declared[tool]
+
     def _on_param(self, tool, name, is_string) -> None:
         """string="true": the value is a string whatever it looks like ("123", "true"), as the template wrote it."""
         if not is_string:
             return
+        tool = self.aliases.get(tool, tool)
         spec = self.schemas.get(tool)
         if spec is None:
             return
         params = dict(spec.get("parameters") or {})
         props = dict(params.get("properties") or {})
-        if (props.get(name) or {}).get("type") != "string":
-            props[name] = {**(props.get(name) or {}), "type": "string"}
+        prop = props[name] if isinstance(props.get(name), dict) else {}
+        if prop.get("type") != "string":
+            props[name] = {**prop, "type": "string"}
             params["properties"] = props
             self.schemas[tool] = {**spec, "parameters": params}
         if self.scall is not None and self.scall.name == tool:
             self.sdeclared[name] = "string"
 
     def feed(self, delta: str):
-        return self._watch(super().feed(self.dsml.feed(delta)))
+        return self._translated(delta, final=False)
+
+    def _translated(self, delta: str, *, final: bool):
+        events = []
+        for part in self.dsml.parts(delta, final=final):
+            # OutputParser.finish() feeds an empty delta to finalize a held closing tag.
+            events.extend(super().feed(part))
+        return self._watch(events)
 
     def finish(self, reason: str | None = None):
-        rest = self.dsml.flush()
-        out = self._watch(super().feed(rest) if rest else [])
+        out = self._translated("", final=True)
         out += self._watch(super().finish(reason))
         text = "".join(self._reasoning).strip()
         if reason in (None, "stop") and text and not self._answered:

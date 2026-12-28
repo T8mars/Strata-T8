@@ -262,7 +262,7 @@ class StartScreen(Base):
 
     def body(self) -> ComposeResult:
         yield Static("", id="intro", markup=False)
-        yield Menu([("", 34), ("", 14), ("", 8), ("", 14), ("", 16)], id="menu")
+        yield Menu([("", 34), ("", 14), ("", 8), ("", 14), ("", 16)], glyphs=self.g, id="menu")
 
     def on_mount(self) -> None:
         self.reload()
@@ -411,7 +411,7 @@ class ModelScreen(Base):
 
     def body(self) -> ComposeResult:
         yield Static("", id="question", markup=False)
-        yield Menu(id="menu")
+        yield Menu(glyphs=self.g, id="menu")
         yield Input(placeholder="Folder with the model files, or one .gguf file", id="own", classes="field", disabled=True)
 
     def on_mount(self) -> None:
@@ -634,7 +634,7 @@ class CardsScreen(Base):
     def body(self) -> ComposeResult:
         yield Static(Text("Which graphics cards should it use?", style=f"bold {ACCENT}"), markup=False)
         yield Static("", id="reco", markup=False)
-        yield Menu([("", 0)], id="menu")
+        yield Menu([("", 0)], glyphs=self.g, id="menu")
         yield Static("", id="cardnotes", markup=False)
 
     def model_memory(self) -> float:
@@ -907,7 +907,7 @@ class ContextScreen(Base):
 
     def body(self) -> ComposeResult:
         yield Static(Text("How much text should it remember at once?", style=f"bold {ACCENT}"), markup=False)
-        yield Menu([("", 7), ("", 24), ("", 12), ("", 0)], id="menu")
+        yield Menu([("", 7), ("", 24), ("", 12), ("", 0)], glyphs=self.g, id="menu")
         yield Static("", id="kvline", markup=False)
         yield Input(placeholder="a size like 100k, or a number of tokens", id="custom", classes="field", disabled=True)
 
@@ -1041,7 +1041,7 @@ class PicturesScreen(Base):
 
     def body(self) -> ComposeResult:
         yield Static(Text("Should the model read pictures?", style=f"bold {ACCENT}"), markup=False)
-        yield Menu(id="menu")
+        yield Menu(glyphs=self.g, id="menu")
 
     def row(self):
         s = self.ctx.settings
@@ -1109,7 +1109,7 @@ class SpeedScreen(Base):
 
     def body(self) -> ComposeResult:
         yield Static(Text("Speed or full quality?", style=f"bold {ACCENT}"), markup=False)
-        yield Menu(id="menu")
+        yield Menu(glyphs=self.g, id="menu")
 
     def default_faster(self) -> bool:
         from strata_cli.launch.runner import faster_by_default
@@ -1146,7 +1146,7 @@ class DraftingScreen(Base):
 
     def body(self) -> ComposeResult:
         yield Static(Text("How should the model guess ahead?", style=f"bold {ACCENT}"), markup=False)
-        yield Menu(id="menu")
+        yield Menu(glyphs=self.g, id="menu")
 
     def on_mount(self) -> None:
         s = self.ctx.settings
@@ -1177,7 +1177,7 @@ class ParallelScreen(Base):
 
     def body(self) -> ComposeResult:
         yield Static(Text("How many requests at the same time?", style=f"bold {ACCENT}"), markup=False)
-        yield Menu(id="menu")
+        yield Menu(glyphs=self.g, id="menu")
 
     def deepseek(self) -> bool:
         """DeepSeek answers one request at a time unless the person asks for more (strata_control/dsv41_parallel.py): Qwen's fit-to-the-card rule does not apply."""
@@ -1234,7 +1234,7 @@ class TuningScreen(Base):
 
     def body(self) -> ComposeResult:
         yield Static(Text("Tune for the best speed on this computer?", style=f"bold {ACCENT}"), markup=False)
-        yield Menu([("", 12), ("", 22), ("", 0)], id="menu")
+        yield Menu([("", 12), ("", 22), ("", 0)], glyphs=self.g, id="menu")
         yield Static("", id="allowline", markup=False)
 
     def on_mount(self) -> None:
@@ -1288,7 +1288,7 @@ class AdvancedScreen(Base):
 
     def body(self) -> ComposeResult:
         yield Static("", id="advhead", markup=False)
-        yield Menu([("Setting", 24), ("Default", 11), ("Tuned", 13), ("Yours", 10), ("What it does", 0)], id="menu", window=8)
+        yield Menu([("Setting", 24), ("Default", 11), ("Tuned", 13), ("Yours", 10), ("What it does", 0)], glyphs=self.g, id="menu", window=8)
         with VerticalScroll(id="cmdbox"):                    # the long command has its own scroll area (Tab, then the arrows) instead of running off the screen
             yield Static("", id="cmdline", markup=False)
         yield Input(id="edit", classes="field", disabled=True)
@@ -1501,7 +1501,7 @@ class AccessScreen(Base):
 
     def body(self) -> ComposeResult:
         yield Static(Text("Who can use it?", style=f"bold {ACCENT}"), markup=False)
-        yield Menu([("", 22), ("", 46), ("", 0)], id="menu")
+        yield Menu([("", 22), ("", 46), ("", 0)], glyphs=self.g, id="menu")
         yield Static("", id="portkey", markup=False)
         yield Input(id="portfield", classes="field", disabled=True)
 
@@ -1633,7 +1633,7 @@ class SaveScreen(Base):
     def body(self) -> ComposeResult:
         yield Static("", id="summary", markup=False)
         yield Input(id="name", classes="field open always")
-        yield Menu(id="menu")
+        yield Menu(glyphs=self.g, id="menu")
 
     def on_mount(self) -> None:
         s = self.ctx.settings

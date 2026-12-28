@@ -218,6 +218,7 @@ async function loadHealth() {
     // Saved messages may have rendered before /health advertised Auto-fit.
     if (messages.at(-1)?.fitRetry) syncActions();
     const videoStatus = await (await fetch('v1/status', {headers: headers()})).json();
+    renderGlimmer(videoStatus.glimmer_acceleration);
     const modes = videoStatus.capabilities?.video?.modes || [];
     $('video-mode').hidden = !modes.includes('frames');
     if (videoSetup && modes.includes('frames')) videoSetup.hidden = true;
@@ -367,6 +368,8 @@ function setModelButton(text, title, disabled) {
   fitHeader();
 }
 function modelButton(live) {
+  if (health.t8_glimmer_cpu) return setModelButton('CPU · W4A8', t8Text('独立 CPU 服务，关闭启动窗口即可退出', 'Close the CPU runner to exit'), true);
+  if (health.t8_comfy) return setModelButton('ComfyUI', t8Text('请在 ComfyUI 管理模型', 'Manage this model in ComfyUI'), true);
   if (modelOp === "load") return setModelButton(tr("model.loading", "Loading…"), tr("model.loadingTitle", "The model is loading"), true);
   if (modelOp === "unload") return setModelButton(tr("model.unloading", "Unloading…"), tr("model.unloadingTitle", "The model is unloading"), true);
   const state = (live && live.state) || "";
@@ -461,6 +464,108 @@ $("unload-btn").onclick = async () => {
   }
 };
 
+// Optional private prefix reuse. A new chat, model or page gets a new
+// identifier. Never serialize it into chat history, exports or local storage.
+let glimmerTurn = null;
+globalThis.addEventListener?.('pagehide', forgetGlimmerTurn);
+function forgetGlimmerTurn() {
+  const saved = glimmerTurn;
+  glimmerTurn = null;
+  if (saved && health.t8_glimmer_cpu && health.glimmer_turn_cache) {
+    fetch('v1/glimmer/forget', {method:'POST', headers:headers(true), keepalive:true,
+      body:JSON.stringify({glimmer_cache_id:saved.id})}).catch(() => {}); // server also expires idle entries
+  }
+}
+function glimmerSession() {
+  const use = $('glimmer-reuse');
+  if (!health.t8_glimmer_cpu || !health.glimmer_turn_cache || !use?.checked) return;
+  if (glimmerTurn && (!glimmerTurn.owners.has(messages) || glimmerTurn.model !== health.model))
+    forgetGlimmerTurn();
+  if (!glimmerTurn) {
+    if (!globalThis.crypto?.getRandomValues) return;
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    glimmerTurn = {id:Array.from(bytes, x => x.toString(16).padStart(2,'0')).join(''),
+                   owners:new WeakSet([messages]), model:health.model};
+  }
+  return glimmerTurn.id;
+}
+
+// Shared ComfyUI can only confirm the request. The private CPU runner reports
+// real draft/verifier batches; a selected option alone never implies a speedup.
+function renderGlimmer(info) {
+  const bar = $('glimmer-speed'), pick = $('glimmer-mode'), note = $('glimmer-status');
+  if (!bar || !pick || !note) return;
+  const local = !!health.t8_glimmer_cpu;
+  const reuse = $('glimmer-reuse'), group = $('glimmer-reuse-group');
+  if (reuse && group) {
+    group.hidden = !local || !health.glimmer_turn_cache || !globalThis.crypto?.getRandomValues;
+    if (!group.hidden) {
+      const text = $('glimmer-reuse-name');
+      const label = t8Text('多轮加速 · 内存 5 分钟', 'Reuse context · 5 min');
+      if (text && text.textContent !== label) text.textContent = label;
+      group.title = t8Text('只在本页复用同一对话的相同开头。最近一次输入和计算状态在内存暂存 5 分钟，不复用答案。关闭即请求清除。',
+                           'Reuse a matching prefix in this chat only. Keep the last prompt and state in RAM for 5 minutes, not saved replies. Turn off to clear.');
+      reuse.onchange = () => {
+        if (!reuse.checked) forgetGlimmerTurn();
+        renderGlimmer(lastMetrics?.engine?.glimmer_acceleration);
+      };
+    }
+  }
+  const unconfirmed = health.t8_comfy && info?.actual === 'unconfirmed';
+  bar.hidden = !local && !unconfirmed;
+  if (bar.hidden) return;
+  pick.hidden = !local;
+  if (!local) {
+    note.textContent = t8Text('已请求 DFlash · 外部 ComfyUI 未回传实际执行状态',
+                              'DFlash requested · external ComfyUI cannot confirm execution');
+    return;
+  }
+  if (pick.dataset.model !== health.model) {
+    pick.dataset.model = health.model;
+    pick.value = health.glimmer_policy || 'auto';
+    pick.onchange = () => renderGlimmer(lastMetrics?.engine?.glimmer_acceleration);
+  }
+  const labels = {
+    auto:t8Text('DFlash · 自动', 'DFlash · Auto'),
+    off:t8Text('DFlash · 关闭', 'DFlash · Off'),
+    on:t8Text('DFlash · 始终尝试', 'DFlash · Always try')
+  };
+  for (const option of pick.options) {
+    if (option.textContent !== labels[option.value]) option.textContent = labels[option.value];
+  }
+  pick.setAttribute('aria-label', t8Text('DFlash 草稿策略', 'DFlash draft policy'));
+  pick.title = t8Text('自动：先正常生成，再按预测把握和实测速度决定是否使用草稿。始终尝试可能更慢。',
+                      'Auto uses confidence and measured cost. Always trying drafts may be slower.');
+  const s = info || {};
+  const verified = Number(s.verified_batches) || 0;
+  bar.dataset.fallback = String(s.actual === 'fallback');
+  let msg;
+  if (s.stage === 'aborted') msg = t8Text('已中止 · 本次缓存已清空', 'Stopped · cache reset');
+  else if (s.compatible === false && pick.value !== 'off')
+    msg = t8Text('草稿不兼容 · 使用普通推理', 'Incompatible draft · regular decode');
+  else if (!info || s.stage === 'idle' || (s.stage === 'done' && s.requested !== pick.value))
+    msg = pick.value === 'auto' ? t8Text('自动判断，变慢时回退', 'Falls back if slower')
+        : pick.value === 'off' ? t8Text('仅用主模型', 'Target only') : t8Text('逐批验证，可能更慢', 'Verify drafts · may be slower');
+  else if (s.stage === 'prefill') msg = t8Text('正在读取提示词…', 'Reading prompt…');
+  else if (s.reason === 'slow_draft') msg = t8Text('草稿较慢，已切回普通推理', 'Draft slower · back to regular');
+  else if (s.reason === 'not_executed') msg = t8Text('草稿未执行，已回退', 'Draft not executed · fallback');
+  else if (verified) {
+    msg = t8Text('已执行 DFlash', 'DFlash verified');
+    if ([8, 16].includes(s.verification_rows)) msg += ' · M' + s.verification_rows;
+  }
+  else if (s.stage === 'decode' && ['trial', 'requested'].includes(s.reason)) msg = t8Text('正在验证草稿…', 'Checking drafts…');
+  else if (s.stage === 'decode' && s.reason === 'measuring') msg = t8Text('正在测量普通推理速度…', 'Measuring regular decode…');
+  else if (s.reason === 'echo') msg = t8Text('普通推理 · 复述输入', 'Regular · repeated input');
+  else if (s.reason === 'short') msg = t8Text('普通推理 · 短回答', 'Regular · short answer');
+  else msg = t8Text('普通推理', 'Regular decode');
+  if (verified && (s.stage === 'done' || s.actual === 'fallback') && s.requested === pick.value)
+    msg += t8Text(' · 验证 ' + verified + ' 批', ' · ' + verified + ' verified batches');
+  if (s.stage === 'done' && s.requested === pick.value) msg = t8Text('上次：', 'Last: ') + msg;
+  if (glimmerTurn && reuse?.checked && s.stage === 'done' && s.requested === pick.value && s.reused_tokens > 0)
+    msg += t8Text(' · 复用 ' + s.reused_tokens + ' token', ' · ' + s.reused_tokens + ' tokens reused');
+  if (note.textContent !== msg) note.textContent = msg;
+}
+
 function renderSmart(s, live, loading = false) {
   const el = $('smart-status');
   if (!el) return;
@@ -521,7 +626,12 @@ function render(m) {
   // ensure_loaded(), and metrics stay "unloaded" until the engine is READY. An image POST in that window is still a load.
   const localLoad = live.state === "unloaded" && (busy != null || imageBusy);
   renderSmart(eng.t8_smart, live, localLoad || modelOp === "load");
-  if (modelOp === "load") {
+  renderGlimmer(eng.glimmer_acceleration);
+  if (health.t8_glimmer_cpu && live.state === 'reading') {
+    setPill('reading', eng.glimmer_acceleration?.stage === 'decode' ? t8Text('正在生成', 'Generating') : t8Text('正在读取提示词', 'Reading prompt'));
+  } else if (health.t8_comfy && live.state === 'reading') {
+    setPill('reading',t8Text('正在等待 ComfyUI（排队或生成中）', 'Waiting for ComfyUI (queued or generating)'));
+  } else if (modelOp === "load") {
     setPill("idle", tr("model.loading", "Loading…"));
   } else if (modelOp === "unload") {
     setPill("idle", tr("model.unloading", "Unloading…"));
@@ -1151,6 +1261,7 @@ function updateAssistant(el, m, streaming) {
   el.querySelector("[data-msg-copy]").hidden = streaming || !m.text;
 }
 function renderChat() {
+  if (glimmerTurn && (!messages.length || !glimmerTurn.owners.has(messages))) forgetGlimmerTurn();
   const chat = $("chat");
   chat.querySelectorAll(".st-msg").forEach((e) => e.remove());
   $("chat-empty").hidden = messages.length > 0;
@@ -1302,6 +1413,8 @@ function setBusy(on) {
   syncActions();
   syncChatTools();
   $('quick-context').disabled = on;
+  if ($('glimmer-mode')) $('glimmer-mode').disabled = on;
+  if ($('glimmer-reuse')) $('glimmer-reuse').disabled = on;
   $('history-fit').disabled = on;
   $('quick-lang').disabled = $('lang').disabled = on || !!panel;
   $("s-list").disabled = $("s-edit").disabled = !!busy || !!panel;      // they change the messages on the screen
@@ -1476,6 +1589,9 @@ async function generateReply(newTurn = false, fitOnce = false) {
 
   const body = {model: health.model, messages: apiMessages(), stream: true,
                 reasoning_effort: settings.thinking};
+  if (health.t8_glimmer_cpu) body.glimmer_draft = $('glimmer-mode').value;
+  const sessionKey = health.t8_glimmer_cpu && health.glimmer_turn_cache && glimmerSession();
+  if (sessionKey) body.glimmer_cache_id = sessionKey;
   if (!(settings.temperature > 0)) {
     body.temperature = 0;
   } else if (!samplingUntouched(settings)) {
@@ -1586,6 +1702,10 @@ async function generateReply(newTurn = false, fitOnce = false) {
         }
         if (j.error) throw new Error(j.error.message || tr("toast.engineError", "the engine reported an error"));
         if (j.usage) usage = j.usage;
+        if (health.t8_glimmer_cpu && j.glimmer_acceleration) {
+          if (lastMetrics?.engine) lastMetrics.engine.glimmer_acceleration = j.glimmer_acceleration;
+          renderGlimmer(j.glimmer_acceleration);
+        }
         if (body.strata_compact_history && j.strata_context) {
           fitReport = j.strata_context;
           m.meta = historyFitNote(fitReport);

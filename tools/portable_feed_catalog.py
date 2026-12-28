@@ -12,7 +12,7 @@ SOURCE = 'https://github.com/Niko1221/Strata/releases/download/'
 TAG = 'v0.2.26'
 SHA = re.compile(r'[a-f0-9]{64}')
 VERSION = re.compile(r'[0-9]+(?:\.[0-9]+){2,3}')
-IDENTITY = {'engine': 'strata-engine', 'dsv41': 'strata-dsv41', 'q4_lite': 'strata-q4-lite',
+IDENTITY = {'glimmer': 'strata-glimmer', 'engine': 'strata-engine', 'dsv41': 'strata-dsv41', 'q4_lite': 'strata-q4-lite',
             'ling32': 'strata-ling32', 'inkling2': 'strata-inkling', 'hy4': 'strata-hy4'}
 
 
@@ -26,6 +26,11 @@ _REVIEWED_Q4 = {
 }
 
 
+# The signed 0.2.44 catalogue also carries a newer, unversioned-runtime
+# Intel package. It is not a drop-in replacement for T8's reviewed Q4 reader.
+_Q4_SYCL_0194 = 'b61c89ad31f5b68e8170c7cf06fb3651401c8f873253e11657354338c39efd45'
+
+
 def _one_package(key, items):
     if len(items) == 1:
         return items[0]
@@ -35,9 +40,11 @@ def _one_package(key, items):
             return parts + (0,) * (4 - len(parts))
         older, newer = sorted(items, key=version)
         floor = newer.get('min_runtime')
+        known_sycl = (key == ('q4_lite', 'sycl', '') and floor is None
+                      and newer['version'] == '0.1.94' and newer['sha256'] == _Q4_SYCL_0194)
         if (older['sha256'] == _REVIEWED_Q4[key] and older.get('min_runtime') is None
                 and newer['sha256'] != older['sha256'] and version(newer) > version(older)
-                and isinstance(floor, str) and VERSION.fullmatch(floor)):
+                and (known_sycl or (isinstance(floor, str) and VERSION.fullmatch(floor)))):
             return older
     raise ValueError('Ambiguous engine '+str(key))
 
@@ -62,6 +69,11 @@ def load_verified(raw, sig, tag, *, minimum_sequence=0, now=None):
             if item['platform']!='windows-x86_64':
                 continue
             shape=item['shape'] if section=='shape_engines' else section
+            # Shape packages may now also be named dsv41. They use a different
+            # launch contract; only the dedicated sections supply the existing
+            # T8 base and DeepSeek engines. Never alias one to a shape package.
+            if section == 'shape_engines' and shape in ('engine', 'dsv41'):
+                continue
             # A new family requires a reviewed entrypoint/manifest contract.
             if shape not in IDENTITY:
                 continue
@@ -96,9 +108,20 @@ def frozen(root=ROOT):
 # A previous signed engine can still start a saved model after an app update.
 # These feeds are validation-only; they are never used for new installs.
 COMPATIBILITY_FEEDS = {
+    'v0.2.31': ('16a9ec40780a95ba131a664d08d490df1fc9cdae60bf602056cc9479bb3aaa25', 156),
     'v0.2.30': ('7f8df825587ae65998cfa433cae0bdcaecb000b2e0d87020d2781e29f1d14bcf', 155),
     'v0.2.26': ('686f8679c94749551dede3e1e80a02c9160ecaa1bb099d2b4efdfbde3ac02fba', 142),
 }
+
+
+def legacy31(root=ROOT):
+    tag = 'v0.2.31'
+    digest, seq = COMPATIBILITY_FEEDS[tag]
+    folder = Path(root)/'data'/('upstream-'+tag)
+    raw = (folder/'strata-feed.json').read_bytes()
+    if hashlib.sha256(raw).hexdigest() != digest:
+        raise ValueError('Compatibility feed digest differs')
+    return load_verified(raw, (folder/'strata-feed.json.sig').read_bytes(), tag, minimum_sequence=seq)
 
 
 def saved_component(root, sha256, shape, backend):

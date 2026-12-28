@@ -29,6 +29,15 @@ class FrozenFeed(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Ambiguous engine'):
                 cat._one_package(('engine', 'cuda', 'cuda13'), [old, new])
 
+    def test_unversioned_intel_exception_is_archive_specific(self):
+        key = ('q4_lite', 'sycl', '')
+        old = cat.frozen()[key]
+        new = dict(old, version='0.1.94', sha256=cat._Q4_SYCL_0194)
+        self.assertIs(cat._one_package(key, [new, old]), old)
+        for row in (dict(new, version='0.1.95'), dict(new, sha256='f'*64)):
+            with self.assertRaisesRegex(ValueError, 'Ambiguous engine'):
+                cat._one_package(key, [old, row])
+
     def test_tampering_wrong_release_and_rollback(self):
         d=cat.ROOT/'data'/('upstream-'+cat.TAG);raw=(d/'strata-feed.json').read_bytes();sig=(d/'strata-feed.json.sig').read_bytes()
         for body,tag,n in [(raw+b' ',cat.TAG,140),(raw,'v0.2.25',140),(raw,cat.TAG,143)]:

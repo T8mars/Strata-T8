@@ -8,6 +8,10 @@ from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 TERMINAL = ROOT/'vendor'/'strata'/'terminal'
+if __name__ == '__main__' and '--config' in sys.argv:
+    _cfg = json.loads(Path(sys.argv[sys.argv.index('--config')+1]).read_text(encoding='utf-8-sig'))
+    if _cfg.get('t8_control','031') == '031':
+        TERMINAL = ROOT/'vendor'/'strata031'/'terminal'
 sys.path[:0] = [str(TERMINAL), str(TERMINAL/'tools'), str(ROOT)]
 import serve
 serve.__path__.append(str(ROOT/'serve'))  # only T8-only modules absent from the component service
@@ -18,33 +22,7 @@ from serve.video_tasks import VideoStore
 from serve.webfiles import subtree_file
 from tools.portable_qwen4_temporal_runtime import NATIVE_MODELS
 
-WEB = ROOT/'serve'/'web'
-TYPES = {'.css':'text/css; charset=utf-8', '.js':'text/javascript; charset=utf-8', '.svg':'image/svg+xml'}
-
-
-def asset(path):
-    if path == '':
-        return WEB/'index.html', 'text/html; charset=utf-8'
-    if re.fullmatch(r'/fonts/[a-zA-Z0-9_.-]+\.woff2', path):
-        return WEB/path.lstrip('/'), 'font/woff2'
-    if re.fullmatch(r'/web/[a-zA-Z0-9_-]+\.(?:js|css|svg)', path):
-        return WEB/path[5:], TYPES[Path(path).suffix]
-    return subtree_file(path, WEB)
-
-
-def launcher_fields():
-    fields = {'portable_launcher_instance':os.environ.get('STRATA_PORTABLE_UI_ID','')}
-    url = os.environ.get('STRATA_PORTABLE_UI_URL', '')
-    if re.fullmatch(r'http://127\.0\.0\.1:[0-9]{1,5}/', url):
-        try:
-            if urlsplit(url).port:
-                fields['portable_model_settings'] = url
-        except ValueError:
-            pass
-    label = os.environ.get('STRATA_PORTABLE_MODEL_LABEL','')
-    if label and len(label) <= 200 and label.isprintable():
-        fields['portable_model_label'] = label
-    return fields
+from tools.portable_web_assets import WEB, asset, launcher_fields
 
 
 def frame_messages(req, vision, qwen4_native=False):

@@ -1,3 +1,4 @@
+import { waitForTestHost } from './helpers/isolate-profile.mjs';
 /**
  * The first workspace is never the app's own folder, and any workspace can be renamed (a display name; the path stays).
  * A real host process with a scratch user profile; no STRATA_WORKSPACE, started inside the host folder like the installed app.
@@ -12,11 +13,10 @@ import { join, resolve } from 'node:path';
 
 const HOST_DIR = resolve(import.meta.dirname, '..');
 const freePort = () => new Promise(r => { const s = createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
-const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 async function start(t, { user, home }) {
   const port = await freePort();
-  const env = { ...process.env, STRATA_HOME: home, STRATA_PORT: String(port), USERPROFILE: user, HOME: user, STRATA_REAL_ENGINE: '0', STRATA_COMPONENTS_DIR: join(home, 'components') };
+  const env = { ...process.env, STRATA_HOME: home, STRATA_BIND: '127.0.0.1', STRATA_PORT: String(port), USERPROFILE: user, HOME: user, STRATA_REAL_ENGINE: '0', STRATA_COMPONENTS_DIR: join(home, 'components') };
   delete env.STRATA_WORKSPACE;
   const child = spawn(process.execPath, [join(HOST_DIR, 'server', 'index.mjs')], { cwd: HOST_DIR, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
   let log = ''; child.stdout.on('data', d => { log += d; }); child.stderr.on('data', d => { log += d; });
@@ -26,11 +26,8 @@ async function start(t, { user, home }) {
     await new Promise(r => child.once('exit', r));
   });
   const base = `http://127.0.0.1:${port}`;
-  for (let i = 0; i < 100; i++) {
-    try { if ((await fetch(`${base}/api/workspaces`)).ok) break; } catch { /* not up yet */ }
-    if (child.exitCode !== null) throw new Error(`the host exited: ${log.slice(-400)}`);
-    await sleep(200);
-  }
+  try { await waitForTestHost(child, base + '/api/workspaces'); }
+  catch (e) { throw new Error(e.message + ': ' + log.slice(-400), { cause: e }); }
   const call = async (method, path, body) => { const r = await fetch(base + path, { method, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }); return { status: r.status, body: await r.json().catch(() => null) }; };
   return { call };
 }

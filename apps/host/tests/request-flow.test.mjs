@@ -1,3 +1,4 @@
+import { waitForTestHost, stopTestHost } from './helpers/isolate-profile.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import http from 'node:http';
@@ -77,13 +78,54 @@ test('a stream without usage never presents chunks as tokens', async () => {
   } finally { await close(fixture); }
 });
 
+test('explicit demo is isolated; compatible servers must advertise the model sent', async t => {
+  const names = ['STRATA_REAL_ENGINE', 'STRATA_PACKAGED', 'STRATA_FORCE_DEMO', 'STRATA_SERVER_URL'];
+  const saved = names.map(name => [name, process.env[name]]);
+  t.after(() => {
+    for (const [key, value] of saved) {
+      if (value == null) delete process.env[key]; else process.env[key] = value;
+    }
+  });
+  const { detectBackend, streamChat } = await import('../server/inference.mjs?fixture=selection');
+  let probes = 0, ids = ['test-advertised-id'];
+  const sent = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    probes++;
+    if (url.endsWith('/chat/completions')) {
+      sent.push(JSON.parse(options.body).model);
+      return new Response('data: {"choices":[{"delta":{"content":"a"}}]}\n\ndata: [DONE]\n\n');
+    }
+    if (url.endsWith('/models') && url.includes(':8080/')) return new Response('<html>unrelated</html>');
+    if (url.endsWith('/models') && url.includes(':11434/')) return Response.json({ data: ids.map(id => ({ id })) });
+    return new Response(null, { status: 404 });
+  });
+  Object.assign(process.env, { STRATA_REAL_ENGINE: '0', STRATA_PACKAGED: '0', STRATA_SERVER_URL: '', STRATA_FORCE_DEMO: '0' });
+  assert.equal((await detectBackend({ force: true })).kind, 'demo');
+  delete process.env.STRATA_REAL_ENGINE;
+  process.env.STRATA_FORCE_DEMO = '1';
+  assert.equal((await detectBackend()).kind, 'demo');
+  assert.equal(probes, 0);
+  process.env.STRATA_PACKAGED = '1';
+  const backend = await detectBackend();
+  assert.equal(backend.kind, 'openai-compatible');
+  assert.deepEqual(backend.models, ids);
+  const chat = () => streamChat({ message: 'test', signal: new AbortController().signal, onFrame() {} });
+  await chat();
+  ids = ['test-left', 'test-right'];
+  await detectBackend({ force: true });
+  await assert.rejects(chat(), /Multiple local models/);
+  assert.deepEqual(sent, ['test-advertised-id']);
+});
+
 test('Serving cancellation stops active and queued demo requests; test keys enforce access', { timeout: 90000 }, async () => {
   const home = await mkdtemp(join(tmpdir(), 'strata-request-host-'));
   await mkdir(join(home, 'data'));
   const id = 'qwen38-q4_k_m';
   await writeFile(join(home, 'data/state.json'), JSON.stringify({ installed: { [id]: { installedAt: new Date().toISOString(), bytes: 491400032, simulated:true } }, beginner:{priority:'balanced',contextLength:'32k',readImages:false,gpuIdle:'never'}, current: id, loaded: id }));
   const socket = http.createServer(); const port = await listen(socket); await close(socket);
-  const host = spawn(process.execPath, ['server/index.mjs'], { cwd: join(import.meta.dirname, '..'), env: { ...process.env, STRATA_HOME:home,STRATA_MODELS_DIR:join(home,'models'), STRATA_PORT: String(port), STRATA_REAL_ENGINE: '0' }, stdio: 'ignore' });
+  // Exercise the queue, not whether the CI computer can fit this demo model.
+  const hardware = JSON.stringify({ totalGb: 64, freeGb: 48, gpus: [] });
+  const host = spawn(process.execPath, ['server/index.mjs'], { cwd: join(import.meta.dirname, '..'), windowsHide: true, env: { ...process.env, STRATA_TEST_HARDWARE:hardware, STRATA_BIND:'127.0.0.1', STRATA_HOME:home,STRATA_MODELS_DIR:join(home,'models'), STRATA_PORT: String(port), STRATA_REAL_ENGINE: '0' }, stdio: 'ignore' });
   const base = `http://127.0.0.1:${port}`;
   const call = async (path, method = 'GET', body, key) => {
     const res = await fetch(base + path, { method, headers: { 'content-type': 'application/json', ...(key ? { authorization: `Bearer ${key}` } : {}) }, body: body ? JSON.stringify(body) : undefined });
@@ -91,12 +133,20 @@ test('Serving cancellation stops active and queued demo requests; test keys enfo
   };
   try {
     // A host started on a loaded computer can take many seconds to listen; wait for it, and say so if it never does (a 4 s wait made this test flaky).
-    let up = false;
-    for (let i = 0; i < 600 && !up; i++) { try { up = (await call('/api/health')).status === 200; } catch {} if (!up) await wait(50); }
-    assert.ok(up, 'the host did not start listening within 30 s');
+    await waitForTestHost(host, base + '/api/health');
     const stream = () => fetch(base + '/api/chat/stream', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ message: 'Explain this test in detail' }) }).then(r => r.text());
-    const first = stream(); await wait(100); const second = stream(); await wait(100);
-    let rows = (await call('/api/serving')).data.requests;
+    const until = async state => {
+      for (let n = 0; n < 100; n++) {
+        const rows = (await call('/api/serving')).data.requests;
+        if (rows.some(r => r.state === state)) return rows;
+        await wait(20);
+      }
+      assert.fail('demo request did not become ' + state);
+    };
+    const first = stream();
+    await until('generating');
+    const second = stream();
+    let rows = await until('queued');
     const active = rows.find(r => r.state === 'generating'), queued = rows.find(r => r.state === 'queued');
     assert.ok(active); assert.ok(queued);
     await call(`/api/serving/requests/${queued.id}/cancel`, 'POST');
@@ -115,7 +165,7 @@ test('Serving cancellation stops active and queued demo requests; test keys enfo
     await call('/api/serving', 'PATCH', { apiKey: null });
     assert.equal((await call('/v1/models')).status, 200);
   } finally {
-    const ended = new Promise(resolve => host.once('exit', resolve)); host.kill('SIGTERM'); await ended;
+    await stopTestHost(host);
     await rm(home, { recursive: true, force: true });
   }
 });

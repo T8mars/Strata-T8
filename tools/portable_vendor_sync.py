@@ -25,6 +25,35 @@ VIDEO_OVERLAY = frozenset(('engine/src/program/generate.cpp',
                            'terminal/serve/qwen4_kind.py', 'terminal/serve/server.py'))
 
 
+def _align_video_anchors(name, incoming, base, t8):
+    """Carry two reviewed one-line edits through adjacent upstream changes.
+
+    Do not select a whole side of a conflict. Only normalize unique anchors
+    from the old SQV1 patch, then let merge-file reject all other conflicts.
+    """
+    if name == 'engine/src/program/generate.cpp':
+        # Newer upstream initializes the conversation copy stream immediately
+        # before READY. Keep that block AND the negotiated, opt-in flags.
+        plain = br'std::printf("READY %lld stop hold holdb\n", (long long) o.max_context);'
+        marked = (br'std::printf("READY %lld stop hold holdb%s\n", (long long) o.max_context, '
+                  br'o.qwen4_temporal ? " qwen4_temporal=1 sqv=1" : "");')
+        if (base.count(plain) == incoming.count(plain) == t8.count(marked) == 1
+                and marked not in incoming and marked not in base and plain not in t8):
+            base = base.replace(plain, marked)
+            incoming = incoming.replace(plain, marked)
+    elif name == 'terminal/serve/server.py':
+        # Only the generation path gained strict cache validation. Leave the
+        # new token-count path and every unrelated cache check as upstream wrote it.
+        old = b'not (hasattr(self.vision, "all_cached") and self.vision.all_cached(images)):'
+        new = b'not self._vision_all_cached(images, strict=True):'
+        if (base.count(old) == t8.count(old) == incoming.count(new) == 1
+                and b'if temporal or ' + old in t8 and b'if ' + new in incoming
+                and new not in base and new not in t8):
+            base = base.replace(old, new)
+            t8 = t8.replace(old, new)
+    return incoming, base, t8
+
+
 def rebase_video(root, previous, overlay, incoming):
     """Apply the released SQV1 delta by three-way merge, never by replacing upstream files."""
     if previous == overlay:
@@ -36,10 +65,13 @@ def rebase_video(root, previous, overlay, incoming):
     with tempfile.TemporaryDirectory(prefix='strata-video-merge-') as work:
         inputs = [Path(work)/n for n in ('upstream', 'base', 't8')]
         for name in paths:
-            for dest, tree in zip(inputs, (incoming, previous, overlay)):
+            versions = []
+            for tree in (incoming, previous, overlay):
                 if not g(root, 'ls-tree', tree, '--', name).startswith('100644 blob '):
                     raise ValueError('Missing or non-regular video overlay input: '+name)
-                dest.write_bytes(cmd(root, 'cat-file', 'blob', tree+':'+name))
+                versions.append(cmd(root, 'cat-file', 'blob', tree+':'+name))
+            for dest, content in zip(inputs, _align_video_anchors(name, *versions)):
+                dest.write_bytes(content)
             merge = subprocess.run(['git','merge-file','-p',*inputs],cwd=root,capture_output=True)
             if merge.returncode:
                 raise ValueError('T8 video overlay conflict, manual review needed: '+name)
@@ -81,10 +113,19 @@ def append_candidate(root,base,old,src,stable,tag,raw,sig,*,mode):
     with tempfile.TemporaryDirectory(prefix='strata-index-') as tmp:
         env={**os.environ,'GIT_INDEX_FILE':str(Path(tmp)/'index')}
         def ix(*a,**kw):return cmd(root,*a,env=env,**kw)
-        ix('read-tree',base)
-        paths=ix('ls-files','-z','--','vendor/strata')
-        ix('update-index','--force-remove','-z','--stdin',input=paths)
-        ix('read-tree','--prefix=vendor/strata/',tree)
+        # Replace the two directory entries, not thousands of index rows.
+        # Some Windows Git builds abort in update-index --force-remove on
+        # the full tree. Keep sibling blobs, links, modes and subtrees intact.
+        def replace_tree(parent, child, replacement):
+            rows = ix('ls-tree', '-z', parent).split(b'\0')
+            matches = [i for i, row in enumerate(rows)
+                       if row.startswith(b'040000 tree ') and row.partition(b'\t')[2] == child]
+            if len(matches) != 1:
+                raise ValueError('Missing or unexpected vendor directory')
+            rows[matches[0]] = b'040000 tree ' + replacement.encode('ascii') + b'\t' + child
+            return ix('mktree', '-z', input=b'\0'.join(rows)).decode('ascii').strip()
+        vendor = replace_tree(base+':vendor', b'strata', tree)
+        ix('read-tree', replace_tree(base, b'vendor', vendor))
         def stage(path,data):
             blob=ix('hash-object','-w','--stdin',input=data).decode().strip()
             ix('update-index','--add','--cacheinfo','100644,'+blob+','+path)
@@ -94,7 +135,15 @@ def append_candidate(root,base,old,src,stable,tag,raw,sig,*,mode):
             snapshot=ix('write-tree').decode().strip()
             lock['overlay_tree']=g(root,'rev-parse',snapshot+':vendor/strata')
         stage(LOCK,(json.dumps(lock,indent=2)+'\n').encode())
-        stage('README-UPSTREAM.md',cmd(root,'show',src+':README.md'))
+        # A tracked, edited landing page describes the portable release, not
+        # upstream's installers. Refresh only an absent or exact upstream mirror.
+        # Compare Git blobs (not checked-out CRLFs). The full new README is
+        # always available in vendor/strata/README.md.
+        landing = 'README-UPSTREAM.md'
+        if (not g(root, 'ls-tree', base, '--', landing)
+                or g(root, 'rev-parse', base+':'+landing)
+                == g(root, 'rev-parse', installed+':README.md')):
+            stage(landing,cmd(root,'show',src+':README.md'))
         for name,body in [('strata-feed.json',raw),('strata-feed.json.sig',sig)]:
             stage('data/upstream-'+tag+'/'+name,body)
         desired=ix('write-tree').decode().strip()

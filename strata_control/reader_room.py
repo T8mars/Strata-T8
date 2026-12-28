@@ -76,14 +76,18 @@ def find(text_or_lines) -> NoRoom | None:
 def physical_card(device: int | None, visible) -> int | None:
     """The card's number as nvidia-smi counts, from the reader's number and the list of cards its environment shows it (CUDA_VISIBLE_DEVICES, the engine's
     card order); the reader's own number when it sees them all.  None when it cannot be said."""
-    if device is None:
+    if type(device) is not int or device < 0:
         return None
     if isinstance(visible, str):
         visible = [x for x in re.split(r"[,\s]+", visible.strip()) if x]
     if visible:
         try:
+            # -1 hides the remaining devices. It isn't a card number and a
+            # negative reader index must never select the last physical GPU.
+            if any(str(value).strip().startswith("-") for value in visible[:device + 1]):
+                return None
             return int(str(visible[device]).strip())
-        except (IndexError, ValueError):
+        except (IndexError, TypeError, ValueError):
             return None
     return device
 

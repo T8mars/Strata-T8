@@ -14,19 +14,19 @@ import tempfile
 import time
 
 ROOT=Path(__file__).resolve().parents[1]
-TERMINAL=ROOT/'vendor'/'strata'/'terminal'
+TERMINAL=ROOT/'vendor'/('strata031' if __name__=='__main__' and '--legacy31' in sys.argv else 'strata')/'terminal'
 # Only the isolated command may select the vendored Control. Importing
 # check_files in the parent must not redirect later imports to vendor/tools.
 if __name__ == '__main__':
     sys.path[:0]=[str(TERMINAL),str(ROOT/'tools')]
     from portable_shape_models import inspect,member
     from portable_shape_component import location,verify
-    from portable_feed_catalog import frozen,select
+    from portable_feed_catalog import frozen,select,legacy31
     from portable_io import atomic_json
 else:
     from tools.portable_shape_models import inspect,member
     from tools.portable_shape_component import location,verify
-    from tools.portable_feed_catalog import frozen,select
+    from tools.portable_feed_catalog import frozen,select,legacy31
     from tools.portable_io import atomic_json
 
 def hash_file(p):
@@ -54,7 +54,7 @@ def check_files(folder,model,cache,vision,verified=None):
         p=member(folder,spec); key=spec['sha256']; stat=stamp(p)
         # A same-size overwrite may retain both timestamps on Windows.
         # Never trust a cached stamp alone for a projector or small sidecar.
-        fresh = (vision and spec is model['vision']) or stat[1] <= 1024**2
+        fresh = model.get('family')=='glimmer' or (vision and spec is model['vision']) or stat[1] <= 1024**2
         if fresh or (known.get(key)!=stat and verified!=(key,stat)):
             if hash_file(p)!=key or stat!=stamp(p):raise ValueError('SHA256 mismatch or modified while reading: '+p.name)
         current[key]=stat
@@ -229,6 +229,7 @@ def configure(a):
     from strata_control import qwen4_family as q
     d=a.directory.resolve(); model=inspect(d)
     if not model:raise ValueError('No supported model variant here')
+    if d.is_file():d=d.parent
     shape=model['shape']; cache_root=a.cache or (Path(os.environ['STRATA_T8_MODEL_CACHE']) if os.environ.get('STRATA_T8_MODEL_CACHE') else d.parent/'.strata-t8-cache')
     if not cache_root.is_absolute():raise ValueError('STRATA_T8_MODEL_CACHE must be an absolute path')
     verified=None
@@ -265,7 +266,9 @@ def configure(a):
     if a.adopt_cache:
         if shape!='q4_lite' or model['format']!='gguf':raise ValueError('Not a prepared Qwen4 GGUF')
         qwen4_pack(cache,d,model,True);return
-    item=select(frozen(),shape,a.backend,a.variant,arch=a.gpu_arch,driver=a.driver)
+    if model.get('legacy31',False)!=getattr(a,'legacy31',False):
+        raise ValueError('Wrong Hy4 generation')
+    item=select(legacy31() if model.get('legacy31') else frozen(),shape,a.backend,a.variant,arch=a.gpu_arch,driver=a.driver)
     if model.get('allowed_components') and [a.backend,a.variant] not in model['allowed_components']:
         required=' or '.join(variant.upper() for _,variant in model['allowed_components'])
         raise ValueError('This model requires the Windows NVIDIA '+required+' engine')
@@ -274,7 +277,11 @@ def configure(a):
     verify(eng,item,full=False)
     mtp,loop=local_qwen4_sidecars(a,d,model) if shape=='q4_lite' else (None,None)
     if shape!='q4_lite' and (a.qwen4_mtp=='on' or a.qwen4_loop=='on'):raise ValueError('Not a Qwen4 model')
-    if shape=='q4_lite' and model['format']=='gguf':
+    if shape=='glimmer':
+        if __name__=='__main__':from portable_glimmer import gguf_config
+        else:from tools.portable_glimmer import gguf_config
+        cfg=gguf_config(a,d,cache,model,eng,vision,TERMINAL)
+    elif shape=='q4_lite' and model['format']=='gguf':
         trunk,pack,profile=qwen4_pack(cache,d,model)
         exe=eng/'strata.exe';reader=eng/'strata-vision.exe'
         if native:exe,reader=native_exe,native_reader
@@ -302,6 +309,7 @@ def configure(a):
     if not Path(cfg['exe']).is_file():raise ValueError('Missing model-specific executable: '+cfg['exe'])
     cfg.update(model_name=model['model_name'],arch=model['arch'],backend=a.backend,port=a.port,lib_dirs=[str(eng)],
                t8_runtime='strata-0.2.26',t8_shape=shape,t8_component_sha256=item['sha256'],open_browser=False,host='127.0.0.1')
+    cfg['t8_control']='031' if model.get('legacy31') else '044'
     atomic_json(a.output,cfg)
 
 def official_local_setup(a,d,cache,model,eng,item,vision):
@@ -386,6 +394,8 @@ def main():
     p.add_argument('--qwen4-mtp',choices=['on','off'],default='off')
     p.add_argument('--qwen4-temporal',action='store_true')
     p.add_argument('--qwen4-loop',choices=['on','off'],default='off')
+    p.add_argument('--glimmer-draft',action='store_true')
+    p.add_argument('--legacy31',action='store_true')
     a=p.parse_args()
     if not a.adopt_cache and not a.output:p.error('--output required')
     if not 1<=a.port<=65535 or not 128<=a.context<=1048576:p.error('Invalid port or context')

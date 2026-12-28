@@ -1,3 +1,4 @@
+import { waitForTestHost, stopTestHost } from './helpers/isolate-profile.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -98,13 +99,18 @@ async function startHost(extraEnv) {
   const home = await mkdtemp(join(tmpdir(), 'strata-host-appui-'));
   const port = await freePort();
   const host = spawn(process.execPath, ['server/index.mjs'], {
-    cwd: root, stdio: 'ignore',
-    env: { ...process.env, STRATA_HOME: home, STRATA_MODELS_DIR: join(home, 'models'), STRATA_PORT: String(port), STRATA_SHARE_PORT: String(await freePort()), STRATA_TUNNEL_PORT: String(await freePort()), STRATA_NO_ACQUIRE: '1', STRATA_NO_BUNDLED_ENGINE: '1', ...extraEnv },
+    cwd: root, stdio: 'ignore', windowsHide: true,
+    env: { ...process.env, STRATA_BIND: '127.0.0.1', STRATA_TEST_HARDWARE: JSON.stringify({ totalGb: 64, freeGb: 48, gpus: [] }),
+      STRATA_HOME: home, STRATA_MODELS_DIR: join(home, 'models'), STRATA_PORT: String(port), STRATA_SHARE_PORT: String(await freePort()), STRATA_TUNNEL_PORT: String(await freePort()), STRATA_NO_ACQUIRE: '1', STRATA_NO_BUNDLED_ENGINE: '1', ...extraEnv },
   });
-  let up = false;
-  for (let i = 0; i < 150 && !up; i++) { try { up = (await fetch(`http://127.0.0.1:${port}/api/health`)).ok; } catch { await delay(100); } }
-  assert.ok(up, 'the host answers');
-  const exited = new Promise(resolve => host.on('exit', code => resolve(code)));
+  const exited = new Promise(resolve => host.once('exit', resolve));
+  try {
+    await waitForTestHost(host, 'http://127.0.0.1:' + port + '/api/health');
+  } catch (error) {
+    await stopTestHost(host);
+    await rm(home, { recursive: true, force: true });
+    throw error;
+  }
   return { port, host, exited, home, base: `http://127.0.0.1:${port}` };
 }
 
@@ -123,8 +129,12 @@ test('browser-mode host over HTTP: mode, Quit needs the client header, then the 
     const other = Object.values(networkInterfaces()).flat().find(i => i && !i.internal && i.family === 'IPv4');
     if (other) await assert.rejects(fetch(`http://${other.address}:${port}/api/health`, { signal: AbortSignal.timeout(2000) }));
     assert.equal((await fetch(`${base}/api/app/quit`, { method: 'POST', headers: { 'x-strata-client': 'ui' } })).status, 202);
-    assert.equal(await Promise.race([exited, delay(30000).then(() => 'still running')]), 0);
-  } finally { host.kill(); await rm(home, { recursive: true, force: true }); }
+    let timer;
+    try {
+      const timeout = new Promise(r => { timer = setTimeout(() => r('still running'), 30000); });
+      assert.equal(await Promise.race([exited, timeout]), 0);
+    } finally { clearTimeout(timer); }
+  } finally { await stopTestHost(host); await rm(home, { recursive: true, force: true }); }
 });
 
 test('window-mode host over HTTP: Quit is refused; the shell (with its secret) registers the bridge and can move the host to browser mode', async () => {
@@ -139,5 +149,5 @@ test('window-mode host over HTTP: Quit is refused; the shell (with its secret) r
     const moved = await (await as({ mode: 'browser', reason: 'window-failed', open: false })).json();
     assert.equal(moved.mode, 'browser');
     assert.equal((await (await fetch(`${base}/api/app/mode`)).json()).reason, 'window-failed');
-  } finally { host.kill(); await rm(home, { recursive: true, force: true }); }
+  } finally { await stopTestHost(host); await rm(home, { recursive: true, force: true }); }
 });

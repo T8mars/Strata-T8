@@ -24,7 +24,11 @@ def member(folder, spec, *, required=True):
 
 def inspect(folder,*,rows=None):
     folder=Path(folder)
-    matches=[r for r in (definitions() if rows is None else rows) if (folder/r['entry']).is_file()]
+    selected=folder if folder.is_file() else None
+    if selected:folder=selected.parent
+    matches=[r for r in (definitions() if rows is None else rows)
+             if (not selected or (r['family']=='glimmer' and selected==folder/r['entry']))
+             and (folder/r['entry']).is_file()]
     if not matches:return None
     if len(matches)>1:raise ValueError('Select a directory with one build; more than one model matches.')
     row=dict(matches[0])
@@ -58,6 +62,11 @@ def inspect(folder,*,rows=None):
             row['ple']='q4'
     else:
         for spec in row['files']:member(folder,spec)
+    if row.get('draft') and row['family']=='glimmer':
+        try:
+            row['draft_available']=bool(member(folder,row['draft'],required=False))
+        except (ValueError,OSError) as exc:
+            row.update(draft_available=False,draft_issue=str(exc))
     visual=None
     if row.get('vision'):
         try:

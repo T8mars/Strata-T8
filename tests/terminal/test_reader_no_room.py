@@ -63,6 +63,10 @@ class Find(unittest.TestCase):
         self.assertIsNone(reader_room.physical_card(5, "2,3"))
         self.assertIsNone(reader_room.physical_card(0, "GPU-8c3f"))      # a UUID: not a number we can print
         self.assertIsNone(reader_room.physical_card(None, "0"))
+        self.assertIsNone(reader_room.physical_card(-1, "2,3"))
+        self.assertIsNone(reader_room.physical_card(0, "-1"))
+        self.assertIsNone(reader_room.physical_card(2, [1, -1, 3]))
+        self.assertEqual(reader_room.physical_card(0, [1, -1, 3]), 1)
 
 
 class Need(unittest.TestCase):

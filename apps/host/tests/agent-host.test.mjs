@@ -1,3 +1,4 @@
+import { waitForTestHost } from './helpers/isolate-profile.mjs';
 /**
  * The host's HTTP surface for agent chats, against a real host process, the real Harness and a
  * scripted worker standing in as an API model.
@@ -26,7 +27,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 async function startHost(t, { home, ws, harness = HARNESS } = {}) {
   const port = await freePort();
-  const env = { ...process.env, STRATA_HOME: home, STRATA_PORT: String(port), STRATA_WORKSPACE: ws, STRATA_REAL_ENGINE: '0', STRATA_COMPONENTS_DIR: join(home, 'components') };
+  const env = { ...process.env, STRATA_HOME: home, STRATA_BIND: '127.0.0.1', STRATA_PORT: String(port), STRATA_WORKSPACE: ws, STRATA_REAL_ENGINE: '0', STRATA_COMPONENTS_DIR: join(home, 'components') };
   if (harness) env.STRATA_HARNESS_DIR = harness; else delete env.STRATA_HARNESS_DIR;
   const child = spawn(process.execPath, [HOST], { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
   let log = '';
@@ -39,11 +40,8 @@ async function startHost(t, { home, ws, harness = HARNESS } = {}) {
   };
   t.after(stop);
   const base = `http://127.0.0.1:${port}`;
-  for (let i = 0; i < 100; i++) {
-    try { if ((await fetch(`${base}/api/agent/status`)).ok) break; } catch { /* not up yet */ }
-    if (child.exitCode !== null) throw new Error(`the host exited: ${log.slice(-500)}`);
-    await sleep(200);
-  }
+  try { await waitForTestHost(child, base + '/api/agent/status'); }
+  catch (e) { throw new Error(e.message + ': ' + log.slice(-500), { cause: e }); }
   const post = async (path, body) => { const res = await fetch(`${base}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); return { status: res.status, body: await res.json().catch(() => null) }; };
   /** Stream one chat turn; `onFrame` may react while it runs. Resolves with every frame. */
   const chat = async (body, onFrame = () => {}) => {
@@ -67,15 +65,22 @@ async function startHost(t, { home, ws, harness = HARNESS } = {}) {
 async function setup(t, { harness = HARNESS, reuse } = {}) {
   const worker = reuse?.worker ?? await startScriptedWorker({ model: 'cloud-model' });
   const home = reuse?.home ?? mkdtempSync(join(tmpdir(), 'strata-host-'));
-  const ws = join(home, 'workspace'); mkdirSync(ws, { recursive: true });
-  const host = await startHost(t, { home, ws, harness });
+  const ws = join(home, 'workspace');
+  let host;
+  try {
+    mkdirSync(ws, { recursive: true });
+    host = await startHost(t, { home, ws, harness });
+  } finally {
+    // A host startup or provider-save failure must not leave a listening worker
+    // holding the entire test runner open. startHost registers its stop first.
+    if (!reuse) t.after(async () => { await worker.close(); cleanup(home); });
+  }
   let connectionId = reuse?.connectionId;
   if (!connectionId) {
     const saved = await host.post('/api/model-providers', { kind: 'custom', name: 'Scripted API', baseUrl: worker.url, protocol: 'openai-chat', apiKey: 'sk-host-test-0123456789', models: [{ id: 'cloud-model', name: 'Cloud model', contextMax: 64000 }] });
     assert.equal(saved.status, 200, JSON.stringify(saved.body));
     connectionId = saved.body.connections[0].id;
   }
-  if (!reuse) t.after(async () => { await worker.close(); cleanup(home); });
   const remoteModel = { connectionId, modelId: 'cloud-model' };
   const send = (host, sessionId, message, onFrame) => host.chat({ sessionId, message, remoteModel, workspaceId: null, history: [] }, onFrame);
   return { worker, home, ws, host, connectionId, remoteModel, send: (sessionId, message, onFrame) => send(host, sessionId, message, onFrame) };

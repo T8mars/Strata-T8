@@ -1,3 +1,4 @@
+import { waitForTestHost, stopTestHost } from './helpers/isolate-profile.mjs';
 import { fileURLToPath } from 'node:url';
 /**
  * The tuning and Time-skip client routes.
@@ -24,7 +25,7 @@ import { join } from 'node:path';
 const HOST = fileURLToPath(new URL('../server/index.mjs',import.meta.url));
 const REPO = fileURLToPath(new URL('../../..',import.meta.url));
 
-const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
 
 async function listenFree() {
   const net = await import('node:net');
@@ -41,10 +42,10 @@ async function startHost({ python } = {}) {
   await mkdir(join(home, 'data'), { recursive: true });
   const port = await listenFree();
   const child = spawn(process.execPath, [HOST, '--dist', join(REPO, 'apps/host/dist')], {
-    cwd: join(REPO, 'apps/host'),
+    cwd: join(REPO, 'apps/host'), windowsHide: true,
     env: {
       ...process.env,
-      STRATA_HOME: home,
+      STRATA_HOME: home, STRATA_BIND: '127.0.0.1',
       // the Time-skip runs of whoever uses this PC live in their own state folder; a test must not read (or write) them
       STRATA_TIMESKIP_DIR: join(home, 'time-skip'),
       STRATA_PORT: String(port),
@@ -54,19 +55,21 @@ async function startHost({ python } = {}) {
     stdio: 'ignore',
   });
   const base = `http://127.0.0.1:${port}`;
-  for (let i = 0; i < 100; i++) {
-    try {
-      const res = await fetch(`${base}/api/health`);
-      if (res.ok) return { child, base, home };
-    } catch { /* not up yet */ }
-    await wait(100);
+  const close = async () => {
+    await stopTestHost(child);
+    await rm(home, { recursive: true, force: true, maxRetries: 3 });
+  };
+  try {
+    await waitForTestHost(child, base + '/api/health');
+    return { close, base, home };
+  } catch (e) {
+    await close();
+    throw e;
   }
-  child.kill('SIGKILL');
-  throw new Error('the host did not become healthy');
 }
 
-test('an unconfigured engine is reported as unavailable rather than guessed at', { timeout: 30000 }, async () => {
-  const { child, base } = await startHost();
+test('an unconfigured engine is reported as unavailable rather than guessed at', { timeout: 65000 }, async () => {
+  const { close, base } = await startHost();
   try {
     const r = await fetch(`${base}/api/tune/engine`);
     assert.equal(r.status, 200);
@@ -77,7 +80,7 @@ test('an unconfigured engine is reported as unavailable rather than guessed at',
     assert.ok('path' in body);
     if (!body.available) assert.equal(body.path, null);
   } finally {
-    child.kill('SIGKILL');
+    await close();
   }
 });
 
@@ -89,7 +92,7 @@ test('the tuning plan comes from the engine binary and excludes what it cannot a
   const engine = join(dir, 'strata-stub.py');
   await writeFile(engine, 'import sys\nfor line in ("usage:", "  --kv KV", "  --ple-io MODE"):\n    print(line, file=sys.stderr)\n');
 
-  const { child, base } = await startHost();
+  const { close, base } = await startHost();
   try {
     const r = await fetch(`${base}/api/tune/plan`, {
       method: 'POST',
@@ -115,13 +118,13 @@ test('the tuning plan comes from the engine binary and excludes what it cannot a
     assert.equal(plan.repeats, 3);
     assert.ok(plan.max_trials > 0);
   } finally {
-    child.kill('SIGKILL');
+    await close();
     await rm(dir, { recursive: true, force: true });
   }
 });
 
-test('a plan request without an engine or backend is refused with a typed error', { timeout: 30000 }, async () => {
-  const { child, base } = await startHost();
+test('a plan request without an engine or backend is refused with a typed error', { timeout: 65000 }, async () => {
+  const { close, base } = await startHost();
   try {
     const r = await fetch(`${base}/api/tune/plan`, {
       method: 'POST',
@@ -132,12 +135,12 @@ test('a plan request without an engine or backend is refused with a typed error'
     const body = await r.json();
     assert.ok(body.error, 'a refusal must carry a reason');
   } finally {
-    child.kill('SIGKILL');
+    await close();
   }
 });
 
-test('an unknown tuning job is a 404, and a malformed id cannot escape the store', { timeout: 30000 }, async () => {
-  const { child, base } = await startHost();
+test('an unknown tuning job is a 404, and a malformed id cannot escape the store', { timeout: 65000 }, async () => {
+  const { close, base } = await startHost();
   try {
     for (const id of ['deadbeefdeadbeef', '../../etc/passwd', 'not-hex']) {
       const r = await fetch(`${base}/api/tune/job?id=${encodeURIComponent(id)}`);
@@ -146,12 +149,12 @@ test('an unknown tuning job is a 404, and a malformed id cannot escape the store
       assert.equal(r.status, 404, `id ${id} must not resolve`);
     }
   } finally {
-    child.kill('SIGKILL');
+    await close();
   }
 });
 
-test('the Time-skip run list is empty and honest when nothing has run', { timeout: 30000 }, async () => {
-  const { child, base } = await startHost();
+test('the Time-skip run list is empty and honest when nothing has run', { timeout: 65000 }, async () => {
+  const { close, base } = await startHost();
   try {
     const r = await fetch(`${base}/api/timeskip`);
     assert.equal(r.status, 200);
@@ -159,12 +162,12 @@ test('the Time-skip run list is empty and honest when nothing has run', { timeou
     assert.deepEqual(body.runs, []);
     assert.ok(body.stateDir, 'the store location is reported so a developer can inspect it');
   } finally {
-    child.kill('SIGKILL');
+    await close();
   }
 });
 
-test('applying an unknown Time-skip run is refused, not silently accepted', { timeout: 30000 }, async () => {
-  const { child, base } = await startHost();
+test('applying an unknown Time-skip run is refused, not silently accepted', { timeout: 65000 }, async () => {
+  const { close, base } = await startHost();
   try {
     const r = await fetch(`${base}/api/timeskip/apply`, {
       method: 'POST',
@@ -175,26 +178,26 @@ test('applying an unknown Time-skip run is refused, not silently accepted', { ti
     const body = await r.json();
     assert.ok(body.error !== undefined);
   } finally {
-    child.kill('SIGKILL');
+    await close();
   }
 });
 
-test('an HTTP caller cannot supply an arbitrary revision command', { timeout: 30000 }, async () => {
+test('an HTTP caller cannot supply an arbitrary revision command', { timeout: 65000 }, async () => {
   // `reviseCommand` is configured, never requested: accepting one would hand a remote caller
   // command execution on the user's machine. The route must ignore the field.
-  const { child, base } = await startHost();
+  const { close, base } = await startHost();
   try {
     const r = await fetch(`${base}/api/timeskip/start`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ workspace: '/nonexistent-workspace', prompt: 'x',
-                             reviseCommand: 'touch /tmp/strata-should-not-exist' }),
+                             reviseCommand: 'strata-qa-invalid-fixture' }),
     });
     // The run fails because the workspace does not exist -- the point is that it fails for *that*
     // reason, and the injected command is never run.
     assert.ok(r.status >= 400, 'a nonexistent workspace must not start a run');
   } finally {
-    child.kill('SIGKILL');
-    await rm('/tmp/strata-should-not-exist', { force: true });
+    await close();
+
   }
 });

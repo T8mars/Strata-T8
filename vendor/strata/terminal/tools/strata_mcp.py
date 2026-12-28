@@ -657,19 +657,51 @@ class Strata:
         if self.ling32_visible():                       # inclusionAI Ling-3.2-Air (setup.py LING32_FAMILIES): its own engine program (strata-ling32); no picture reader yet
             for f, d in (getattr(s, "LING32_FAMILIES", None) or {}).items():
                 out[f] = {"title": d["title"], "about": d.get("about"), "tag": d["tag"], "license": d.get("license"), "vision": bool(d.get("vision", True)), "own_path": True, "ling32": True}
+        if self.nemochonk_visible():                    # Mistral 5 NemoChonk-Nano-95B-A7B (setup.py NEMOCHONK_FAMILIES): its own engine program (strata-nemochonk); unreleased until data/nemochonk-sources.json says so
+            for f, d in (getattr(s, "NEMOCHONK_FAMILIES", None) or {}).items():
+                out[f] = {"title": d["title"], "about": d.get("about"), "tag": d["tag"], "license": d.get("license"), "vision": bool(d.get("vision", True)), "own_path": True, "nemochonk": True}
         if self.qwen4_visible():                        # Qwen Qwen4-35B-A3B (setup.py QWEN4_FAMILIES): the engine of the shape q4_lite (strata-q4-lite); unreleased until data/qwen4-sources.json says so
             for f, d in (getattr(s, "QWEN4_FAMILIES", None) or {}).items():
                 out[f] = {"title": d["title"], "about": d.get("about"), "tag": d["tag"], "license": d.get("license"), "vision": bool(d.get("vision", True)), "own_path": True, "qwen4": True}
+        if self.glimmer_visible():                      # Meta Muse-Glimmer 1.5 30B (setup.py GLIMMER_FAMILIES): its own engine program (strata-glimmer); unreleased until data/glimmer-sources.json says so
+            for f, d in (getattr(s, "GLIMMER_FAMILIES", None) or {}).items():
+                out[f] = {"title": d["title"], "about": d.get("about"), "tag": d["tag"], "license": d.get("license"), "vision": bool(d.get("vision", True)), "own_path": True, "glimmer": True}
+        if self.dsv41_visible():                        # DeepSeek-V4.1-Flash-1214 (setup.py DSV41_FAMILIES): its own engine program (strata-dsv41), direct GGUF + Engram + DSpark-3 + Vision
+            for f, d in (getattr(s, "DSV41_FAMILIES", None) or {}).items():
+                out[f] = {"title": d["title"], "about": d.get("about"), "tag": d["tag"], "license": d.get("license"), "vision": bool(d.get("vision", True)), "own_path": True, "dsv41": True}
         return out
+
+    def dsv41_visible(self) -> bool:
+        """Is DeepSeek-V4.1-Flash-1214 in the model list: released (data/dsv41-sources.json), STRATA_DSV41_SHOW=1, STRATA_DSV41_SOURCE, or local files in models/deepseek41."""
+        try:
+            from strata_control import dsv41_family
+            return dsv41_family.shown(folder=self.data_dir() / "models" / dsv41_family.FAMILY)
+        except Exception:                               # noqa: BLE001
+            return False
+
+    def glimmer_visible(self) -> bool:
+        """Is Meta Muse-Glimmer 1.5 30B in the model list: released (data/glimmer-sources.json), STRATA_GLIMMER_SHOW=1, STRATA_GLIMMER_SOURCE, or local files in models/glimmer."""
+        try:
+            from strata_control import glimmer_family
+            return glimmer_family.shown(folder=self.data_dir() / "models" / glimmer_family.FAMILY)
+        except Exception:                               # noqa: BLE001
+            return False
 
     def qwen4_visible(self) -> bool:
         """Is Qwen4-35B-A3B in the model list: released (strata_control/qwen4_family.py, data/qwen4-sources.json), a source set by hand, STRATA_QWEN4_SHOW=1, or its files are already in the
         data folder's models folder.  Unreleased with none of those, it is not listed."""
         try:
             from strata_control import qwen4_family
-            if os.environ.get(qwen4_family.SHOW_ENV) == "1" or qwen4_family.released() or qwen4_family.sources():
-                return True
-            return bool(qwen4_family.local_files(self.data_dir() / "models" / qwen4_family.FAMILY))
+            return qwen4_family.offered(self.data_dir() / "models" / qwen4_family.FAMILY)
+        except Exception:                               # noqa: BLE001 - the list never fails on this
+            return False
+
+    def nemochonk_visible(self) -> bool:
+        """Is NemoChonk-Nano-95B-A7B in the model list: released (strata_control/nemochonk_family.py, data/nemochonk-sources.json), a source set by hand, STRATA_NEMOCHONK_SHOW=1, or its files are
+        already in the data folder's models folder.  Unreleased with none of those, it is not listed."""
+        try:
+            from strata_control import nemochonk_family
+            return nemochonk_family.shown(folder=self.data_dir() / "models" / nemochonk_family.FAMILY)
         except Exception:                               # noqa: BLE001 - the list never fails on this
             return False
 
@@ -696,16 +728,19 @@ class Strata:
             return False
 
     def hy4_gguf_visible(self, hw: dict | None = None) -> bool:
-        """Are AngelSlim's Hy4-Flash GGUF builds offered on this computer: its engine family is NVIDIA CUDA (the Hy4 GGUF engine is built into the CUDA engines only).
-        With `hw` (the model table's hardware report) its engine_vendor decides; without, the engine choice's own probe."""
+        """Are AngelSlim's Hy4.1-Flash GGUF builds offered on this computer: supported across ALL 4 GPU vendors
+        (NVIDIA CUDA, AMD HIP, Apple Metal, Intel SYCL)."""
         try:
             if os.environ.get("STRATA_HY4_GGUF_SHOW") == "1":
                 return True
-            if hw is not None:                              # the report of the computer the table is made for, never the machine this runs on
-                if hw.get("engine_vendor"):
-                    return str(hw["engine_vendor"]).lower() == "nvidia"
-                return any(str(g.get("vendor") or "").lower() == "nvidia" for g in (hw.get("gpus") or [])) and not hw.get("mac")
             from strata_control import hy4_gguf
+            if hw is not None:
+                if hw.get("mac"):
+                    return True
+                ev = str(hw.get("engine_vendor") or "").lower()
+                if ev:
+                    return ev in hy4_gguf.SUPPORTED_VENDORS
+                return any(str(g.get("vendor") or "").lower() in hy4_gguf.SUPPORTED_VENDORS for g in (hw.get("gpus") or []))
             return hy4_gguf.runs_here()
         except Exception:                               # noqa: BLE001 - the list never fails on this
             return False
@@ -720,35 +755,46 @@ class Strata:
             return False
 
     def own_size_names(self) -> list:
-        """The size names of the families that have an engine path of their own (Qwen3.6, Hy4-Flash, Inkling-2-Mini): the install tool accepts them as `model`."""
+        """The size names of the families that have an engine path of their own (Qwen3.6, Hy4.1-Flash, Inkling-2-Mini, Muse-Glimmer): the install tool accepts them as `model`."""
         s = self.setup_module()
         names = []
-        for table in ("OWN_PATH_FAMILIES", "HY4_FAMILIES", "INKLING_FAMILIES", "LING32_FAMILIES", "QWEN4_FAMILIES"):
+        for table in ("OWN_PATH_FAMILIES", "HY4_FAMILIES", "INKLING_FAMILIES", "LING32_FAMILIES", "NEMOCHONK_FAMILIES", "QWEN4_FAMILIES", "GLIMMER_FAMILIES", "DSV41_FAMILIES"):
             for fam in (getattr(s, table, None) or {}).values():
-                names.extend(n for n in fam.get("models", {}) if n not in names)
+                for n in s.sizes_of_family(fam):
+                    if n not in names:
+                        names.append(n)
         return names
 
     def hy4_fit_row(self, build, ram, usable, vision: bool = True) -> dict | None:
-        """Where Hy4-Flash `build`'s experts go on this PC (hy4_fit.place) and whether it is the recommended build; None when the RAM is not known."""
+        """Where Hy4.1-Flash `build`'s experts go on this PC (hy4_fit.gguf_place / hy4_fit.place) and whether it is the recommended build; None when the RAM is not known."""
         if ram is None:
             return None
         from strata_control import hy4_fit, hy4_gguf
-        if hy4_gguf.is_build(build):                    # a GGUF build: the RAM it wants against this PC's, in the author's words (the engine places the experts itself)
-            fit = hy4_gguf.fit_words(build, float(ram))
-            vrams = sorted((float(g.get("vram_gb") or 0) for g in usable), reverse=True)
-            return {"gguf": True, "mode": "near_resident_ssd" if fit["level"] == "tight" else "ram_vram_zero_ssd", "fit": fit, "ram_need_gb": hy4_gguf.ram_need_gb(build),
-                    "recommended": hy4_gguf.recommend(float(ram)) == build, "unified": False, "context": hy4_gguf.DEFAULT_CONTEXT, "vram_gb": vrams[0] if vrams else 0.0}
         uni = next((g for g in usable if g.get("unified_gb")), None)
         uma = next((g for g in usable if g.get("uma")), None)
-        extra_vram_gib = 0.0
         if uni:
             vram_gib, ram_gib, unified = None, float(uni["unified_gb"]), True
+            extra_vram_gib = 0.0
         elif uma:
             vram_gib, ram_gib, unified = None, float(uma.get("vram_gb") or ram) / hy4_fit.GIB_TO_GB, True
+            extra_vram_gib = 0.0
         else:
-            vrams = sorted((float(g["vram_gb"]) for g in usable), reverse=True)
+            vrams = sorted((float(g.get("vram_gb") or 0) for g in usable), reverse=True)
             vram_gib, ram_gib, unified = (vrams[0] if vrams else 0.0), float(ram), False
             extra_vram_gib = sum(vrams[1:])
+        if hy4_gguf.is_build(build):
+            kv_def = hy4_gguf.default_kv("metal" if uni else None)
+            fit = hy4_gguf.fit_words(build, ram_gib, vram_gib, unified=unified, kv=kv_def)
+            placed = hy4_fit.gguf_place(build, vram_gib, ram_gib, unified=unified, ctx=hy4_gguf.DEFAULT_CONTEXT,
+                                        kv=kv_def, vision=vision)
+            rec_build = hy4_gguf.recommend(ram_gib, vram_gib, unified=unified)
+            return {"gguf": True, "mode": hy4_fit.mode(placed["ssd_gb"]) if fit["level"] != "tight" else "near_resident_ssd",
+                    "placement": placed, "fit": fit, "ram_need_gb": hy4_gguf.ram_need_gb(build),
+                    "recommended": rec_build == build, "unified": unified,
+                    "context": hy4_gguf.DEFAULT_CONTEXT, "kv": kv_def, "kv_gb": placed["kv_gib"],
+                    "kv_fp16_gb": hy4_fit.swa_ring_kv_gib(hy4_gguf.DEFAULT_CONTEXT, "fp16"),
+                    "vision_mode": placed["vision_mode"],
+                    "vram_gb": vram_gib or 0.0}
         placed = hy4_fit.place(build, vram_gib, ram_gib, unified, None, vision, extra_vram_gib=extra_vram_gib)
         return {"placement": placed, "mode": hy4_fit.mode(placed["ssd_gb"]), "recommended": hy4_fit.recommend(vram_gib, ram_gib, unified, None, vision, extra_vram_gib=extra_vram_gib)["build"] == build,
                 "unified": unified, "engram_gb": hy4_fit.ENGRAM_GB, "context": hy4_fit.DEFAULT_CONTEXT, "kv_gb": round(hy4_fit.kv_extra_gb(), 2)}
@@ -837,6 +883,146 @@ class Strata:
         return {"backend": backend, "engine_exists": engine_exists, "notes": notes, "mtp_default": ling32_fit.mtp_wanted(None, default_on=ling32_family.DEFAULT_MTP, vram_gib=vram_gib, unified=unified),
                 "mac": backend == "metal", "mac_advice": ling32_family.metal_ram_advice() if backend == "metal" else None}
 
+    def nemochonk_feed(self):
+        """The signed feed that is loaded (the cached, verified one), None when there is none: the owner rule "no engine row for this computer in the feed = no offer" reads it."""
+        try:
+            from strata_control import feed_models
+            return feed_models.cached_feed()
+        except Exception:                               # noqa: BLE001 - no feed is no answer
+            return None
+
+    def nemochonk_fit_row(self, build, ram, usable, ctx: int | None = None, vision: bool = True, ram_available_gib: float | None = None) -> dict | None:
+        """Where NemoChonk-Nano-95B-A7B `build`'s experts go on this PC (strata_control/nemochonk_fit.py, the engine's own arithmetic): tier A / B / C (video memory / RAM / SSD), the placement in GiB,
+        the words, the warnings, and whether this build is the one recommended here; None when the RAM is not known.  `mode` is "cross_tier_ssd" when part of the experts is read from the SSD (tier C), the
+        word the other families use.  No speed figure: the measured speeds are the release notes'."""
+        if ram is None:
+            return None
+        from strata_control import nemochonk_fit, nemochonk_family
+        uni = next((g for g in usable if g.get("unified_gb")), None)
+        uma = next((g for g in usable if g.get("uma")), None)
+        cards: list = []
+        mac = False
+        if uni:
+            ram_gib, unified, mac = float(uni["unified_gb"]), True, True
+        elif uma:
+            ram_gib, unified = float(uma.get("vram_gb") or ram) / 1.073741824, True
+        else:
+            ram_gib, unified = float(ram), False
+            cards = [float(g["vram_gb"]) for g in usable if g.get("vram_gb")]
+        vendor = str(next((g.get("vendor") for g in usable if g.get("vendor")), "") or "").lower()
+        backend = {"amd": "hip", "intel": "sycl", "apple": "metal"}.get(vendor, "cuda")
+        vendor0 = str(next((g.get("vendor") for g in usable if g.get("vendor")), "") or "").lower()
+        metal = vendor0 == "apple" or mac
+        kw = dict(unified=unified, mac=mac, vision=False if metal else vision, ram_available_gib=ram_available_gib)
+        p = nemochonk_fit.plan(build, cards, ram_gib, ctx=ctx or nemochonk_family.DEFAULT_CONTEXT, backend=backend, **kw)
+        rec = nemochonk_fit.recommend_gsqrco(cards, ram_gib, **kw) if nemochonk_family.gsqrco_released() else nemochonk_fit.recommend(cards, ram_gib, **kw)
+        return {"tier": p["tier_mode"], "tier_word": p["tier"], "placement": {"vram_gb": p["vram_use_gib"], "ram_gb": p["ram_use_gib"], "ssd_gb": p["ssd_gib"]}, "mode": "cross_tier_ssd" if p["tier_mode"] == "C" else "ram_vram_zero_ssd",
+                "words": p["words"], "recommended": build == rec, "unified": unified, "context": p["ctx"], "warnings": p["warnings"], "feasible": bool(p["fits"]), "need_more_gb": p["need_more_gib"], "vision": bool(vision) and not metal,
+                "vision_words": p["vision_words"], "vision_device": p["vision_device"], "vision_ram_gib": p["vision_ram_gib"], "drafting_words": (nemochonk_family.METAL_DRAFTING_WORDS if p["dmtp5"] else nemochonk_family.METAL_NO_DRAFTING_WORDS) if metal else None,
+                "dmtp5": p["dmtp5"], "kv": p["kv"], "elastic": p["elastic"], "resident_pct": p["resident_pct"], "backend": backend, "mac": backend == "metal", "no_card": not cards and not unified, "cards": len(p["cards"]),
+                "shipped": nemochonk_family.engine_offered(backend, self.nemochonk_feed()), "backend_words": nemochonk_family.not_offered_words(backend, self.nemochonk_feed())}
+
+    def nemochonk_size(self, family, model) -> dict | None:
+        """One build of NemoChonk-Nano-95B-A7B as a model-table row: the download is the pack, the Vision shard and the DMTP5 shard (both on by default) and the tokenizer folder; the footprint is the pack."""
+        d = (getattr(self.setup_module(), "NEMOCHONK_FAMILIES", None) or {}).get(family)
+        if not d or model not in d["models"]:
+            return None
+        from strata_control import nemochonk_family, nemochonk_fit
+        tok = sum(nemochonk_family.TOKENIZER_FILES[n][0] for n in nemochonk_family.TOKENIZER_NEEDED)
+        foot = round(nemochonk_fit.memory_gb(model), 1)
+        return {"about": d["models"][model]["about"], "download_gb": round((sum((nemochonk_family.size_of(n) or 0) for n in nemochonk_family.files_of(model, True)) + tok) / 1e9, 1),
+                "ram_gb": d["models"][model]["ram_gb"], "arena_gb": round(nemochonk_fit.experts_gib(model) * 1.073741824, 1), "vision": True, "engine": None, "families": (family,),
+                "context_fit": None, "nemochonk": True, "footprint_gb": foot, "credit": nemochonk_family.BUILD_CREDIT.get(model),
+                **({"format": "gguf"} if nemochonk_family.is_gsqrco_build(model) else {})}
+
+    def glimmer_fit_row(self, build, ram, usable, ctx: int | None = None, vision: bool = True, kv: str | None = None) -> dict | None:
+        """Where Meta Muse-Glimmer 1.5 30B `build` fits on this PC (strata_control/glimmer_fit.py)."""
+        if ram is None:
+            return None
+        from strata_control import glimmer_family, glimmer_fit
+        cards = [g for g in (usable or []) if g.get("usable", True)]
+        uni = next((g for g in cards if g.get("unified_gb")), None)
+        uma = next((g for g in cards if g.get("uma")), None)
+        if uni:
+            vram_gb, ram_gib, is_uma = float(uni["unified_gb"]), float(uni["unified_gb"]), True
+            n_gpus = 1
+        elif uma:
+            vram_gb, ram_gib, is_uma = float(uma.get("vram_gb") or ram), float(ram), True
+            n_gpus = 1
+        else:
+            vrams = sorted((float(g.get("vram_gb") or 0.0) for g in cards if g.get("vram_gb")), reverse=True)
+            vram_gb, ram_gib, is_uma = (vrams[0] if vrams else 0.0), float(ram), False
+            n_gpus = 2 if len(vrams) >= 2 else 1
+        best = max(cards, key=lambda g: float(g.get("vram_gb") or g.get("unified_gb") or 0.0), default=None)
+        vendor = str((best or {}).get("vendor") or "").lower()
+        backend = {"apple": "metal", "amd": "hip", "intel": "sycl"}.get(vendor, "cuda")
+        sm_major = 12
+        arch = str((best or {}).get("arch") or (best or {}).get("cc") or "").replace("sm_", "")
+        if arch:
+            m = re.search(r"(\d+)", arch)
+            if m:
+                n = int(m.group(1))
+                sm_major = n // 10 if n >= 50 else n
+        return glimmer_fit.fit_row(
+            build, vram_gb, ram_gib,
+            context=int(ctx or glimmer_family.DEFAULT_CONTEXT),
+            is_uma=is_uma, sm_major=sm_major, gpus=n_gpus,
+            vision=bool(vision), kv=kv, backend=backend, feed=self.nemochonk_feed(),
+        )
+
+    def glimmer_size(self, family, model) -> dict | None:
+        """One build of Meta Muse-Glimmer 1.5 30B as a model-table row."""
+        d = (getattr(self.setup_module(), "GLIMMER_FAMILIES", None) or {}).get(family)
+        known = {**d["models"], **d.get("legacy_models", {})} if d else {}
+        if model not in known:
+            return None
+        from strata_control import glimmer_family, glimmer_fit
+        dl_bytes = sum((glimmer_family.size_of(n) or 0) for n in glimmer_family.files_of(model, vision=True, dflash=True))
+        foot = glimmer_fit.memory_gb(model)
+        return {"about": known[model]["about"], "download_gb": round(dl_bytes / 1e9, 1), "ram_gb": known[model]["ram_gb"],
+                "arena_gb": foot, "vision": True, "engine": None, "families": (family,), "context_fit": None,
+                "glimmer": True, "footprint_gb": foot, "format": "gguf", "offered": model in d["models"],
+                "credit": glimmer_family.BUILD_CREDIT.get(model)}
+
+    def dsv41_fit_row(self, build, ram, usable, ctx: int | None = None, vision: bool = True) -> dict | None:
+        """Where DeepSeek-V4.1-Flash-1214 `build` fits on this PC (strata_control/dsv41_fit.py)."""
+        if ram is None:
+            return None
+        from strata_control import dsv41_family, dsv41_fit
+        cards = [g for g in (usable or []) if g.get("usable", True)]
+        uni = next((g for g in cards if g.get("unified_gb")), None)
+        uma = next((g for g in cards if g.get("uma")), None)
+        if uni:
+            vram_gb, ram_gib, is_uma, n_gpus = float(uni["unified_gb"]), float(uni["unified_gb"]), True, 1
+        elif uma:
+            vram_gb, ram_gib, is_uma, n_gpus = float(uma.get("vram_gb") or ram), float(ram), True, 1
+        else:
+            vrams = sorted((float(g.get("vram_gb") or 0.0) for g in cards if g.get("vram_gb")), reverse=True)
+            vram_gb, ram_gib, is_uma = (vrams[0] if vrams else 0.0), float(ram), False
+            n_gpus = max(1, len(vrams))
+        best = max(cards, key=lambda g: float(g.get("vram_gb") or g.get("unified_gb") or 0.0), default=None)
+        vendor = str((best or {}).get("vendor") or "").lower()
+        backend = {"apple": "metal", "amd": "hip", "intel": "sycl"}.get(vendor, "cuda")
+        return dsv41_fit.fit_row(
+            build, vram_gb, ram_gib,
+            context=int(ctx or dsv41_family.DEFAULT_CONTEXT),
+            is_uma=is_uma, gpus=n_gpus, vision=bool(vision), backend=backend, feed=self.nemochonk_feed(),
+        )
+
+    def dsv41_size(self, family, model) -> dict | None:
+        """One build of DeepSeek-V4.1-Flash-1214 as a model-table row."""
+        d = (getattr(self.setup_module(), "DSV41_FAMILIES", None) or {}).get(family)
+        known = d["models"] if d else {}
+        if model not in known:
+            return None
+        from strata_control import dsv41_family, dsv41_fit
+        dl_bytes = sum((dsv41_family.size_of(n) or 0) for n in dsv41_family.files_of(model, vision=True, dspark=True, engram="iq4_nl"))
+        foot = dsv41_fit.memory_gb(model)
+        return {"about": known[model]["about"], "download_gb": round(dl_bytes / 1e9, 1), "ram_gb": known[model]["ram_gb"],
+                "arena_gb": foot, "vision": True, "engine": None, "families": (family,), "context_fit": None,
+                "dsv41": True, "footprint_gb": foot, "format": "gguf", "offered": True,
+                "credit": dsv41_family.BUILD_CREDIT.get(model)}
+
     def ling32_size(self, family, model) -> dict | None:
         """The one build of Ling-3.2-Air as a model-table row: the download is the file and the Vision shard (pictures are on by default); the footprint is the experts + trunk."""
         d = (getattr(self.setup_module(), "LING32_FAMILIES", None) or {}).get(family)
@@ -907,14 +1093,31 @@ class Strata:
         return qwen4_fit.strata_install_names(build, backend=pc["backend"], vram_gib=pc["vram_gib"], ram_gib=pc["ram_gib"], unified=pc["unified"], ctx=qwen4_family.DEFAULT_CONTEXT, ple=ple,
                                               vision=vision, mtp_mode=mtp_mode, loop=loop, card_name=pc["card_name"])
 
-    def qwen4_download_gb(self, build, ram, usable, default_gb, *, vision=True, mtp_mode="auto", loop=False, ple=None, data_dir=None) -> float:
+    def qwen4_models_base(self, target) -> "Path | None":
+        """The models folder the install of Qwen4-35B-A3B must use instead of <target>/models, or None when <target>/models is the one.  The Models page says "Model files on disk" for files
+        in <models folder>/qwen4-35b-a3b, where the models folder is the one the app was told (STRATA_MODELS_DIR, the folder chosen in Settings: `_candidate_models_dirs`); setup writes
+        <data>/models/qwen4-35b-a3b, so with a models folder that is not <data>/models the "Set up" fetched the whole model again into <models folder>/models/... (QA0234, QA-WIN-NV: 38 GB twice).
+        The folder that already holds the family's files wins; <target>/models first when it has them too."""
+        from strata_control import qwen4_family
+        own = {norm(Path(target) / "models"), norm(Path(target) / "Models")}
+        if any(qwen4_family.local_files(Path(target) / sub / qwen4_family.FAMILY) for sub in ("models", "Models")):
+            return None
+        for base in self._candidate_models_dirs():
+            if norm(base) in own:
+                continue
+            if qwen4_family.local_files(Path(base) / qwen4_family.FAMILY):
+                return Path(base)
+        return None
+
+    def qwen4_download_gb(self, build, ram, usable, default_gb, *, vision=True, mtp_mode="auto", loop=False, ple=None, data_dir=None, models_dir=None) -> float:
         """The GB the install of `build` fetches on THIS PC, minus what is already in the models folder: the list is qwen4_fit.strata_install_names for a .strata build (the PLE table the rule picks, the files the engine
         takes) and the shards, the picture reader and the drafter's tensors for a UD GGUF build.  The catalog label, the fit row and the install plan all say this figure.  `default_gb` when the PC is not known."""
         if ram is None or not usable:
             return default_gb
         from strata_control import qwen4_family, qwen4_fit
         pc = self.qwen4_pc(ram, usable)
-        folder = Path(data_dir or self.data_dir()) / "models" / qwen4_family.FAMILY
+        models_dir = models_dir or self.qwen4_models_base(Path(data_dir or self.data_dir()))        # the label, the plan and setup all look in the one folder that holds the files
+        folder = (Path(models_dir) if models_dir else Path(data_dir or self.data_dir()) / "models") / qwen4_family.FAMILY
         if qwen4_family.is_gguf_build(build):
             gfiles = qwen4_family.gguf_files(build)
             S = self.setup_module()
@@ -969,7 +1172,13 @@ class Strata:
                 "expert_slots": qwen4_fit.gguf_expert_slots(None if unified else vram_gib) if qwen4_family.is_gguf_build(build) else None, "expert_slots_total": qwen4_fit.GGUF_EXPERT_SLOTS_TOTAL if qwen4_family.is_gguf_build(build) else None, "quant_hint": qwen4_family.gguf_hint(build, backend) if qwen4_family.is_gguf_build(build) else None,
                 "strata_floor_gib": qwen4_fit.strata_floor(build, backend), "update_hint": qwen4_family.tier_update_hint(build, backend, None if unified else vram_gib, ctx), "kv": kv_eff, "kv_stepped": kv_stepped, "kv_note": qwen4_fit.kv_step_note(build, kv_want, kv_eff, ctx) if kv_stepped else None, "kv_choices": qwen4_family.kv_choices(build, backend), "kv_default": qwen4_family.kv_word(None, build, backend)[0], "kv_words": {k: qwen4_family.KV_WORDS[k] for k in qwen4_family.kv_choices(build, backend)},
                 "mtp_default": qwen4_fit.mtp_auto_on(None if unified else vram_gib, unified, build, (card or {}).get("name"), backend), "mtp_available": qwen4_family.mtp_ready(build, backend),
-                "dflash2_ready": qwen4_family.dflash2_ready(build, backend, [f"sm_{arch}"] if backend == "cuda" and arch else None),
+                "dflash2_ready": qwen4_family.dflash2_ready(build, backend, self._qwen4_df2_archs(backend, arch)),
+                # 0.2.33: the one line the Drafting menu shows beside a disabled DFlash2 entry (None where it can be chosen)
+                "dflash2_note": qwen4_family.dflash2_reason(build, backend, self._qwen4_df2_archs(backend, arch)),
+                # where it can be chosen but was measured slower than the MTP on this class of card (Pascal): one line beside the entry
+                "dflash2_hint": qwen4_family.dflash2_hint(build, backend, self._qwen4_df2_archs(backend, arch)),
+                # the tier runs on the main `strata` here (every tier on CUDA / HIP / SYCL since 0.2.34): the app turns the Read pictures box on for an AMD tier only then
+                "main_route": bool(qwen4_family.uses_main_converter(build, backend)) if build in qwen4_family.BUILDS else False,
                 "recommended_ple": adv["recommended"]["ple"], "vram_need_gib": adv["vram_need_gib"], "ram_need_gib": adv["ram_need_gib"], "loop_available": qwen4_family.loop_ready(build, backend),
                 "contexts": qwen4_fit.contexts_for(build),      # this build's own context menu (UD GGUF: 8K to 1M, .strata: 8K to 512K): the app's table shows this one for Qwen4, not the global list
                 # the word table choice (the kquants builds, GSQ-RCO-IQ3_S; [] elsewhere): each table's size and, for the full-precision one, the ONE line when this PC streams it from the drive
@@ -980,9 +1189,23 @@ class Strata:
                                 for w in (qwen4_family.ple_choice_words(build) if qwen4_family.is_gguf_build(build) else [])],
                 "ple_hint": qwen4_family.PLE_CHOICE_HINT if qwen4_family.ple_choice_words(build) else None,
                 # parallel requests (the .strata builds on strata-q4-lite; READY-TO-FILL: parallel_ready stays False until Q4-CORE's batching is merged)
-                "parallel_ready": qwen4_family.parallel_offered(build, backend), "parallel_choices": list(qwen4_family.PARALLEL_CHOICES), "parallel_max": qwen4_family.PARALLEL_MAX,
+                "parallel_ready": qwen4_family.parallel_offered(build, backend),
+                # a Mac (STRATA_KQP_METAL's engine, offered only then): the menu stops at what its memory holds with this build at this context (qwen4_family.metal_parallel_choices)
+                "parallel_choices": qwen4_family.metal_parallel_choices(build, ram_gib, ctx, kv_eff) if backend == "metal" and qwen4_family.parallel_offered(build, backend) else list(qwen4_family.PARALLEL_CHOICES),
+                "parallel_max": qwen4_family.metal_parallel_cap(build, ram_gib, ctx, kv_eff) if backend == "metal" and qwen4_family.parallel_offered(build, backend) else qwen4_family.PARALLEL_MAX,
                 "parallel_default": qwen4_family.parallel_for(build, None if unified else vram_gib, ctx, loop, backend=backend),
                 "notes": [*self._qwen4_notes(cards, backend, pick), *([qwen4_family.INTEL_TIER_NOTE] if qwen4_family.sycl_tier(build, backend) else [])]}
+
+    @staticmethod
+    def _qwen4_df2_archs(backend, arch) -> list | None:
+        """The card architecture the DFlash2 gate reads (drafting.qwen4_arch_ok): sm_NN on NVIDIA, the gfx name on AMD (its per-class gate, 0.2.33), None elsewhere or unknown."""
+        if not arch:
+            return None
+        if backend == "cuda":
+            return [f"sm_{arch}"]
+        if backend == "hip":
+            return [str(arch).split(":")[0].lower()]
+        return None
 
     @staticmethod
     def _qwen4_notes(cards, backend, pick) -> list:
@@ -1051,20 +1274,25 @@ class Strata:
                 "footprint_gb": foot}
 
     def hy4_size(self, family, model) -> dict | None:
-        """One build of Hy4-Flash as a model-table row: the download is the build plus the Engram shard every build shares; the memory figures are the author's (hy4_fit)."""
+        """One build of Hy4.1-Flash (AngelSlim GGUF) or read-only legacy Hy4.0 (.strata) as a model-table row."""
         d = (getattr(self.setup_module(), "HY4_FAMILIES", None) or {}).get(family)
-        if not d or model not in d["models"]:
+        known = {**d["models"], **d.get("legacy_models", {})} if d else {}
+        if model not in known:
             return None
-        from strata_control import hy4_fit, hy4_gguf
-        if hy4_gguf.is_build(model):                    # AngelSlim's GGUF build: the two shards and the picture reader; the first shard is what sits in RAM and VRAM
-            return {"about": d["models"][model]["about"], "download_gb": hy4_gguf.download_gb(model), "ram_gb": hy4_gguf.ram_need_gb(model),
-                    "arena_gb": hy4_gguf.model_gb(model), "vision": True, "engine": None, "families": (family,), "context_fit": None, "hy4": True, "gguf": True,
-                    "format": "gguf", "gpu_vendor": "nvidia", "label": hy4_gguf.BUILDS[model]["label"],
-                    "footprint_gb": float(hy4_gguf.ram_need_gb(model)), "engram_gb": round(hy4_gguf.size_of(hy4_gguf.shard_names(model)[1]) / 1e9, 1)}
+        from strata_control import hy4_family, hy4_fit, hy4_gguf
+        if hy4_gguf.is_build(model):
+            info = hy4_gguf.BUILDS[model]
+            return {"about": known[model]["about"], "download_gb": hy4_gguf.download_gb(model), "ram_gb": hy4_gguf.ram_need_gb(model),
+                    "arena_gb": info["routed_gib"], "vision": True, "engine": None, "families": (family,), "context_fit": None, "hy4": True, "gguf": True,
+                    "format": "gguf", "label": info["label"],
+                    "footprint_gb": info["shard1_gib"], "engram_gb": round(hy4_gguf.SHARD2_BYTES / 1e9, 1),
+                    "offered": True}
         b = hy4_fit.BUILDS[model]
-        return {"about": d["models"][model]["about"], "download_gb": round(b["file_gb"] + hy4_fit.ENGRAM_GB + hy4_fit.VISION_GB, 1), "ram_gb": d["models"][model]["ram_gb"],
+        legacy_offered = bool(hy4_family.sources()) or os.environ.get("STRATA_HY4_SHOW") == "1"
+        return {"about": known[model]["about"], "download_gb": round(b["file_gb"] + hy4_fit.ENGRAM_GB + hy4_fit.VISION_GB, 1), "ram_gb": known[model]["ram_gb"],
                 "arena_gb": b["bodies_gb"], "vision": True, "engine": None, "families": (family,), "context_fit": None, "hy4": True,
-                "footprint_gb": b["footprint_gb"], "engram_gb": hy4_fit.ENGRAM_GB}
+                "format": "strata", "footprint_gb": b["footprint_gb"], "engram_gb": hy4_fit.ENGRAM_GB,
+                "offered": legacy_offered}
 
     def inkling_old_file(self, tag: str, model: str) -> bool:
         """The installed run config of Inkling-2-Mini `model` runs a file an older Strata wrote and a newer one exists (SQ-20: the 0.2.22 file, SQv2-20 is out)."""
@@ -1109,8 +1337,14 @@ class Strata:
             return self.inkling_size(family, model)
         if not d and family in (getattr(self.setup_module(), "LING32_FAMILIES", None) or {}):
             return self.ling32_size(family, model)
+        if not d and family in (getattr(self.setup_module(), "NEMOCHONK_FAMILIES", None) or {}):
+            return self.nemochonk_size(family, model)
         if not d and family in (getattr(self.setup_module(), "QWEN4_FAMILIES", None) or {}):
             return self.qwen4_size(family, model)
+        if not d and family in (getattr(self.setup_module(), "GLIMMER_FAMILIES", None) or {}):
+            return self.glimmer_size(family, model)
+        if not d and family in (getattr(self.setup_module(), "DSV41_FAMILIES", None) or {}):
+            return self.dsv41_size(family, model)
         if not d or model not in d["models"]:
             return None
         size_gb = d["sha256"][d["file"].format(q=model)][0] / 1e9
@@ -1134,12 +1368,16 @@ class Strata:
                or (getattr(self.setup_module(), "HY4_FAMILIES", None) or {}).get(family)
                or (getattr(self.setup_module(), "INKLING_FAMILIES", None) or {}).get(family)
                or (getattr(self.setup_module(), "LING32_FAMILIES", None) or {}).get(family)
-               or (getattr(self.setup_module(), "QWEN4_FAMILIES", None) or {}).get(family))
+               or (getattr(self.setup_module(), "NEMOCHONK_FAMILIES", None) or {}).get(family)
+               or (getattr(self.setup_module(), "QWEN4_FAMILIES", None) or {}).get(family)
+               or (getattr(self.setup_module(), "GLIMMER_FAMILIES", None) or {}).get(family)
+               or (getattr(self.setup_module(), "DSV41_FAMILIES", None) or {}).get(family))
         if own:
             out = list(own["models"])
-            if own.get("legacy_models"):                # Inkling-2-Mini: a quant that is no longer offered stays in the list while it is installed (never deleted, never recommended)
+            if own.get("legacy_models"):                # Inkling-2-Mini & legacy Hy4.0 .strata: no longer offered publicly, kept discoverable while installed or present locally on disk
                 have = {c.stem[len("strata-"):] for c in self.configs()}
-                out += [m for m in own["legacy_models"] if (own.get("tag", "") + m).lower() in have]
+                hy4_local = family == "hy4-flash" and self.hy4_visible()
+                out += [m for m in own["legacy_models"] if (own.get("tag", "") + m).lower() in have or hy4_local]
             return out
         return sorted((m for m in models if family in models[m].get("families", ("qwen", "swift"))),
                       key=lambda m: bool(models[m].get("experimental")))
@@ -1181,6 +1419,8 @@ class Strata:
         env_models = (os.environ.get("STRATA_MODELS_DIR") or "").strip()
         if env_models:
             add(Path(env_models))
+            add(Path(env_models) / "models")        # the app hands the models folder to setup as the data folder: setup then writes <models folder>/models/<family> (QA0234 QA34-WIN-01, the reverse case)
+            add(Path(env_models) / "Models")
         data = self.data_dir()
         add(data / "models")
         add(data / "Models")
@@ -1188,11 +1428,11 @@ class Strata:
             add(data)
         return out
 
-    def _local_build_status(self, S, family: str, model: str, d: dict, fd: dict) -> tuple[bool, float | None]:
+    def _local_build_found(self, S, family: str, model: str, d: dict, fd: dict, bases=None) -> "tuple[Path | None, float | None]":
         """(files_on_disk, remaining_download_gb) when a build's primary file(s) already sit in the models folder without a run config yet."""
         if d.get("inkling"):
             from strata_control import inkling_family
-            for base in self._candidate_models_dirs():
+            for base in (bases if bases is not None else self._candidate_models_dirs()):
                 folder = base / inkling_family.FAMILY
                 if not folder.is_dir():
                     continue
@@ -1214,38 +1454,59 @@ class Strata:
                     rem_bytes += inkling_family.size_of(inkling_family.VISION_FILE) or 0
                 if not has_dflash2:
                     rem_bytes += inkling_family.size_of(inkling_family.DFLASH2_FILE) or 0
-                return True, round(rem_bytes / 1e9, 1)
-            return False, None
+                return base, round(rem_bytes / 1e9, 1)
+            return None, None
         if d.get("hy4") and d.get("gguf"):               # AngelSlim's GGUF build: both shards in <models>/hy4-flash
             from strata_control import hy4_gguf
-            for base in self._candidate_models_dirs():
+            for base in (bases if bases is not None else self._candidate_models_dirs()):
                 folder = base / hy4_gguf.FAMILY
                 if not folder.is_dir():
                     continue
                 have = hy4_gguf.local_files(folder, model)
                 if hy4_gguf.first_shard_name(model) in have:
                     rem = sum((hy4_gguf.size_of(n) or 0) for n in hy4_gguf.files_of(model, True) if n not in have)
-                    return True, round(rem / 1e9, 1)
-            return False, None
+                    return base, round(rem / 1e9, 1)
+            return None, None
         if d.get("hy4"):
             from strata_control import hy4_family
-            for base in self._candidate_models_dirs():
+            for base in (bases if bases is not None else self._candidate_models_dirs()):
                 folder = base / hy4_family.FAMILY
                 if not folder.is_dir():
                     continue
                 have = hy4_family.local_files(folder)
                 if hy4_family.build_file(model) in have:
                     rem = sum((hy4_family.size_of(n) or 0) for n in hy4_family.files_of(model, True) if n not in have)
-                    return True, round(rem / 1e9, 1)
-            return False, None
-        for base in self._candidate_models_dirs():
+                    return base, round(rem / 1e9, 1)
+            return None, None
+        for base in (bases if bases is not None else self._candidate_models_dirs()):
             if not base.is_dir():
                 continue
             no_vis = files_here(S, family, model, base, vision=False)
             if no_vis and no_vis.get("complete"):
                 with_vis = files_here(S, family, model, base, vision=True, backend=getattr(self, "_q4_row_backend", None))
-                return True, (with_vis.get("left_gb") if with_vis else 0.0)
-        return False, None
+                return base, (with_vis.get("left_gb") if with_vis else 0.0)
+        return None, None
+
+    def _local_build_status(self, S, family: str, model: str, d: dict, fd: dict) -> tuple[bool, float | None]:
+        """(files_on_disk, remaining_download_gb): see _local_build_found."""
+        base, rem = self._local_build_found(S, family, model, d, fd)
+        return base is not None, rem
+
+    def models_base(self, S, family: str, model: str, d: dict, fd: dict, target) -> "Path | None":
+        """See models_base_found."""
+        return self.models_base_found(S, family, model, d, fd, target)[0]
+
+    def models_base_found(self, S, family: str, model: str, d: dict, fd: dict, target) -> "tuple[Path | None, float | None]":
+        """The models folder an install of this build must use instead of <target>/models, or None when <target>/models is the one: the folder that already holds the build's files when it is not
+        <target>/models (or Models). The Models page finds files in the models folder the app was told (STRATA_MODELS_DIR, a folder chosen in Settings: `_candidate_models_dirs`), while setup writes
+        <data>/models/<family>: a card that said "Model files on disk" then fetched the whole model again into <models folder>/models/... (QA0234, QA-WIN-NV; every family, 0.2.33 too).
+        The ONE rule for Qwen4, Flash-Next and the other GGUF sizes, Hy4-Flash, Ling and Inkling: setup takes the folder as --models-dir."""
+        own = {norm(Path(target) / "models"), norm(Path(target) / "Models")}
+        here, _rem = self._local_build_found(S, family, model, d, fd, bases=[Path(target) / "models", Path(target) / "Models"])      # is it already in <target>/models?
+        if here is not None:
+            return None, None
+        base, rem = self._local_build_found(S, family, model, d, fd)
+        return (Path(base), rem) if base is not None and norm(base) not in own else (None, None)
 
     def allowed_roots(self) -> list[Path]:
         return [norm(self.root), norm(self.data_dir())]
@@ -1312,7 +1573,7 @@ class Strata:
             from strata_control import models as control_models
             flags = control_models.context_flags(cfg.get("arch"))
         except Exception:                               # noqa: BLE001
-            flags = ("--context",) if cfg.get("arch") == "hy4-flash" else ("--ctx",) if cfg.get("arch") in ("ling32", "qwen4exp_q4_lite") else ()
+            flags = ("--context",) if cfg.get("arch") == "hy4-flash" else ("--ctx",) if cfg.get("arch") in ("ling32", "qwen4exp_q4_lite") else ("--ctx", "--max-context") if cfg.get("arch") == "nemochonk" else ()
         for flag in flags:
             word = val(flag)
             if word is not None:
@@ -1399,9 +1660,9 @@ class Strata:
             return {}
 
     # ---- what a model owns on disk (Delete, and the per-model disk usage in Storage)
-    FILE_FLAGS = ("--native", "--ple-gguf", "--embd-gguf", "--native-dense-gguf", "--model", "--vision", "--loop-adapter", "--loop-file")      # (a .strata build names its model with --model, its picture reader after --vision, its Loop file after --loop-adapter / --loop-file; a bare --vision names nothing)
+    FILE_FLAGS = ("--native", "--ple-gguf", "--embd-gguf", "--native-dense-gguf", "--model", "--vision", "--loop-adapter", "--loop-file", "--dmtp5", "--tokenizer")      # (a .strata build names its model with --model, its picture reader after --vision, its Loop file after --loop-adapter / --loop-file; a bare --vision names nothing)
     DIR_FLAGS = ("--pack", "--mtp")
-    CONFIG_PATH_KEYS = ("qwen4_mtp", "qwen4_loop", "ling32_mtp")      # a file or folder a run config names in a key of its own (the draft layer and the Loop of a Qwen4 build, Ling's draft layer): part of the model's files too
+    CONFIG_PATH_KEYS = ("qwen4_mtp", "qwen4_loop", "ling32_mtp", "nemochonk_dmtp5", "nemochonk_vision")      # a file or folder a run config names in a key of its own (the draft layer and the Loop of a Qwen4 build, Ling's draft layer): part of the model's files too
 
     def model_paths(self, cfg: dict) -> tuple[list, list]:
         """(the GGUF files, the folders) a run config names: --native/--ple-gguf/... and --pack/--mtp, plus any other .gguf."""
@@ -1736,6 +1997,15 @@ class Strata:
             hw["ram_gb"] = round(S.ram_gb(), 1) if S else round(own_ram_gb(), 1)
         except Exception:                               # noqa: BLE001
             hw["ram_gb"] = round(own_ram_gb(), 1)
+        try:
+            avail = S.ram_free_gb() if (S and hasattr(S, "ram_free_gb")) else None
+            if avail is None:
+                from strata_control import split_engine
+                _tot, avail = split_engine.ram_gib()
+            if avail and float(avail) > 0:
+                hw["ram_available_gb"] = round(float(avail), 1)
+        except Exception:                               # noqa: BLE001
+            pass
         if S and WIN:
             try:
                 hw["page_file_gb"] = round(S.page_file_gb(), 1)
@@ -1996,7 +2266,9 @@ class Strata:
                     on_disk, rem_gb = (False, None) if tag in have else self._local_build_status(S, f, m, d, fd)
                     sizes.append({"model": m, "about": d["about"], "download_gb": d["download_gb"],
                                   **({"hy4": hy4} if hy4 else {}),
-                                  **({"format": "gguf", "gpu_vendor": "nvidia", "label": hy4_gguf.BUILDS[m]["label"]} if is_gguf else {}),
+                                  **({"format": d["format"]} if d.get("format") else {}),
+                                  **({"label": hy4_gguf.BUILDS[m]["label"]} if is_gguf else {}),
+                                  **({"offered": False} if d.get("offered") is False else {}),
                                   **({"files_on_disk": True, "remaining_download_gb": rem_gb} if on_disk else {}),
                                   "experimental": False, "images": True,
                                   "ram_needed_gb": d["ram_gb"], "experts_gb": d.get("arena_gb"), "mem_total": False,
@@ -2005,6 +2277,29 @@ class Strata:
                 if sizes:
                     out.append({"family": f, "title": fd["title"], "about": fd.get("about"), "experimental": False,
                                 "images": True, "sizes": sizes})
+        if self.nemochonk_visible():                    # Mistral 5 NemoChonk-Nano-95B-A7B on a Mac: one memory pool (strata_control/nemochonk_fit.py), the Metal engine
+            usable = self.engine_gpus(hw) or ([{"vendor": "apple", "unified_gb": ram, "usable": True, "arch": "apple-gpu"}] if ram else [])
+            for f, fd in (getattr(S, "NEMOCHONK_FAMILIES", None) or {}).items():
+                sizes = []
+                for m in self.sizes_of(models, f):
+                    d = self.nemochonk_size(f, m)
+                    if not d:
+                        continue
+                    tag = (fd.get("tag", "") + m).lower()
+                    nemo = self.nemochonk_fit_row(m, ram if ram else None, usable, ram_available_gib=hw.get("ram_available_gb"))
+                    on_disk, rem_gb = (False, None) if tag in have else self._local_build_status(S, f, m, d, fd)
+                    sizes.append({"model": m, "about": d["about"], "download_gb": d["download_gb"],
+                                  **({"offered": False, "offered_note": nemo["backend_words"]} if (nemo and not nemo.get("shipped", True)) else {}),
+                                  **({"nemochonk": nemo} if nemo else {}),
+                                  **({"credit": d["credit"]} if d.get("credit") else {}),
+                                  **({"files_on_disk": True, "remaining_download_gb": rem_gb} if on_disk else {}),
+                                  "experimental": False, "images": False,                   # the frozen Mac engine reads no pictures (nemochonk_family.METAL_NO_PICTURES_WORDS)
+                                  "ram_needed_gb": d["ram_gb"], "experts_gb": d.get("arena_gb"), "mem_total": False,
+                                  "memory_gb": d["footprint_gb"], "fit_gb": d["footprint_gb"],
+                                  "on_this_pc": None if nemo is None else ("may run slower" if nemo["mode"] == "cross_tier_ssd" else "fits"), "installed": tag in have, "id": tag, "gpu_options": None})
+                if sizes:
+                    out.append({"family": f, "title": fd["title"], "about": fd.get("about"), "experimental": False,
+                                "images": False, "sizes": sizes})
         if self.inkling_visible():
             usable = self.engine_gpus(hw) or ([{"unified_gb": ram}] if ram else [])
             for f, fd in (getattr(S, "INKLING_FAMILIES", None) or {}).items():
@@ -2073,6 +2368,55 @@ class Strata:
                                   "ram_needed_gb": d["ram_gb"], "experts_gb": d.get("arena_gb"), "mem_total": False,
                                   "memory_gb": d["footprint_gb"], "fit_gb": d["footprint_gb"],
                                   "on_this_pc": None if q4 is None else self._qwen4_verdict(q4, d["footprint_gb"], ram, self._card_room(usable)), "installed": tag in have, "id": tag, "gpu_options": None})
+                if sizes:
+                    out.append({"family": f, "title": fd["title"], "about": fd.get("about"), "experimental": False,
+                                "images": True, "sizes": sizes})
+        if self.glimmer_visible():
+            usable = self.engine_gpus(hw) or ([{"vendor": "apple", "unified_gb": ram, "usable": True, "arch": "apple-gpu"}] if ram else [])
+            for f, fd in (getattr(S, "GLIMMER_FAMILIES", None) or {}).items():
+                sizes = []
+                for m in self.sizes_of(models, f):
+                    d = self.glimmer_size(f, m)
+                    if not d:
+                        continue
+                    tag = (fd.get("tag", "") + m).lower()
+                    glim = self.glimmer_fit_row(m, ram if ram else None, usable)
+                    on_disk, rem_gb = (False, None) if tag in have else self._local_build_status(S, f, m, d, fd)
+                    sizes.append({"model": m, "about": d["about"], "download_gb": d["download_gb"],
+                                  **({"offered": False, "offered_note": glim["backend_words"]} if (glim and not glim.get("shipped", True)) else {}),
+                                  **({"glimmer": glim} if glim else {}),
+                                  **({"format": "gguf"} if d.get("format") else {}),
+                                  **({"credit": d["credit"]} if d.get("credit") else {}),
+                                  **({"files_on_disk": True, "remaining_download_gb": rem_gb} if on_disk else {}),
+                                  "experimental": False, "images": True,
+                                  "ram_needed_gb": d["ram_gb"], "experts_gb": d.get("arena_gb"), "mem_total": False,
+                                  "memory_gb": d["footprint_gb"], "fit_gb": d["footprint_gb"],
+                                  "on_this_pc": None if glim is None else ("may run slower" if glim["mode"] == "hybrid_cpu_ffn" or not glim["feasible"] else "fits"),
+                                  "installed": tag in have, "id": tag, "gpu_options": None})
+                if sizes:
+                    out.append({"family": f, "title": fd["title"], "about": fd.get("about"), "experimental": False,
+                                "images": True, "sizes": sizes})
+        if self.dsv41_visible():
+            usable = self.engine_gpus(hw) or ([{"vendor": "apple", "unified_gb": ram, "usable": True, "arch": "apple-gpu"}] if ram else [])
+            for f, fd in (getattr(S, "DSV41_FAMILIES", None) or {}).items():
+                sizes = []
+                for m in self.sizes_of(models, f):
+                    d = self.dsv41_size(f, m)
+                    if not d:
+                        continue
+                    tag = (fd.get("tag", "") + m).lower()
+                    ds = self.dsv41_fit_row(m, ram if ram else None, usable)
+                    on_disk, rem_gb = (False, None) if tag in have else self._local_build_status(S, f, m, d, fd)
+                    sizes.append({"model": m, "about": d["about"], "download_gb": d["download_gb"],
+                                  **({"offered": False, "offered_note": ds["backend_words"]} if (ds and not ds.get("shipped", True)) else {}),
+                                  **({"dsv41": ds} if ds else {}),
+                                  **({"format": "gguf"} if d.get("format") else {}),
+                                  **({"files_on_disk": True, "remaining_download_gb": rem_gb} if on_disk else {}),
+                                  "experimental": False, "images": True,
+                                  "ram_needed_gb": d["ram_gb"], "experts_gb": d.get("arena_gb"), "mem_total": False,
+                                  "memory_gb": d["footprint_gb"], "fit_gb": d["footprint_gb"],
+                                  "on_this_pc": None if ds is None else ("may run slower" if ds["mode"] == "ssd_spill" or not ds["feasible"] else "fits"),
+                                  "installed": tag in have, "id": tag, "gpu_options": None})
                 if sizes:
                     out.append({"family": f, "title": fd["title"], "about": fd.get("about"), "experimental": False,
                                 "images": True, "sizes": sizes})
@@ -2215,8 +2559,8 @@ class Strata:
                 own = self.own_size(f, m)
                 d = own or models[m]
                 tag = (fd.get("tag", "") + m).lower()
-                if own and own.get("hy4"):              # Hy4-Flash: the GGUF builds only on an NVIDIA computer (or while installed), the `.strata` builds only with a source or files here
-                    if (own.get("gguf") and not self.hy4_gguf_visible(hw) and tag not in have) or (not own.get("gguf") and not self.hy4_visible()):
+                if own and own.get("hy4"):              # Hy4.1-Flash GGUF runs on all 4 GPU vendors; legacy Hy4.0 .strata stays visible read-only when installed or on disk
+                    if (own.get("gguf") and not self.hy4_gguf_visible(hw) and tag not in have) or (not own.get("gguf") and not self.hy4_visible() and tag not in have):
                         continue
                 # the model's files without the lookup table's file (download size minus the table) against the card's memory plus the RAM: "fits" or "may run slower"
                 # (strata_control/fit_label.py, the owner's one rule)
@@ -2228,8 +2572,22 @@ class Strata:
                 hy4 = None
                 ink = None
                 ling = None
+                nemo = None
                 q4 = None
-                if d.get("qwen4"):                            # Qwen Qwen4-35B-A3B: the build rule and the engine-pick table (strata_control/qwen4_fit.py)
+                glim = None
+                if d.get("dsv41"):                            # DeepSeek-V4.1-Flash-1214 (strata_control/dsv41_fit.py)
+                    memory_gb, fit_gb = d["footprint_gb"], d["footprint_gb"]
+                    ds_row = self.dsv41_fit_row(m, ram, usable)
+                    verdict = None if ds_row is None else ("may run slower" if ds_row["mode"] == "ssd_spill" or not ds_row["feasible"] else "fits")
+                elif d.get("glimmer"):                          # Meta Muse-Glimmer 1.5 30B (strata_control/glimmer_fit.py)
+                    memory_gb, fit_gb = d["footprint_gb"], d["footprint_gb"]
+                    glim = self.glimmer_fit_row(m, ram, usable)
+                    verdict = None if glim is None else ("may run slower" if glim["mode"] == "hybrid_cpu_ffn" or not glim["feasible"] else "fits")
+                elif d.get("nemochonk"):                      # Mistral 5 NemoChonk-Nano-95B-A7B: the engine's own placement arithmetic (strata_control/nemochonk_fit.py)
+                    memory_gb, fit_gb = d["footprint_gb"], d["footprint_gb"]
+                    nemo = self.nemochonk_fit_row(m, ram, usable, ram_available_gib=hw.get("ram_available_gb"))
+                    verdict = None if nemo is None else ("may run slower" if nemo["mode"] == "cross_tier_ssd" or not nemo["feasible"] else "fits")
+                elif d.get("qwen4"):                            # Qwen Qwen4-35B-A3B: the build rule and the engine-pick table (strata_control/qwen4_fit.py)
                     memory_gb, fit_gb = d["footprint_gb"], d["footprint_gb"]
                     q4 = self.qwen4_fit_row(m, ram, usable)
                     verdict = None if q4 is None else self._qwen4_verdict(q4, d["footprint_gb"], ram, card_room)
@@ -2245,15 +2603,22 @@ class Strata:
                     memory_gb, fit_gb = d["footprint_gb"], d["footprint_gb"]
                     ink = self.inkling_fit_row(m, ram, usable)
                     verdict = None if ink is None else ("may run slower" if ink["mode"] == "cross_tier_ssd" else "fits")
-                intel_blocked = any(g.get("vendor") == "intel" for g in usable) and not _intel_route_here(d, m, f)
+                intel_blocked = any(g.get("vendor") == "intel" for g in usable) and not d.get("nemochonk") and not d.get("glimmer") and not (d.get("hy4") and d.get("gguf")) and not _intel_route_here(d, m, f)
+                nemo_blocked = bool(nemo and not nemo.get("shipped", True))          # THE switch (nemochonk_family.SHIPPED_BACKENDS): no NemoChonk engine for this backend in this release
+                glim_blocked = bool(glim and not glim.get("shipped", True))
                 sizes.append({"model": m, "about": d["about"], "download_gb": self.qwen4_download_gb(m, ram, usable, d["download_gb"]) if d.get("qwen4") else d["download_gb"],
+                              **({"offered": False, "offered_note": nemo["backend_words"]} if nemo_blocked else {}),
+                              **({"offered": False, "offered_note": glim["backend_words"]} if glim_blocked else {}),
                               **({"offered": False, "offered_note": "No Intel Arc engine for Windows yet for this model: it runs on Linux; Ling-3.2-Air, Inkling-2-Mini and the Qwen3.8-Flash-Next Coder IQ1_M, IQ2_XS and IQ3_S sizes run on an Arc card on Windows."} if intel_blocked else {}),
                               **({"hy4": hy4} if hy4 else {}),
                               **({"inkling": ink} if ink else {}),
                               **({"ling32": ling} if ling else {}),
+                              **({"nemochonk": nemo} if nemo else {}),
+                              **({"glimmer": glim} if glim else {}),
                               **({"qwen4": q4} if q4 else {}), **self.qwen4_program_row(m, (q4 or {}).get("backend")),
                               **({"format": d["format"]} if d.get("format") else {}),
-                              **({"gpu_vendor": d["gpu_vendor"], "label": d["label"]} if d.get("gpu_vendor") else {}),
+                              **({"label": d["label"]} if d.get("label") else {}),
+                              **({"gpu_vendor": d["gpu_vendor"]} if d.get("gpu_vendor") else {}),
                               **({"offered": False} if d.get("offered") is False else {}),
                               **({"credit": d["credit"]} if d.get("credit") else {}),
                               **({"update_available": True} if (d.get("inkling") and tag in have and self.inkling_old_file(tag, m)) or (d.get("qwen4") and tag in have and self.qwen4_old_file(tag)) else {}),
@@ -2515,6 +2880,24 @@ def expected_files(S, family: str, model: str, models_dir: Path, vision: bool, n
                 return out
             for name in hy4_family.files_of(model, bool(vision)):
                 out.append({"path": str(folder / name), "bytes": hy4_family.size_of(name), "role": "model"})
+            return out
+        if family in (getattr(S, "NEMOCHONK_FAMILIES", None) or {}):    # NemoChonk-Nano-95B-A7B: the pack, the Vision shard when wanted and the DMTP5 shard (never required: a start without it runs plain)
+            from strata_control import nemochonk_family
+            folder = Path(models_dir) / nemochonk_family.FAMILY
+            for name in nemochonk_family.files_of(model, vision=bool(vision), dmtp5=False):
+                out.append({"path": str(folder / name), "bytes": nemochonk_family.size_of(name), "role": "vision" if name == nemochonk_family.VISION_FILE else "model"})
+            return out
+        if family in (getattr(S, "GLIMMER_FAMILIES", None) or {}):      # Meta Muse-Glimmer 1.5 30B: target GGUF + optional mmproj (DFlash-2 is optional)
+            from strata_control import glimmer_family
+            folder = Path(models_dir) / glimmer_family.FAMILY
+            for name in glimmer_family.files_of(model, vision=bool(vision), dflash=False):
+                out.append({"path": str(folder / name), "bytes": glimmer_family.size_of(name), "role": "vision" if name == glimmer_family.MMPROJ_FILE else "model"})
+            return out
+        if family in (getattr(S, "DSV41_FAMILIES", None) or {}):        # DeepSeek-V4.1-Flash-1214: all 5 model shards + Engram IQ4_NL + DSpark-3 + optional mmproj
+            from strata_control import dsv41_family
+            folder = Path(models_dir) / dsv41_family.FAMILY
+            for name in dsv41_family.files_of(model, vision=bool(vision), dspark=True, engram="iq4_nl"):
+                out.append({"path": str(folder / name), "bytes": dsv41_family.size_of(name), "role": "vision" if name == dsv41_family.MMPROJ_FILE else "model"})
             return out
         if family in (getattr(S, "LING32_FAMILIES", None) or {}):       # Ling-3.2-Air: the one file in one folder (the Vision shard only when wanted)
             from strata_control import ling32_family
@@ -3078,7 +3461,7 @@ def tool_defs(models: dict, families: dict, contexts: list) -> list:
                                        "read them (not on a Mac): yes = the best reader for this card (the CPU "
                                        "under 24 GB of VRAM, the GPU from 24 GB, any make), gpu / cpu = that "
                                        "reader, no = text only"},
-             "kv": {"type": "string", "enum": ["int8", "q4_0", "k8v4", "fp16", "fp8", "k8v8"],       # setup.py's --kv choices: the app offers fp16 / fp8 for Qwen4-35B-A3B
+             "kv": {"type": "string", "enum": ["int8", "q4_0", "k8v4", "fp16", "fp8", "k8v8", "bf16", "q8_0", "auto", "q5_0", "q4_1", "nvfp4"],       # setup.py's --kv choices
                     "description": "KV cache precision above 8K context (default int8)"},
              "gpu": {"type": "integer", "minimum": 0, "maximum": 63,
                      "description": "one GPU, as nvidia-smi numbers them (default: the one with the most VRAM)"},
@@ -3107,8 +3490,8 @@ def tool_defs(models: dict, families: dict, contexts: list) -> list:
                                     "computer holds. The kquants builds and GSQ-RCO-IQ3_S: default = their own table (Q8_0, 21.8 GB), bf16 = the full-precision table (41.0 GB); omitted = the saved choice, else default"},
              "loop": {"type": "string", "enum": ["on", "off"],
                       "description": "Qwen4-35B-A3B only: Loop (2 steps) thinks each word twice; slower (about 40% fewer words per second while writing), a little closer to the original model; off by default (its small file is downloaded only when on)"},
-             "effort": {"type": "string", "enum": ["off", "low", "high", "xhigh"],
-                        "description": "Qwen4-35B-A3B only: how much it thinks before it answers (default: off)"},
+             "effort": {"type": "string", "enum": ["off", "low", "medium", "high", "xhigh"],
+                        "description": "Reasoning effort level (Qwen4-35B-A3B, NemoChonk, Muse-Glimmer 1.5)"},
              "custom_label": {"type": "string", "maxLength": 80,
                               "description": "with gguf_dir (one .gguf or .strata file): your own model files (a fine-tune, a merge, another maker's quantization) of a model "
                                              "Strata runs, under a name of your choice; they get their own settings file and the official install of that model is left alone"},
@@ -3466,13 +3849,17 @@ class Tools:
         if family not in families:
             raise ToolError(f"unknown family {family}; the families: {', '.join(families)}")
         sizes = s.sizes_of(models, family)
-        if model not in sizes:
+        if model not in sizes and s.own_size(family, model) is None:
             raise ToolError(f"{families[family]['title']} has no {model}; its sizes: {', '.join(sizes)}")
         md = s.own_size(family, model) or models[model]   # Qwen3.6-35B-A3B: its sizes are not in setup's MODELS
         mac = bool(hw.get("mac"))
         if mac:                                         # a Mac: no card to pick, no KV choice, no RAM mode: unified memory decides
-            if not md.get("hy4") and not md.get("inkling") and not md.get("ling32") and not md.get("qwen4") and rec.get("model") is None and model is not None and s.mac() and hw.get("ram_gb", 0) < s.mac().MIN_STREAM_RAM_GB:
+            if not md.get("hy4") and not md.get("inkling") and not md.get("ling32") and not md.get("nemochonk") and not md.get("qwen4") and not md.get("glimmer") and rec.get("model") is None and model is not None and s.mac() and hw.get("ram_gb", 0) < s.mac().MIN_STREAM_RAM_GB:
                 raise ToolError(f"{model} does not fit this Mac: {rec['why']}")
+            if md.get("glimmer"):
+                from strata_control import glimmer_family
+                if not glimmer_family.backend_shipped("metal", "macos-arm64"):
+                    raise ToolError(f"{families[family]['title']} {model}: {glimmer_family.not_shipped_words('metal')}")
             gpu = gpus = kv = low_ram = None
             if md.get("hy4"):
                 from strata_control import hy4_family
@@ -3480,6 +3867,9 @@ class Tools:
             elif md.get("inkling"):
                 from strata_control import inkling_family, inkling_fit
                 context = context or inkling_fit.default_context(model, None, float(hw.get("ram_gb") or 0.0), True, backend="metal")["context"]   # 128K, or the largest size that fits the unified memory
+            elif md.get("glimmer"):
+                from strata_control import glimmer_family
+                context = context or glimmer_family.DEFAULT_CONTEXT
             else:
                 context = context or (s.mac().recommend_context(hw.get("ram_gb") or 0) if s.mac() else 32768)
         if context is None:
@@ -3491,9 +3881,15 @@ class Tools:
             elif md.get("ling32"):
                 from strata_control import ling32_family
                 context = ling32_family.DEFAULT_CONTEXT
+            elif md.get("nemochonk"):
+                from strata_control import nemochonk_family
+                context = nemochonk_family.DEFAULT_CONTEXT
             elif md.get("qwen4"):
                 from strata_control import qwen4_family
                 context = qwen4_family.DEFAULT_CONTEXT
+            elif md.get("glimmer"):
+                from strata_control import glimmer_family
+                context = glimmer_family.DEFAULT_CONTEXT
             else:
                 context = 131072                          # 128K on every card (owner, 2026-11-01; strata_control/default_context.py)
             own = (getattr(s.setup_module(), "OWN_PATH_FAMILIES", None) or {}).get(family)
@@ -3518,26 +3914,53 @@ class Tools:
             ling_arc = bool(md.get("ling32"))                    # Ling-3.2-Air: its own Intel engine (setup.py routes it before the GGUF route)
             if mac or not any(g.get("vendor") == "intel" for g in hw.get("gpus", [])):
                 raise ToolError("no Intel Arc card Strata can use was found in this computer")
+            if md.get("nemochonk"):                           # no Intel Arc row in 0.2.35 (nemochonk_family.SYCL_LATER_WORDS)
+                from strata_control import nemochonk_family
+                if not nemochonk_family.backend_shipped("sycl"):
+                    raise ToolError(f"{families[family]['title']} {model}: {nemochonk_family.SYCL_LATER_WORDS}")
+            if md.get("glimmer"):
+                from strata_control import glimmer_family
+                if not glimmer_family.backend_shipped("sycl"):
+                    raise ToolError(f"{families[family]['title']} {model}: {glimmer_family.not_shipped_words('sycl')}")
+            if md.get("dsv41"):
+                from strata_control import dsv41_family
+                if not dsv41_family.engine_offered("sycl", s.nemochonk_feed()):
+                    raise ToolError(f"{families[family]['title']} {model}: {dsv41_family.not_shipped_words('sycl')}")
             if not intel_app.route_here(intel_app.family_kind(md), model=model, family=family):
                 raise ToolError(f"{families[family]['title']} {model} has no Intel Arc engine for Windows yet (it runs on Linux); Qwen4-35B-A3B, Ling-3.2-Air, Inkling-2-Mini and the Qwen3.8-Flash-Next Coder IQ1_M, IQ2_XS and IQ3_S sizes run on an Arc card on Windows")
             if not ling_arc and not intel_app.can_set_up(family, families[family]):
                 raise ToolError(f"{families[family]['title']} {model} can't be set up for an Intel Arc card yet; "
                                 "the Qwen4-35B-A3B, Qwen3.8-Flash-Next, Swift, Coder, Gyro, Unsloth, Hy4-Flash and Inkling-2-Mini sizes can")
             backend = "sycl"
-            if not md.get("hy4") and not md.get("inkling") and not md.get("ling32") and not md.get("qwen4"):
+            if not md.get("hy4") and not md.get("inkling") and not md.get("ling32") and not md.get("nemochonk") and not md.get("qwen4") and not md.get("glimmer") and not md.get("dsv41"):
                 vision = "no"                  # pictures stay off on an Arc for GGUF families (strata_cli/launch/adopt.py)
                 if not gguf_dir and not intel_app.model_files_in(have_dir, family, families[family]) and not intel_app.can_download(family, model, families[family]):
                     raise ToolError(intel_app.NO_DOWNLOAD)
-        if md.get("hy4") and md.get("gguf"):                    # AngelSlim's GGUF build: both shards and the picture reader in <models>/hy4-flash; a folder of the person's own files downloads nothing
+        if md.get("hy4") and md.get("gguf"):                    # AngelSlim Hy4.1-Flash GGUF: deduplicated Shard 2 + Shard 1 + companions in <models>/hy4-flash
             from strata_control import hy4_gguf
             hy4_dir = next((d / hy4_gguf.FAMILY for d in (target / "models", target / "Models") if (d / hy4_gguf.FAMILY).is_dir()), target / "models" / hy4_gguf.FAMILY)
-            have_files = hy4_gguf.local_files(hy4_dir)
-            md = {**md, "download_gb": 0.0 if gguf_dir else round(sum(hy4_gguf.size_of(n) / 1e9 for n in hy4_gguf.files_of(model, vision != "no") if n not in have_files), 1)}
+            have_files = hy4_gguf.local_files(hy4_dir, model)
+            dfly_req = drafter not in ("off", "mtp") and mtp != "off"
+            md = {**md, "download_gb": 0.0 if gguf_dir else round(sum((hy4_gguf.size_of(n) or 0) / 1e9 for n in hy4_gguf.files_of(model, vision != "no", dfly=dfly_req) if n not in have_files), 1)}
         elif md.get("hy4"):                                     # Hy4-Flash: the files are in <models>/hy4-flash (the build, the shared Engram shard); the disk need is what is not there yet
             from strata_control import hy4_family
             hy4_dir = next((d / hy4_family.FAMILY for d in (target / "models", target / "Models") if (d / hy4_family.FAMILY).is_dir()), target / "models" / hy4_family.FAMILY)
             have_files = hy4_family.local_files(hy4_dir)
             md = {**md, "download_gb": round(sum(hy4_family.size_of(n) / 1e9 for n in hy4_family.files_of(model, vision != "no") if n not in have_files), 1)}
+        elif md.get("glimmer"):
+            from strata_control import glimmer_family
+            if gguf_dir:
+                md = {**md, "download_gb": 0.0}
+            else:
+                have_files = glimmer_family.local_files(target / "models" / glimmer_family.FAMILY)
+                md = {**md, "download_gb": round(sum((glimmer_family.size_of(n) or 0) / 1e9 for n in glimmer_family.files_of(model, vision != "no", mtp != "off") if n not in have_files), 1)}
+        elif md.get("nemochonk"):                               # NemoChonk-Nano-95B-A7B: the files in <models>/nemochonk-nano-95b-a7b (the pack, Vision, DMTP5, tokenizer/); the disk need is what is not there yet
+            from strata_control import nemochonk_family
+            if gguf_dir:
+                md = {**md, "download_gb": 0.0}
+            else:
+                have_files = nemochonk_family.local_files(target / "models" / nemochonk_family.FAMILY)
+                md = {**md, "download_gb": round(sum(nemochonk_family.size_of(n) / 1e9 for n in nemochonk_family.files_of(model, vision != "no", mtp == "on") if n not in have_files), 1)}
         elif md.get("ling32"):                                  # Ling-3.2-Air: the one file in <models>/ling-3.2-air; the disk need is what is not there yet
             from strata_control import ling32_family
             if gguf_dir:
@@ -3564,16 +3987,27 @@ class Tools:
                 ink_dir = next((d / inkling_family.FAMILY for d in (target / "models", target / "Models") if (d / inkling_family.FAMILY).is_dir()), target / "models" / inkling_family.FAMILY)
                 have_files = inkling_family.local_files(ink_dir)
                 md = {**md, "download_gb": round(sum(inkling_family.size_of(n) / 1e9 for n in inkling_family.files_of(model, vision != "no", drafter=True) if n not in have_files), 1)}
+        # the models folder that already holds this build's files when it is not <data>/models: setup takes it as --models-dir, so nothing is fetched twice (every family: one rule, `models_base`)
+        found_base, found_rem = (None, None)
+        if not gguf_dir:
+            if md.get("qwen4"):
+                found_base = s.qwen4_models_base(target)
+            else:
+                found_base, found_rem = s.models_base_found(s.setup_module(), family, model, md, families[family], target)
+                if found_base is not None and found_rem is not None:
+                    md = {**md, "download_gb": found_rem if vision != "no" else 0.0}      # (found_rem counts the picture reader the files are missing; with pictures off nothing is left)
+        qwen4_base = found_base
         partly = (have_dir.is_dir() and any(have_dir.glob("*.gguf*"))) or bool(gguf_dir) \
             or (ready_dir is not None and ready_dir.is_dir() and any(ready_dir.glob("*.gguf*")))   # a local folder: nothing to download
-        repack_gb = 0 if (md.get("hy4") or md.get("inkling") or md.get("ling32") or md.get("qwen4")) else (s.mac().repacked_gb(model) if mac and s.mac() else 0)
-        vision_extra = 0 if (md.get("hy4") or md.get("inkling") or md.get("ling32") or md.get("qwen4")) else (1 if vision in ("yes", "gpu", "cpu") else 0)
+        repack_gb = 0 if (md.get("hy4") or md.get("inkling") or md.get("ling32") or md.get("nemochonk") or md.get("qwen4") or md.get("glimmer")) else (s.mac().repacked_gb(model) if mac and s.mac() else 0)
+        vision_extra = 0 if (md.get("hy4") or md.get("inkling") or md.get("ling32") or md.get("nemochonk") or md.get("qwen4") or md.get("glimmer")) else (1 if vision in ("yes", "gpu", "cpu") else 0)
         need = (8 if partly else md["download_gb"] + 8) + vision_extra + repack_gb       # a Mac repacks Unsloth's shards into one file for the GPU (mac_fit.repacked_gb)
         free = s.disk_free(target)
         short = None
         if free is not None and free < need:
+            example = "D:\\Strata-data" if WIN else "/mnt/big/Strata-data"      # a path of this OS (QA34-MAC-01: a Mac was told D:\Strata-data)
             short = (f"not enough free disk space for {model}: about {need:.0f} GB needed at {target}, "
-                     f"{free:.0f} GB free; free some space or choose data_dir on a bigger drive (e.g. D:\\Strata-data)")
+                     f"{free:.0f} GB free; free some space or choose data_dir on a bigger drive (e.g. {example})")
         args = ["--yes", "--no-start", "--family", family, "--model", model]
         if not (md.get("gguf") and not context_asked):          # a Hy4-Flash GGUF build with no context asked for: the engine's own fit picks 128K or the largest step the card holds
             args += ["--context", str(context)]
@@ -3582,8 +4016,9 @@ class Tools:
             args += ["--experimental-speed-projection", "off"]
         own = bool(s.own_families().get(family))
         for flag, v in (("--kv", kv), ("--gpu", gpu), ("--gpus", gpus), ("--low-ram", low_ram), ("--port", port),
-                        ("--data-dir", str(target) if data_dir else None)):
-            if own and flag in ("--kv", "--low-ram") and not (md.get("gguf") and flag == "--kv"):      # Flash-Next settings: Qwen3.6's engine path does not use them (setup would warn)
+                        ("--data-dir", str(target) if data_dir else None),
+                        ("--models-dir", str(qwen4_base) if qwen4_base else None)):
+            if own and flag in ("--kv", "--low-ram") and not ((md.get("gguf") or md.get("glimmer")) and flag == "--kv"):      # Flash-Next settings: Qwen3.6's engine path does not use them (setup would warn)
                 continue
             if v is not None:
                 args += [flag, str(v)]
@@ -3619,12 +4054,18 @@ class Tools:
                 raise ToolError("custom_label is for Qwen3.8-Flash-Next, Qwen3.6-35B-A3B, HY-4 Flash and Inkling-2-Mini model files")
         if backend in ("cuda", "hip", "sycl"):
             args += ["--backend", backend]
-        if drafter in ("mtp", "dflash2") and backend != "sycl" and (not md.get("hy4") or md.get("gguf")) and not md.get("inkling") and not md.get("ling32") and not md.get("qwen4"):
+        if drafter in ("mtp", "dflash2") and backend != "sycl" and (not md.get("hy4") or md.get("gguf")) and not md.get("inkling") and not md.get("ling32") and not md.get("nemochonk") and not md.get("qwen4") and not md.get("glimmer"):
             args += ["--drafter", drafter]
-        if mtp in ("on", "off") and (not md.get("hy4") or md.get("gguf")) and not md.get("inkling"):      # Ling-3.2-Air too: its --mtp on|off is the MTP sidecar (setup.py ling32_mtp_choice)
+        if mtp in ("on", "off") and (not md.get("hy4") or md.get("gguf")) and not md.get("inkling"):      # Ling-3.2-Air, NemoChonk & Glimmer too: --mtp on|off controls the draft sidecar
             args += ["--mtp", mtp]
         if tier in ("A", "B", "C") and md.get("ling32"):
             args += ["--tier", tier]
+        if tier in ("A", "B", "C") and md.get("nemochonk"):
+            args += ["--tier", tier]
+        if md.get("nemochonk") and effort in ("off", "low", "high", "xhigh"):      # NemoChonk-Nano-95B-A7B: the model card's reasoning levels (setup.py --effort; off = none)
+            args += ["--effort", effort]
+        if md.get("glimmer") and effort in ("low", "medium", "high", "xhigh"):     # Meta Muse-Glimmer 1.5: 4 reasoning effort levels (default xhigh)
+            args += ["--effort", effort]
         if md.get("qwen4"):                                     # Qwen4-35B-A3B: the PLE table and the thinking effort are its own settings (setup.py --ple, --effort)
             if ple in ("q4", "q8") and not md.get("format") == "gguf":
                 args += ["--ple", ple]
@@ -3641,10 +4082,25 @@ class Tools:
             fit = fit_label.label(fit_label.files_gb(family, model, md), ram, fit_label.card_room_gb(s.engine_gpus(hw)))
             if md.get("hy4"):
                 row = s.hy4_fit_row(model, ram, s.engine_gpus(hw))
-                fit = None if row is None else ("may run slower" if row["mode"] == "cross_tier_ssd" else "fits")
+                fit = None if row is None else ("may run slower" if (row["mode"] == "cross_tier_ssd" or (row.get("fit") or {}).get("level") == "tight") else "fits")
             elif md.get("ling32"):
                 row = s.ling32_fit_row(model, ram, s.engine_gpus(hw), context, vision != "no")
                 fit = None if row is None else ("may run slower" if row["mode"] == "cross_tier_ssd" else "fits")
+            elif md.get("nemochonk"):
+                row = s.nemochonk_fit_row(model, ram, s.engine_gpus(hw), context, vision != "no", ram_available_gib=hw.get("ram_available_gb"))
+                if row is not None and not row.get("shipped", True):
+                    raise ToolError(row["backend_words"])
+                fit = None if row is None else ("may run slower" if row["mode"] == "cross_tier_ssd" or not row["feasible"] else "fits")
+            elif md.get("glimmer"):
+                row = s.glimmer_fit_row(model, ram, s.engine_gpus(hw), context, vision != "no", kv)
+                if row is not None and not row.get("shipped", True):
+                    raise ToolError(row["backend_words"])
+                fit = None if row is None else ("may run slower" if row["mode"] == "hybrid_cpu_ffn" or not row["feasible"] else "fits")
+            elif md.get("dsv41"):
+                row = s.dsv41_fit_row(model, ram, s.engine_gpus(hw), context, vision != "no")
+                if row is not None and not row.get("shipped", True):
+                    raise ToolError(row["backend_words"])
+                fit = None if row is None else ("may run slower" if row["mode"] == "ssd_spill" or not row["feasible"] else "fits")
             elif md.get("qwen4"):
                 row = s.qwen4_fit_row(model, ram, s.engine_gpus(hw), context, vision != "no", loop == "on", kv)
                 fit = None if row is None else ("fits" if row["mode"] in ("resident", "unified") else "may run slower")
@@ -3658,8 +4114,9 @@ class Tools:
                 here = files_here(s.setup_module(), family, model, target / "models", vision in ("yes", "gpu", "cpu"), backend=s.qwen4_backend(s.engine_gpus(hw)) if md.get("qwen4") else None)
             except Exception:                           # noqa: BLE001 - a hint for the page: never break the plan
                 here = None
+        download_gb = 0.0 if gguf_dir and family == "qwen36" else md["download_gb"]
         plan = {"title": f"{families[family]['title']} {model}", "family": family, "model": model,
-                "context": context, "images": vision or "no", "download_gb": md["download_gb"], "install_names": md.get("qwen4_names"), "ple": ple,
+                "context": context, "images": vision or "no", "download_gb": download_gb, "install_names": md.get("qwen4_names"), "ple": ple,
                 "qwen4_backend": s.qwen4_backend(s.engine_gpus(hw)) if md.get("qwen4") else None,
                 "partly_downloaded": partly, "files_complete": here["complete"] if here else None,
                 "download_left_gb": here["left_gb"] if here else None, "ram": fit, "data_folder": str(target), "model_folder": str(have_dir),

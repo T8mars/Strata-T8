@@ -206,6 +206,8 @@ function render(current) {
   $('network-key-status').textContent = current.network?.api_key_configured ? '已有密钥；页面不回显。留空保留，填写新值则替换。' : '尚未设置密钥。局域网模式必须先设置。';
   for (const id of ["model-path", "browse", "check", "scan", "port", "context", "backend", "vision", "native-video", "deepseek-speed", "save"]) $(id).disabled = blocked;
   for (const id of ['runtime-lane', 'q4-mtp', 'q4-loop', 'shape-archive', 'browse-deepseek']) if ($(id)) $(id).disabled = blocked;
+  if ($('glimmer-draft')) $('glimmer-draft').disabled = blocked || $('glimmer-draft').dataset?.missing === '1';
+  if ($('comfy-port')) $('comfy-port').disabled = blocked || $('glimmer-comfy').hidden;
   syncVisionControls();
   for (const id of ["download-path", "download-consent", "prepare"]) $(id).disabled = blocked || current.running;
   for (const cls of ['.candidate-select', '.candidate-turbo'])
@@ -574,7 +576,8 @@ function applyModelCapabilities(model) {
   const changed = previousModelId && previousModelId !== modelId;
   const firstPick = !previousModelId && !state?.model;
   const ds = model.family === 'deepseek41';
-  const limit = ds ? model.context_limit || 131072 : 131072;
+  const comfy = model.glimmer === 'comfy';
+  const limit = ds ? model.context_limit || 131072 : (comfy ? 32768 : 131072);
   $('context').max = String(limit);
   const help = $('context-help');
   if (help) help.textContent = (ds
@@ -632,6 +635,27 @@ function applyModelCapabilities(model) {
     $('vision').value = saved.vision;
     $('native-video').checked = saved.native; $('backend').value = saved.backend;
   }
+  if ($('glimmer-options')) {
+    $('glimmer-options').hidden = !model.glimmer;
+    $('glimmer-comfy').hidden = !comfy;
+    $('comfy-port').disabled = !comfy;
+    if (model.glimmer) {
+      if (help) help.textContent = comfy ? '本地桥接默认预算 4096，按 UTF-8 字节保守估算输入，不是模型最大长度。' : '默认 4096，长上下文需要更多内存。';
+      $('glimmer-note').textContent = comfy
+        ? '单文件 · 仅文本。先在本机 ComfyUI 的 text_encoders 注册所选文件。勾选 DFlash 仅表示请求内置草稿，外部队列无法确认是否执行，也不保证更快。结果生成完一次返回。停止等待不会中断共享队列中已执行的任务。'
+        : '独立 GGUF · 使用专用引擎。图片需同源 mmproj-Q8_0，视频仅抽帧；' + (model.draft_available ? '已检测到草稿。' : '可选草稿 dflash Q4_K_M 未安装。');
+      $('glimmer-draft').dataset.missing = model.draft_available ? '0' : '1';
+      $('glimmer-draft').disabled = !model.draft_available;
+      if (!previousModelId || changed) {
+        const saved = state?.model?.path === model.path ? state.defaults : null;
+        $('glimmer-draft').checked = !!model.draft_available && saved?.glimmer_draft === 'on';
+        $('comfy-port').value = String(saved?.comfy_port || 8188);
+        if (editedContextPath !== model.path) $('context').value = String(saved?.context || 4096);
+        $('vision').value = model.vision_available && saved?.vision === 'cpu' ? 'cpu' : 'no';
+        $('backend').value = comfy ? 'auto' : saved?.backend || 'auto';
+      }
+    }
+  }
   if ($('q4-sidecars')) $('q4-sidecars').hidden = model.family !== 'qwen4-35b-a3b' || model.qwen4_sidecars === false;
   shapeSelected = !!model.shape_engine;
   const wasQ4Temporal = q4Temporal;
@@ -674,7 +698,7 @@ function applyModelCapabilities(model) {
   const standard = regular && $('runtime-lane')?.value === 'standard';
   if (standard) $('native-video').checked = false;
   if ($('runtime-lane-field')) $('runtime-lane-field').hidden = !regular;
-  if ($('shape-install')) $('shape-install').hidden = !shapeSelected && !(regular && $('runtime-lane')?.value === 'standard');
+  if ($('shape-install')) $('shape-install').hidden = comfy || !shapeSelected && !(regular && $('runtime-lane')?.value === 'standard');
   if (shapeSelected) {
     if (!q4Temporal) $('native-video').checked = false;
     if ($('vision').value === 'gpu') $('vision').value = model.vision_available ? 'cpu' : 'no';
@@ -729,6 +753,10 @@ async function importSelectedModel() {
     const checked = await api('/api/check', {path:$('model-path').value.trim()});
     applyModelCapabilities(checked.model);
     const payload = {path: checked.model.path, port: Number($("port").value), context: Number($("context").value), vision: $("vision").value, backend: $("backend").value, native_video: $("native-video").checked};
+    if (checked.model.glimmer) {
+      payload.glimmer_draft = $('glimmer-draft').checked ? 'on' : 'off';
+      if (checked.model.glimmer === 'comfy') payload.comfy_port = Number($('comfy-port').value);
+    }
     if (checked.model.family === 'qwen4-35b-a3b' && checked.model.qwen4_sidecars !== false) {
       payload.qwen4_mtp = $('q4-mtp').checked ? 'on' : 'off';
       payload.qwen4_loop = $('q4-loop').checked ? 'on' : 'off';

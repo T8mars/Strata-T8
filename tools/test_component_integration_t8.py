@@ -35,6 +35,28 @@ class Adapter(unittest.TestCase):
             marker.write_text(json.dumps(dict(input=sha[:-1]+'b',outputs={'x':1})))
             self.assertIsNone(launch.saved_qwen4_cache(data,model,old))
 
+    def test_published_q3_and_previous_cache_are_bound_to_exact_hash(self):
+        rows = {r['model_name']:r for r in models.definitions()}
+        for build, first, prior in [('q3_k_xxs','34b840dd43e0','a14506ffd049'),
+                                    ('q3_k','9dfb9b4696d4','a1c3c47b3c37')]:
+            model = rows['qwen4-35b-a3b-gsq-rco-'+build]
+            current, previous = model['files'][0], model['previous_primary']
+            self.assertEqual(current['sha256'][:12], first)
+            self.assertEqual(previous['sha256'][:12], prior)
+            self.assertEqual(dict(current, sha256=previous['sha256']), previous)
+            with tempfile.TemporaryDirectory() as tmp, mock.patch.dict('os.environ', {'STRATA_T8_MODEL_CACHE':''}):
+                root=Path(tmp).resolve()
+                sha=previous['sha256']
+                cache=root/'external'/('qwen4-'+sha[:16])
+                tok=cache/'pack'/'tokenizer'
+                tok.mkdir(parents=True)
+                old=dict(t8_shape='q4_lite',model_name=model['model_name'],tokenizer=str(tok))
+                marker=cache/'prepared.json'
+                for identity, expected in [(sha,cache.parent), (current['sha256'],None),
+                                           (sha[:16]+'f'*48,None), ([],None)]:
+                    marker.write_text(json.dumps(dict(input=identity,outputs={'a':1})), encoding='utf-8')
+                    self.assertEqual(launch.saved_qwen4_cache(root/'models',model,old), expected)
+
     def test_sqv1_stale_config_never_starts_the_wrong_server(self):
         cfg = {'args':['--vision','--qwen4-video'],'vision':{'qwen4_temporal':True},'t8_runtime':launch.RUNTIME}
         self.assertEqual(launch.server_entry(ROOT,cfg), ROOT/'tools/portable_modern_server.py')
@@ -205,10 +227,10 @@ for move, glob in [(True,False), (False,True)]:
 
     def test_every_offered_model_imports_and_rejects_incomplete_files(self):
         rows=models.definitions()
-        self.assertEqual(len(rows),46)
+        self.assertEqual(len(rows),70)
         self.assertEqual(len({r['entry'].casefold() for r in rows}),len(rows))
         self.assertEqual(sum(r.get('gguf_layout')=='single-file-ple' for r in rows),4)
-        self.assertEqual({r['family'] for r in rows},{'qwen4-35b-a3b','hy4-flash','inkling-2-mini','ling-3.2-air','ornith','qwen36'})
+        self.assertEqual({r['family'] for r in rows},{'qwen4-35b-a3b','hy4-flash','inkling-2-mini','ling-3.2-air','ornith','qwen36','glimmer'})
         for real in rows:
             with self.subTest(family=real['family'], variant=real['model']), tempfile.TemporaryDirectory() as temp:
                 folder=Path(temp)
@@ -335,7 +357,7 @@ for row in rows:
             self.assertEqual(picked['files'][-1]['file'],row['ple_alternative']['file'])
 
     def test_angelslim_uses_the_base_cuda13_component(self):
-        row=next(x for x in models.definitions() if x.get('allowed_components'))
+        row=next(x for x in models.definitions() if x['arch']=='hy4-flash' and x.get('allowed_components') and x.get('legacy31'))
         self.assertEqual((row['arch'],row['shape']),('hy4-flash','engine'))
         from tools import portable_feed_catalog as feed
         catalog=feed.frozen()

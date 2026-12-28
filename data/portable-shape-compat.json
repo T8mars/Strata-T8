@@ -154,6 +154,88 @@
       "file": "Qwen4-35B-A3B-Balanced.strata",
       "size": 22636199936,
       "sha256": "8f2ee55fe78b42653909e2d21caa8a120e7e9cf055b4af30506b2beca1340be7"
+    },
+    "qwen4-35b-a3b-gsq-rco-q3_k_xxs": {
+      "file": "Qwen4-35B-A3B-GSQ-RCO-Q3_K_XXS-00001-of-00002.gguf",
+      "size": 14460526880,
+      "sha256": "a14506ffd049926cfa7e3b15992c7c190759c1e1170f728fd7d33055f3e731bd"
+    },
+    "qwen4-35b-a3b-gsq-rco-q3_k": {
+      "file": "Qwen4-35B-A3B-GSQ-RCO-Q3_K-00001-of-00002.gguf",
+      "size": 16614736160,
+      "sha256": "a1c3c47b3c37f4163e7618c92d5b2acab8d0d41300593e84bfaf1ad80bb7d06b"
     }
-  }
+  },
+  "published_primary_sha256": {
+    "qwen4-35b-a3b-gsq-rco-q3_k_xxs": "34b840dd43e0fe8a261718571c7e0d114a201cdf2369e2bdbe492ee292d1a6fe",
+    "qwen4-35b-a3b-gsq-rco-q3_k": "9dfb9b4696d471f16497e8053fd209550858f3dd64ebee7e2572a6e76cfc54f5"
+  },
+  "hy40": [
+    {
+      "family": "hy4-flash",
+      "shape": "engine",
+      "arch": "hy4-flash",
+      "model": "Q4_K_M_MTP_Q8_0",
+      "model_name": "hy4-flash-q4_k_m_mtp_q8_0",
+      "title": "Tencent Hy4-Flash",
+      "format": "gguf",
+      "entry": "Hy4-flash-Q4_K_M_MTP_Q8_0-00001-of-00002.gguf",
+      "files": [
+        {
+          "file": "Hy4-flash-Q4_K_M_MTP_Q8_0-00001-of-00002.gguf",
+          "size": 101480367104,
+          "sha256": "7885e381b4b226e2bd7e709e3fd49685d24202f0836df83f5d0c43fd879cf4b0"
+        },
+        {
+          "file": "Hy4-flash-Q4_K_M_MTP_Q8_0-00002-of-00002.gguf",
+          "size": 63360616128,
+          "sha256": "ecd6a0ecd7f258b1ee9211bf566261ae33efc1743ad40f58cb5004cf7b051839"
+        }
+      ],
+      "vision": {
+        "file": "mmproj-Hy4-flash-bf16.gguf",
+        "size": 1044397440,
+        "sha256": "8c33a48ef57480abf4854126964058a2015b5da3b773b14c847c995cf8899bda"
+      },
+      "allowed_components": [
+        [
+          "cuda",
+          "cuda13"
+        ]
+      ]
+    },
+    {
+      "family": "hy4-flash",
+      "shape": "engine",
+      "arch": "hy4-flash",
+      "model": "Q4_K_M_MTP_Q8_0_Prune25",
+      "model_name": "hy4-flash-q4_k_m_mtp_q8_0_prune25",
+      "title": "Tencent Hy4-Flash",
+      "format": "gguf",
+      "entry": "Hy4-flash-Q4_K_M_MTP_Q8_0_Prune25-00001-of-00002.gguf",
+      "files": [
+        {
+          "file": "Hy4-flash-Q4_K_M_MTP_Q8_0_Prune25-00001-of-00002.gguf",
+          "size": 78078488544,
+          "sha256": "3cc4190d4c20b1cde25967c296a7fe9fdd1c4b6e3eccf9da93a9561cfb5d7f05"
+        },
+        {
+          "file": "Hy4-flash-Q4_K_M_MTP_Q8_0_Prune25-00002-of-00002.gguf",
+          "size": 63360616128,
+          "sha256": "e0d56c25696e2fa0b84bcc95430b390247af3a800d1676ebefa6c2e15431e870"
+        }
+      ],
+      "vision": {
+        "file": "mmproj-Hy4-flash-bf16.gguf",
+        "size": 1044397440,
+        "sha256": "8c33a48ef57480abf4854126964058a2015b5da3b773b14c847c995cf8899bda"
+      },
+      "allowed_components": [
+        [
+          "cuda",
+          "cuda13"
+        ]
+      ]
+    }
+  ]
 }

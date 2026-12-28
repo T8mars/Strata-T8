@@ -250,11 +250,86 @@ def _prune(shape_root: Path, shape: str, keep_name: str) -> list[str]:
         if item.root.name == keep_name or dsv41_paths.in_use(item.root):
             continue
         shutil.rmtree(longpath.long_path(item.root), ignore_errors=True)
-        removed.append(item.root.name)
+        if not item.root.exists():
+            removed.append(item.root.name)
     return removed
 
 
-def update_one(ctx, feed, shape: str, *, install_missing: bool = True, title: str | None = None) -> dict:
+def _current_build(shape, components, pkg, *, check_files):
+    """A version number alone is not an installed build (different cards, or damaged files)."""
+    from strata_control import updater
+    for item in installed(shape, components):
+        if ((item.version, item.platform, item.backend, item.variant) !=
+                (pkg.version, pkg.platform, pkg.backend, pkg.variant)):
+            continue
+        try:
+            if updater._manifest_sha(item.root) != pkg.manifest_sha256:
+                continue
+            if check_files:
+                ec.verify(item, full=True)
+        except (OSError, ec.ComponentProblem):
+            continue
+        return True
+    return False
+
+
+def _check_replacement(target, place, comp):
+    """Only replace an idle package of this component, never an arbitrary directory."""
+    from strata_control import dsv41_paths, updater
+    if (target.is_symlink() or getattr(target, 'is_junction', lambda: False)()
+            or not target.resolve().is_relative_to(place.resolve())):
+        raise updater.UpdateError("Refusing to replace a linked engine folder.", 6)
+    if not target.exists():
+        return
+    try:
+        ec.read_manifest(target, comp)
+    except (OSError, ec.ComponentProblem) as exc:
+        raise updater.UpdateError(f"Unrecognised engine folder; left unchanged: {target} ({exc})", 6) from None
+    if dsv41_paths.in_use(target):
+        raise updater.UpdateError(f"Engine in use: {target}. Stop the running model and retry.", 6)
+
+
+def _publish_engine(ctx, comp, pkg, shape, name, folder, target):
+    """Publish on the component volume. Keep the last folder until the smoke test succeeds."""
+    from strata_control import longpath, updater
+    import uuid
+    backup = target.with_name(".repair-" + uuid.uuid4().hex) if target.exists() else None
+    if backup is not None:
+        try:
+            os.replace(target, backup)
+        except OSError as exc:
+            raise updater.UpdateError(f"Engine could not be replaced, nothing changed: {exc}", 6) from None
+    published = False
+    try:
+        # Both are on the component volume. Never copy into a half-populated destination.
+        os.replace(folder, target)
+        published = True
+        if os.name != "nt":
+            (target / exe_name()).chmod(0o755)
+        ctx.say("test", f"Test-starting the engine for {name} {pkg.version}", component=comp)
+        ok, why = _test_start(target / exe_name(), shape=shape)
+        if not ok:
+            refused = updater.UpdateError(WORDS["start_failed"].format(model=name, version=pkg.version, why=why), 6)
+            refused.refused_why = why
+            raise refused
+    except BaseException as error:
+        try:
+            if published:
+                os.replace(target, folder)
+            if backup is not None:
+                os.replace(backup, target)
+        except OSError as exc:
+            # The backup is outside the staging tree: cleanup cannot erase it.
+            retained = f" Previous files preserved in {backup}." if backup else ""
+            raise updater.UpdateError(f"Could not roll back {target}: {exc}.{retained}", 6) from exc
+        if isinstance(error, OSError):
+            raise updater.UpdateError(f"Could not install {target}; original files unchanged: {error}", 6) from error
+        raise
+    if backup is not None:
+        shutil.rmtree(longpath.long_path(backup), ignore_errors=True)
+
+
+def update_one(ctx, feed, shape: str, *, install_missing: bool = True, title: str | None = None, check_files: bool = True) -> dict:
     """Bring the engine of `shape` up to the feed's: fetch the newest package that fits this PC (resumable download, archive SHA-256, the manifest hash the signed feed names,
     the package signature, every file's hash, the shape named in the manifest), put it NEXT TO the older ones, start it once (`--version`) and only then keep it. The Strata engine is
     never touched. `install_missing` False: nothing is done for a shape that has no engine installed yet (an explicit `strata update` only updates what is there).
@@ -270,10 +345,13 @@ def update_one(ctx, feed, shape: str, *, install_missing: bool = True, title: st
     if pkg is None:
         result.update(status="none-for-this-pc", note=WORDS["not_in_feed"].format(model=name), reasons=reasons)
         return result
-    if have and feedmod.version_key(pkg.version) <= feedmod.version_key(have):
+    if have and (feedmod.version_key(pkg.version) < feedmod.version_key(have) or
+                 _current_build(shape, ctx.components, pkg, check_files=check_files)):
         result["note"] = WORDS["current"].format(model=name)
         return result
     place = root(shape, ctx.components)
+    target = ec.engine_dir(place) / updater.folder_name(pkg)
+    _check_replacement(target, place, comp)
     updater._free_space_check(place, pkg.size + pkg.installed_bytes, ctx, pkg.sha256, comp)
     archive = updater._download(ctx, comp, pkg.url, pkg.size, pkg.sha256, f"the engine for {name} {pkg.version}", feed)
     stage_root = None
@@ -285,24 +363,14 @@ def update_one(ctx, feed, shape: str, *, install_missing: bool = True, title: st
                 archive.unlink(missing_ok=True)                 # a refused package is not kept for a retry
             raise
         folder = stage_root / "engine" / updater.folder_name(pkg)
-        target = ec.engine_dir(place) / folder.name
         target.parent.mkdir(parents=True, exist_ok=True)
-        if target.exists():
-            shutil.rmtree(longpath.long_path(target), ignore_errors=True)
-        updater._move_dir(folder, target)
-        if os.name != "nt":
-            (target / exe_name()).chmod(0o755)
-        ctx.say("test", f"Test-starting the engine for {name} {pkg.version}", component=comp)
-        ok, why = _test_start(target / exe_name(), shape=shape)
-        if not ok:
-            shutil.rmtree(longpath.long_path(target), ignore_errors=True)         # (never an older one)
-            refused = updater.UpdateError(WORDS["start_failed"].format(model=name, version=pkg.version, why=why), 6)
-            refused.refused_why = why                              # ensure() says the approved line as it is (never inside another line)
-            raise refused
+        _check_replacement(target, place, comp)  # a model may have started during the download
+        _publish_engine(ctx, comp, pkg, shape, name, folder, target)
         removed = _prune(place, shape, target.name)
         archive.unlink(missing_ok=True)
         result.update(status="updated" if have else "installed", changed=True, installed_after=pkg.version, folder=target.name, removed=removed,
-                      note=(WORDS["updated"].format(model=name, old=have, new=pkg.version) if have
+                      note=(f"Engine for {name} {pkg.version} was reinstalled for this computer ({pkg.backend})." if have == pkg.version
+                            else WORDS["updated"].format(model=name, old=have, new=pkg.version) if have
                             else WORDS["installed"].format(model=name, version=pkg.version, backend=pkg.backend)))
         return result
     finally:
@@ -336,7 +404,8 @@ def ensure(shape: str, source: str, *, components: Path | None = None, hardware:
                 emit(WORDS["fetch_failed"].format(model=name, why=exc))
                 return None
             state.save()
-            result = update_one(ctx, feed, shape, title=title)
+            # Only an explicit update hashes every library. Normal starts keep their fast path.
+            result = update_one(ctx, feed, shape, title=title, check_files=False)
             state.save()
     except Exception as exc:                                      # noqa: BLE001 - with an engine installed, a check for a newer one never stops a launch
         if not isinstance(exc, (updater.UpdateError, feedmod.FeedError, signing.SignatureError, acquisition.AcquisitionRefused, OSError)) and not have:

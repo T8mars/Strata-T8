@@ -48,6 +48,10 @@ class ReleaseCheckGate(unittest.TestCase):
                                 text=True, encoding='utf-8', timeout=timeout)
         rows = [json.loads(line) for line in result.stdout.splitlines() if line.startswith('{')]
         summary = next((row for row in rows if 'tests' in row), None)
+        if summary is None and result.returncode != 2:
+            # A Git/preflight crash (also exit 1) is not the expected empty-suite
+            # rejection. Show the real diagnostic rather than indexing None.
+            self.fail(f"release gate exited {result.returncode} without a test summary: {result.stderr}")
         return result, summary
 
     def test_strict_pass_reports_actual_discovered_count(self):

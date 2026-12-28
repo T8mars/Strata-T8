@@ -14,6 +14,7 @@ import re
 import secrets
 import signal
 import socket
+import socketserver
 import subprocess
 import sys
 import shutil
@@ -43,7 +44,7 @@ class _PortInUse(SetupError):
 
 # Browser launches must apply the same model options as headless launches.
 _MODEL_OPTIONS = ('data_dir', 'context', 'backend', 'vision', 'native_video', 'speed',
-                  'runtime_lane', 'qwen4_mtp', 'qwen4_loop')
+                  'runtime_lane', 'qwen4_mtp', 'qwen4_loop', 'glimmer_draft', 'comfy_port')
 
 
 def wait_update_helper(process, receipt, nonce, root):
@@ -158,9 +159,13 @@ def _deepseek_preferences(portable, path, model):
 
 def model_summary(data, portable):
     path = deepseek.selected_root(data)
-    if path.suffix.lower()=='.gguf' and path.is_file():
+    chosen=False
+    if path.is_file():
+        from tools.portable_shape_models import definitions
+        chosen=any(x['family']=='glimmer' and path.name.casefold()==x['entry'].casefold() for x in definitions())
+    if not chosen and path.suffix.lower()=='.gguf' and path.is_file():
         raise SetupError('请选择 1214 模型包中 weights 下的主 GGUF。仅有 GGUF 不够，还需要根目录索引和配套权重。')
-    if not path.is_dir():
+    if not chosen and not path.is_dir():
         raise SetupError('这个模型目录不存在，请重新选择。')
     if (path/'portable-model.json').is_file() and (path/'portable-model.json').stat().st_size > 1024 * 1024:
         raise SetupError('模型清单过大，请使用完整的正规模型包。')
@@ -175,13 +180,17 @@ def model_summary(data, portable):
         raise SetupError(f'模型文件不完整或不兼容：{error}') from error
     from tools.portable_qwen4_temporal_runtime import NATIVE_MODELS
     label = model.get('model_name')
-    if label in NATIVE_MODELS:
+    if label in NATIVE_MODELS or model['family']=='glimmer':
         label = model.get('title') or label
     if model.get('repository') == 'SC117/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-GGUF':
         label = f"SC117 Uncensored · {model['model']}"
     if not isinstance(label, str) or not label.strip() or len(label) > 200:
         label = f"{model['family'].upper()} · {model['model']}"
     return {'path': str(path), 'family': model['family'], 'quantization': model['model'],
+            **({'glimmer':model['format'], 'glimmer_entry':model['entry'],
+                'draft_available':model['format']=='comfy' or model.get('draft_available',False),
+                'vision_bundle':model.get('vision_bundle',False)}
+               if model['family']=='glimmer' else {}),
             'label': label, 'api_model_id': portable.model_api_id(model), 'shape_engine': bool(model.get('t8_shape_engine')),
             'bytes': sum(e['size'] for e in model.get('files', [])), 'complete': True,
             **({'local_weights':bool(model.get('local_weights')), 'dspark_available':bool(model.get('dspark_available')),'ds_release':model.get('ds_release','1017'),
@@ -235,7 +244,7 @@ def discover_models(root, portable, *, pending=None):
         if key in seen:
             continue
         seen.add(key)
-        if path.is_dir():
+        if path.is_dir() or (path.is_file() and path.suffix.lower() in ('.gguf','.safetensors')):
             try:
                 if (pending is not None and (path/'model.safetensors.index.json').is_file()
                         and not (path/'ds4.txt').is_file() and not (path/'portable-model.json').is_file()):
@@ -332,7 +341,7 @@ class ModelSetup:
             raise SetupError(message) from error
 
     def _options(self, data):
-        allowed = {'path', 'port', 'context', 'vision', 'native_video', 'backend', 'speed','runtime_lane','qwen4_mtp','qwen4_loop'}
+        allowed = {'path', 'port', 'context', 'vision', 'native_video', 'backend', 'speed','runtime_lane','qwen4_mtp','qwen4_loop','glimmer_draft','comfy_port'}
         if not isinstance(data, dict) or set(data)-allowed:
             raise SetupError('无效的模型设置。')
         path = data.get('path')
@@ -356,6 +365,23 @@ class ModelSetup:
                 context = summary.get('deepseek_saved', {}).get('context', min(deepseek.DEFAULT_CONTEXT, limit))
             if context > limit:
                 raise SetupError(f'当前 DeepSeek 模型包最多支持 {limit} 个上下文 token，请降低后再保存。')
+        if 'comfy_port' in data and summary.get('glimmer')!='comfy':
+            raise SetupError('只有 ComfyUI 单文件需要填写本机端口。')
+        if 'glimmer_draft' in data and (not summary.get('glimmer') or data['glimmer_draft'] not in ('on','off')):
+            raise SetupError('无效的 Muse-Glimmer 草稿设置。')
+        if summary.get('glimmer'):
+            if 'context' not in data:context=4096
+            if data.get('glimmer_draft')=='on' and not summary['draft_available']:
+                raise SetupError('缺少匹配的本地 DFlash Q4_K_M 文件。')
+            if summary['glimmer']=='comfy':
+                from tools.portable_glimmer import probe
+                cp=data.get('comfy_port',8188)
+                if cp==port or context>32768:
+                    raise SetupError('请分开设置聊天和 ComfyUI 端口，上下文预算最高 32768。')
+                try:
+                    probe(cp,summary['glimmer_entry'],data.get('glimmer_draft')=='on')
+                except (ValueError,TypeError,AttributeError) as exc:
+                    raise SetupError(str(exc)) from exc
         for option in ('qwen4_mtp','qwen4_loop'):
             if option in data and (summary['family']!='qwen4-35b-a3b' or data[option] not in ('on','off')):
                 raise SetupError('Qwen4 扩展仅适用于对应的本地模型。')
@@ -443,7 +469,7 @@ class ModelSetup:
         args = cfg.get('args', [])
         if not getattr(self.options, 'context', None):
             for index, arg in enumerate(args):
-                value = (args[index+1] if arg == '--max-context' and index+1 < len(args) else
+                value = (args[index+1] if arg in ('--max-context','--ctx') and index+1 < len(args) else
                          arg.partition('=')[2] if arg.startswith('--max-context=') else None)
                 if value is not None:
                     try:
@@ -496,6 +522,14 @@ class ModelSetup:
             elif model.get('family') == 'qwen36' or (model.get('family') == 'qwen' and backend == 'hip'):
                 vision = 'no'
         extras = {}
+        if model.get('glimmer'):
+            if switching and not getattr(self.options,'context',None):context=4096
+            if getattr(self.options,'vision',None) is None:
+                vision='cpu' if not switching and cfg.get('glimmer_mmproj') else 'no'
+            extras['glimmer_draft']='on' if not switching and (cfg.get('glimmer_draft') or cfg.get('comfy_draft')) else 'off'
+            if model['glimmer']=='comfy':
+                extras['comfy_port']=cfg.get('comfy_port',8188)
+                backend='auto'
         if q4:
             from tools.portable_shape_launch import qwen4_sidecar_options
             keys = ('mtp', 'loop')
@@ -507,7 +541,7 @@ class ModelSetup:
             extras['runtime_lane'] = 'standard' if cfg.get('t8_legacy_delivery') else 'compat'
         # Forward explicit choices even on incompatible models so _options
         # reports the mismatch rather than silently accepting a different mode.
-        for key in ('runtime_lane', 'qwen4_mtp', 'qwen4_loop'):
+        for key in ('runtime_lane', 'qwen4_mtp', 'qwen4_loop','glimmer_draft','comfy_port'):
             value = getattr(self.options, key, None)
             if value is not None:
                 extras[key] = value
@@ -726,7 +760,7 @@ class ModelSetup:
                 active = self.process is not None and self.process.poll() is None
                 same_port = active and data['port'] == self.backend_port
                 owned_port = same_port and getattr(self.options, 'port', None) is None
-                keep_serving = active and summary.get('api_model_id') in NATIVE_MODELS
+                keep_serving = active and (summary.get('api_model_id') in NATIVE_MODELS or bool(summary.get('glimmer')))
                 if active:
                     protected_backend = self.process
                     snapshots = self._switch_snapshots(summary)
@@ -750,7 +784,8 @@ class ModelSetup:
                     command += ['--vision', data['vision']]
                 if data['backend'] != 'auto':
                     command += ['--backend', data['backend']]
-                for opt in ('qwen4_mtp','qwen4_loop'):
+                if 'comfy_port' in data:command+=['--comfy-port',str(data['comfy_port'])]
+                for opt in ('qwen4_mtp','qwen4_loop','glimmer_draft'):
                     if opt in data:command+=['--'+opt.replace('_','-'),data[opt]]
                 if data.get('runtime_lane'):
                     command+=['--runtime-lane',data['runtime_lane']]
@@ -817,12 +852,16 @@ class ModelSetup:
         from tools.portable_feed_catalog import frozen
         folder=Path(data['path']).expanduser().resolve()
         model=self.portable.model_delivery(folder)
+        if model.get('shape')=='comfy_glimmer':
+            raise SetupError('此文件由本机 ComfyUI 加载，无需安装 Strata 引擎。')
         if not model.get('t8_shape_engine'):
             if model['family'] not in ('qwen','qwen36'):
                 raise SetupError('此模型使用包内基础引擎，无需下载。')
             model={**model,'shape':'engine'}
         item,_,_=hardware(data['backend'],model,self.portable.fingerprint(folder),frozen(self.root))
-        return {k:item.get(k) for k in ('name','shape','backend','variant','size','sha256','url','installed_bytes')}
+        plan={k:item.get(k) for k in ('name','shape','backend','variant','size','sha256','url','installed_bytes')}
+        if model.get('legacy31'):plan['legacy31']=True
+        return plan
 
     def prepare_engine(self, data):
         if not isinstance(data,dict) or set(data)!={'path','backend','accept','sha256','archive'} or data['accept'] is not True:
@@ -835,6 +874,7 @@ class ModelSetup:
             raise SetupError('本地引擎压缩包路径无效。')
         args=[sys.executable,'-I','-B','-X','utf8','-u',str(self.root/'tools/portable_shape_component.py'),
               'install' if raw else 'download','--shape',plan['shape'],'--backend',plan['backend']]
+        if plan.get('legacy31'):args.append('--legacy31')
         if plan['variant']:args+=['--variant',plan['variant']]
         else:args+=['--variant','']
         if raw:
@@ -1213,8 +1253,8 @@ finally { $dialog.Dispose() }
         script = """[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 Add-Type -AssemblyName System.Windows.Forms
 $dialog = New-Object System.Windows.Forms.OpenFileDialog
-$dialog.Title = '选择 DeepSeek 1214 模型包的主 GGUF'
-$dialog.Filter = 'DeepSeek GGUF (*.gguf)|*.gguf'
+$dialog.Title = '选择 Muse-Glimmer 单文件或 DeepSeek 1214 模型包的主 GGUF'
+$dialog.Filter = 'Muse-Glimmer / DeepSeek (*.safetensors;*.gguf)|*.safetensors;*.gguf'
 $dialog.CheckFileExists = $true
 try { if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Write($dialog.FileName) } }
 finally { $dialog.Dispose() }
@@ -1421,8 +1461,20 @@ def handler(app):
     return Handler
 
 
+class _LoopbackServer(ThreadingHTTPServer):
+    # As in serve.server.Server, a second Windows listener must not steal
+    # requests from the running UI (including the update handoff).
+    allow_reuse_address = os.name != 'nt'
+
+    def server_bind(self):
+        # HTTPServer resolves the host name here. A numeric loopback address
+        # needs no network and must still start if reverse DNS is unavailable.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 def create_server(app, port=0):
-    http = ThreadingHTTPServer(('127.0.0.1', port), handler(app))
+    http = _LoopbackServer(('127.0.0.1', port), handler(app))
     http.daemon_threads = True
     app.http, app.url = http, f'http://127.0.0.1:{http.server_port}/'
     return http

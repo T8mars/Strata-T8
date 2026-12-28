@@ -180,6 +180,9 @@ class Base(unittest.TestCase):
         patches = [
             mock.patch.dict(os.environ, {"STRATA_FEED_MODELS": "0"}),       # the feed's model list is not read from the real feed (the test guard in conftest.py)
             mock.patch.object(setup, "ROOT", self.t),
+            # This fixture models a PC. A macOS runner must not dispatch
+            # the fake GPU to Metal or try the absent metal/setup_mac.py.
+            mock.patch.object(setup.sys, "platform", "win32" if setup.WIN else "linux"),
             mock.patch.object(setup, "GPU_PICK", None),
             mock.patch.object(setup, "data_folder", lambda d, *a, **k: (self.t / "data", [])),
             mock.patch.object(setup, "installed_configs", lambda: []),

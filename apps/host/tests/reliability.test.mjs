@@ -1,3 +1,4 @@
+import { waitForTestHost, stopTestHost } from './helpers/isolate-profile.mjs';
 import { ROOMY_HOST } from './helpers/hardware.mjs';
 /** Host regressions use a disposable demo home. No browser automation or model downloads. */
 import assert from 'node:assert/strict';
@@ -40,11 +41,11 @@ test('Markdown renders every incomplete stream prefix without looping', { timeou
   for (let i = 0; i <= 40; i++) assert.equal(typeof render('A $$x^2 + y$$ and $q$ b'.slice(0, i)), 'string');
 });
 
-test('setup, config and lifecycle preserve truthful outcomes in the demo host', { timeout: 30000 }, async () => {
+test('setup, config and lifecycle preserve truthful outcomes in the demo host', { timeout: 90000 }, async () => {
   const home = await mkdtemp(join(tmpdir(), 'strata-reliability-'));
   const socket = createServer(); await new Promise(r => socket.listen(0, '127.0.0.1', r));
   const port = socket.address().port; await new Promise(r => socket.close(r));
-  const host = spawn(process.execPath, ['server/index.mjs'], { cwd: root, env: { ...process.env, STRATA_HOME:home,STRATA_MODELS_DIR:join(home,'models'), STRATA_PORT: String(port), STRATA_REAL_ENGINE: '0', STRATA_TEST_HARDWARE: ROOMY_HOST }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const host = spawn(process.execPath, ['server/index.mjs'], { cwd: root, windowsHide: true, env: { ...process.env, STRATA_BIND:'127.0.0.1', STRATA_HOME:home,STRATA_MODELS_DIR:join(home,'models'), STRATA_PORT: String(port), STRATA_REAL_ENGINE: '0', STRATA_TEST_HARDWARE: ROOMY_HOST }, stdio: ['ignore', 'pipe', 'pipe'] });
   let logs = ''; host.stdout.on('data', d => logs += d); host.stderr.on('data', d => logs += d);
   const base = `http://127.0.0.1:${port}`;
   async function call(path, method = 'GET', body) {
@@ -52,7 +53,7 @@ test('setup, config and lifecycle preserve truthful outcomes in the demo host', 
     return { status: response.status, data: await response.json() };
   }
   try {
-    for (let i = 0; i < 80; i++) { try { if ((await call('/api/models')).status === 200) break; } catch {} await new Promise(r => setTimeout(r, 100)); }
+    await waitForTestHost(host, base + '/api/models');
     assert.equal((await call('/api/setup/complete', 'POST')).status, 409);
     await call('/api/setup/step', 'POST', { step: 3, dismissed: true, choices: { variantId: 'qwen38-q4_k_m', contextLength: '8k', profile: 'performance', batch: 1024, batchAuto: false } });
     let setup = (await call('/api/setup')).data;
@@ -114,6 +115,6 @@ test('setup, config and lifecycle preserve truthful outcomes in the demo host', 
     assert.equal((await call('/api/models')).data.loaded, null);
     assert.equal((await call('/api/setup/complete', 'POST')).status, 409);
   } finally {
-    host.kill('SIGTERM'); await new Promise(r => host.once('exit', r)); await rm(home, { recursive: true, force: true });
+    await stopTestHost(host); await rm(home, { recursive: true, force: true });
   }
 });

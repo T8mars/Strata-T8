@@ -112,6 +112,7 @@ def main():
     p.add_argument('--store',type=Path,default=ROOT/'optional-engines');p.add_argument('--shape')
     p.add_argument('--backend',default='cuda');p.add_argument('--variant',default='cuda13');p.add_argument('--archive',type=Path)
     p.add_argument('--saved-sha256', help='Verify an already configured signed component, without downloading')
+    p.add_argument('--legacy31',action='store_true')
     a=p.parse_args()
     if a.saved_sha256 is not None:
         if a.action!='verify':p.error('--saved-sha256 is for verification only')
@@ -121,7 +122,10 @@ def main():
         print(json.dumps({'directory':str(path),'asset':item['name'],'sha256':item['sha256'],
                           'executables':[name for name,_,_ in manifest.files if name.casefold().endswith('.exe')]}))
         return
-    c=frozen()
+    from portable_feed_catalog import legacy31
+    c=legacy31() if a.legacy31 else frozen()
+    if a.legacy31 and a.shape not in ('engine','hy4'):
+        p.error('legacy installer is only for Hy4.0')
     if a.action=='list':print(json.dumps(list(c.values()),indent=2));return
     item=select(c,a.shape,a.backend,a.variant)
     if a.action=='download':

@@ -191,6 +191,9 @@ class Install(unittest.TestCase):
                    mock.patch.object(setup, "write_setup_config", write_cfg),
                    mock.patch.object(setup, "write_run_script", lambda tag, p, port, o=True: self.root / f"run-{tag}.sh"),
                    mock.patch.object(setup, "ROOT", self.root),
+            # This fixture models a PC. A macOS runner must not dispatch
+            # the fake GPU to Metal or try the absent metal/setup_mac.py.
+            mock.patch.object(setup.sys, "platform", "win32" if setup.WIN else "linux"),
                    mock.patch.object(setup, "home", lambda: self.root)]
         for p in patches:
             p.start()

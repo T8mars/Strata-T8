@@ -42,6 +42,78 @@ class SecondLaunchTests(unittest.TestCase):
         self.assertTrue(res.urls)
         self.assertTrue(any("nothing was restarted" in x for x in r.said))
 
+    def test_same_settings_during_loading_do_not_advertise_a_server_or_restart_one(self):
+        first, second = self.runner(), self.runner()
+        failures = []
+
+        def start_in_background(name, wait):
+            try:
+                second.check_serving()
+            except LaunchError as exc:
+                failures.append(exc.text)
+            return {"ok": True, "state": "ready"}
+
+        with mock.patch("strata_control.profiles.list_profiles", return_value=[{"id": first.profile}]), \
+             mock.patch("strata_control.profiles.load", return_value=({"overrides": {"port": 8080}}, "rev")), \
+             mock.patch("strata_control.runtime.status", side_effect=[{"state": "stopped"}, {"state": "starting", "phase": "loading"}]), \
+             mock.patch("strata_control.runtime.stop") as stop, \
+             mock.patch("strata_control.runtime.start", side_effect=start_in_background), \
+             mock.patch.object(Runner, "check_port_free"), mock.patch.object(Runner, "report_drafting"):
+            first.start()
+        stop.assert_not_called()
+        self.assertEqual(len(failures), 1)
+        self.assertIn("still loading", failures[0])
+        self.assertFalse(any("Already serving" in s for s in second.said))
+
+    def test_a_saved_preset_still_loading_is_not_reused_as_ready(self):
+        r = self.runner()
+        rows = [{**self.row(r)[0], "state": "starting"}]
+        with mock.patch.object(r, "serving_launches", return_value=rows):
+            with self.assertRaisesRegex(LaunchError, "still loading"):
+                r.check_serving()
+
+    def test_interrupt_during_preflight_stops_the_late_host(self):
+        # The engine checks files before the host is available to receive a stop.
+        import threading
+        from strata_cli.launch.runner import Cancelled
+        for signal in (KeyboardInterrupt, Cancelled):
+            with self.subTest(signal=signal.__name__):
+                r = self.runner()
+                create, live, stopped = (threading.Event() for _ in range(3))
+
+                def start(name, wait):
+                    create.wait(8)
+                    live.set()
+                    stopped.wait(8)
+                    return {"ok": False}
+
+                def stop(name, timeout):
+                    if live.is_set():
+                        stopped.set()
+                    else:
+                        create.set()
+                        live.wait(3)
+
+                def interrupt(event):
+                    if event.text.startswith("Loading the model"):
+                        if signal is KeyboardInterrupt:
+                            raise KeyboardInterrupt()
+                        r.cancel.set()
+
+                r.emit_cb = interrupt
+                with mock.patch("strata_control.runtime.status", return_value={"state": "stopped"}), \
+                     mock.patch("strata_control.runtime.start", side_effect=start), \
+                     mock.patch("strata_control.runtime.stop", side_effect=stop), \
+                     mock.patch("strata_control.runtime.cleanup"), mock.patch.object(r, "check_port_free"):
+                    try:
+                        with self.assertRaises(signal):
+                            r.start()
+                        self.assertTrue(stopped.is_set(), "a host was left loading after cancellation")
+                    finally:
+                        create.set()
+                        stopped.set()
+                        live.wait(3)
+
     def test_other_choices_without_screens_refuse_in_one_line(self):
         r = self.runner()
         rows = self.row(r, choices={**r.choices(), "vision": "cpu", "context": 65536})

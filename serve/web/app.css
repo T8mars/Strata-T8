@@ -80,12 +80,20 @@ main { flex: 1; min-height: 0; display: flex; }
 .chip .st-btn--icon { width: 22px; height: 22px; border-radius: 50%; }
 .chip .st-btn--icon .st-icon { width: 14px; height: 14px; }
 .chip--video { height:auto; min-height:30px; max-width:100%; padding:7px 10px; align-items:flex-start; white-space:normal; overflow-wrap:anywhere; line-height:1.5; }
-#video-mode { max-width: 220px; padding: 6px 10px; border: 1px solid var(--st-line); border-radius: var(--st-r-pill);
+#glimmer-mode, #video-mode { max-width: 220px; padding: 6px 10px; border: 1px solid var(--st-line); border-radius: var(--st-r-pill);
   background: var(--st-surface); color: var(--st-ink); font: inherit; font-size: 12px; }
 .smart-status { align-self: center; margin: 0 auto var(--st-s-2); padding: 5px 12px; border: 1px solid var(--st-line);
   color: var(--st-ink-muted); background: var(--st-surface); border-radius: var(--st-r-md);
   font-size: 12px; line-height: 1.5; max-width: 100%; overflow-wrap: anywhere; }
 .smart-status[data-fallback="true"] { border-color: #d99840; color: var(--st-ink); }
+.glimmer-speed:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
+  gap: 4px 10px; box-sizing: border-box; text-align: center; }
+#glimmer-mode { font-weight: 600; max-width: 100%; cursor: pointer; }
+#glimmer-mode:disabled { cursor: default; }
+#glimmer-reuse-group:not([hidden]) { display: inline-flex; align-items: center; gap: 5px;
+  color: var(--st-ink); cursor: pointer; min-height: 30px; text-wrap: balance; }
+#glimmer-reuse { width: 16px; height: 16px; margin: 0; accent-color: var(--st-accent, #198562); cursor: inherit; }
+#glimmer-status { min-width: 0; overflow-wrap: anywhere; }
 .video-sampling { max-width:860px; margin:0 auto var(--st-s-2); padding:10px 14px; border:1px solid var(--st-line); border-radius:var(--st-r-md); background:var(--st-surface); font-size:12px; }
 /* Expanded sampling and transcript controls must leave space for chat and Send. */
 .video-sampling { width: 100%; max-height: 42vh; overflow-y: auto; overflow-wrap: anywhere; scroll-padding-top: 32px; }

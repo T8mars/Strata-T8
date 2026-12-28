@@ -4926,12 +4926,6 @@ class StatusHandover(unittest.TestCase):
                     self.armed = False
                     second_running.wait(5)
 
-            def release(self):
-                self.lock.release()
-                if self.armed:
-                    self.armed = False
-                    second_running.wait(5)
-
         svc = Service(Engine(tok, "</think>\n\n" + "y" * 40, max_context=CTX), tok,
                       ChatTemplate(ROOT / "serve/chat_template.jinja"))
         svc.fifo = SlowRelease()

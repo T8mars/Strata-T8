@@ -64,7 +64,7 @@ def context_matches(config, context):
     values = []
     args = config.get('args', [])
     for index, arg in enumerate(args):
-        if arg == '--max-context':
+        if arg in ('--max-context','--ctx'):
             values.append(args[index+1] if index+1 < len(args) else '')
         elif arg.startswith('--max-context='):
             values.append(arg.partition('=')[2])
@@ -425,7 +425,8 @@ def legacy_profile_paths(family, quantization):
 
 def configure(data, context=None, backend=None, vision=None, vision_tokens=None, port=None, native_video=None, speed=None, runtime_lane=None, q4_sidecars=None):
     model = model_delivery(data)
-    if q4_sidecars and model.get('shape')!='q4_lite':
+    if q4_sidecars and set(q4_sidecars)-({'glimmer_draft','comfy_port'} if model.get('family')=='glimmer'
+                                        else {'mtp','loop'} if model.get('shape')=='q4_lite' else set()):
         raise ValueError('Loop and Qwen4 MTP apply only to Qwen4.')
     if runtime_lane not in (None,"standard","compat") or runtime_lane=="standard" and (model.get("t8_shape_engine") or model["family"] not in ("qwen","qwen36") or native_video):
         raise ValueError("The standard Qwen lane cannot serve this model or native temporal mode")
@@ -540,6 +541,8 @@ def main():
     ap.add_argument('action', nargs='?', default='start', choices=['start', 'configure', 'import', 'check', 'settings'])
     ap.add_argument('--data-dir')
     ap.add_argument('--context', type=int)
+    ap.add_argument('--glimmer-draft',choices=['on','off'])
+    ap.add_argument('--comfy-port',type=int)
     ap.add_argument('--qwen4-mtp',choices=['on','off'],help='Use a separately prepared local Qwen4 drafter; no download')
     ap.add_argument('--qwen4-loop',choices=['on','off'],help='Use a separately supplied matching local Qwen4 Loop file; no download')
     ap.add_argument('--runtime-lane',choices=['standard','compat'],help='Existing Qwen packs only: current signed engine or paired T8 compatibility engine')
@@ -594,7 +597,7 @@ def main():
     previous = state.get('portable_fingerprint')
     reconfigure = (args.action in ('configure', 'import') or not cfg.is_file()
                    or not same_machine(previous, current) or args.context or args.backend
-                   or args.speed or args.runtime_lane or args.qwen4_mtp or args.qwen4_loop)
+                   or args.speed or args.runtime_lane or args.glimmer_draft or args.comfy_port is not None or args.qwen4_mtp or args.qwen4_loop)
     if not reconfigure:
         saved = read_json(cfg)
         vision_change = args.vision is not None or args.vision_tokens is not None or args.native_video is not None
@@ -620,8 +623,8 @@ def main():
                     saved = read_config(cfg)
                     if not saved.get('vision') and saved.get('model_name') == model_api_id(delivery):
                         vision = 'no'
-        if args.qwen4_mtp or args.qwen4_loop:
-            sidecars={k:v for k,v in [('mtp',args.qwen4_mtp),('loop',args.qwen4_loop)] if v}
+        if args.glimmer_draft or args.comfy_port is not None or args.qwen4_mtp or args.qwen4_loop:
+            sidecars={k:v for k,v in [('mtp',args.qwen4_mtp),('loop',args.qwen4_loop),('glimmer_draft',args.glimmer_draft),('comfy_port',args.comfy_port)] if v is not None}
             result,cfg=configure(data,args.context,args.backend,vision,args.vision_tokens,args.port,native_video=args.native_video,speed=args.speed,runtime_lane=args.runtime_lane,q4_sidecars=sidecars)
         elif args.runtime_lane:
             result,cfg=configure(data,args.context,args.backend,vision,args.vision_tokens,args.port,native_video=args.native_video,speed=args.speed,runtime_lane=args.runtime_lane)

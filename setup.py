@@ -8401,8 +8401,16 @@ def write_run_script(model, cfg_path, port, open_browser=True):
              "--port", str(port)] + (["--open"] if open_browser else [])
     if WIN:
         script = home() / f"run-{model.lower()}.bat"
-        script.write_text("@echo off\r\ntitle Strata " + model + "\r\ncd /d \"" + str(ROOT) + "\"\r\n" +
-                          " ".join(f'"{x}"' for x in serve) + "\r\nif errorlevel 1 pause\r\n", encoding="utf-8")
+        body = ("title Strata " + model + "\r\ncd /d \"" + str(ROOT) + "\"\r\n" +
+                " ".join(f'"{x}"' for x in serve) + "\r\nif errorlevel 1 pause\r\n")
+        # cmd reads batch files in the current code page and expands %...% even inside quotes.
+        # Write the CRLF bytes once; Windows text mode would otherwise double the CR.
+        header = "@echo off\r\n"
+        if not body.isascii():
+            header += "chcp 65001 >nul\r\n"
+        if "!" in body:
+            header += "setlocal DisableDelayedExpansion\r\n"
+        script.write_bytes((header + body.replace("%", "%%")).encode("utf-8"))
     else:
         script = home() / f"run-{model.lower()}.sh"
         script.write_text("#!/bin/sh\ncd \"" + str(ROOT) + "\"\nexec " + " ".join(f'"{x}"' for x in serve) + "\n",

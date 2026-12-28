@@ -6419,6 +6419,12 @@ class Service:
                             raise ValueError("offline mode cannot download an image URL")
                         if source.startswith(("http://", "https://")):
                             source = fetched[item['source']] = Vision.download(source)
+                        if isinstance(self.vision, DsPictures):
+                            # CPU size validation only. Do not start the model (including for token counts).
+                            check_cancel(cancel)
+                            self.vision.encode(source)
+                            check_cancel(cancel)
+                            continue
                         while not self.fifo.acquire(timeout=0.1):
                             check_cancel(cancel)
                         try:
@@ -6437,17 +6443,43 @@ class Service:
                     content[index] = {'type': 'text', 'text': f'[image omitted: {why}]'}
         return fetched
 
+    def count_prompt_tokens(self, messages, tools, kwargs, force=None, cancel=None):
+        """Count input without loading an engine, populating a prompt cache or generating a DSI1 file."""
+        check_cancel(cancel)
+        pictures = isinstance(self.vision, DsPictures)
+        if pictures or self.vision is None:
+            # Text-only servers insert an omission note for tool images. Its
+            # tokens are real too. Never start a GPU reader to obtain a count.
+            self._resolve_tool_images(messages)
+            fetched = self._note_unreadable_tool_images(messages, cancel=cancel)
+        if pictures and getattr(self, "deepseek_release", None) == "1214":
+            from serve.deepseek1214 import encode
+            ids, images = encode(self.tok, messages, tools, kwargs)
+        else:
+            ids = self.encode_prompt(messages, tools, kwargs, store=False)
+            images = images_of(messages) if pictures else []
+        if force and kwargs.get("enable_thinking", True) is False:
+            ids = ids + self.tok.encode(force, parse_special=True)
+        if not images:
+            return len(ids)
+
+        def sources():
+            for src in images:
+                check_cancel(cancel)
+                if self.offline and src.startswith(("http://", "https://")):
+                    raise ValueError("offline mode cannot download an image URL; send a data: image instead")
+                yield fetched[src] if src in fetched else Vision.load(src)
+            check_cancel(cancel)
+
+        return self.vision.prompt_length(ids, sources())
+
     def forget_prompt(self, ids):
         if self.prompts is not None:
             self.prompts.forget(ids)
 
 
     def discard_embeddings(self):
-        path = getattr(self.embeddings, 'path', None)
-        if path is not None:
-            path.unlink(missing_ok=True)
-            self.embeddings.path = None
-        self.embeddings.spans = None
+        self.drop_embeddings()  # the DeepSeek DSI1 writer returns a str, other encoders may return a Path
         self.embeddings.keys = None
 
     def prepare(self, messages, tools, kwargs, max_new=None, cancel=None, force=None, req=None, *, history_report=None):
@@ -9603,7 +9635,12 @@ def make_handler(svc: Service):
             messages, tools, kw = anthropic_to_messages(req, svc.anthropic_think_unasked)
             stop_strings(req)                                 # the same 400 as the request itself would get
             check_request_sampling(req)                       # ... likewise a sampling field of the wrong type
-            self._json(200, {"input_tokens": len(svc.encode_prompt(messages, tools, kw, store=False))})
+            self._no_local_images(messages)
+            if tool_choice_of(req.get("tool_choice"))[0] == "none":
+                tools = None
+            force = svc.force_text(forced_call(req.get("tool_choice"), tools))
+            count = svc.count_prompt_tokens(messages, tools, kw, force=force)
+            self._json(200, {"input_tokens": count})
 
         def _anthropic(self, req):
             validate_inference_request(req)
