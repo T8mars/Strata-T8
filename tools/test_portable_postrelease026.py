@@ -85,12 +85,18 @@ class ManagedDeepSeek(unittest.TestCase):
                 self.assertEqual(path.read_bytes(), content)
             return result
 
+    def test_managed_deepseek_context_respects_pack_limit(self):
+        with (self.pack/'ds4.txt').open('a', encoding='utf-8') as f:
+            f.write('max_position_embeddings 8192\n')
+        cfg = self.invoke(context=32768)
+        self.assertTrue(portable.context_matches(cfg, 8192))
+
     def test_text_profile_uses_deepseek_engine_without_changing_web_state(self):
-        cfg = self.invoke()
+        cfg = self.invoke(context=32768)
         self.assertEqual(cfg['arch'], 'deepseek41')
         self.assertEqual(cfg['exe'], str(self.root/'engine-dsv41/strata-dsv41.exe'))
         self.assertEqual(cfg['lib_dirs'], [str(self.root/'engine-dsv41')])
-        self.assertTrue(portable.context_matches(cfg, 8192))
+        self.assertTrue(portable.context_matches(cfg, 32768))
         self.assertEqual(cfg['args'][cfg['args'].index('--experts')+1], '5')
         self.assertEqual(cfg['args'][cfg['args'].index('--vision')+1], 'off')
         self.assertIn('--cpu-threads', cfg['args'])

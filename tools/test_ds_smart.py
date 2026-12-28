@@ -396,7 +396,13 @@ class Component(unittest.TestCase):
             sm.audit_package(listed, sm.VERSION)
         for rel in ('unlisted.dll', 'licenses/extra.txt', 'strata-dsv41.exe'):
             path = dest/sm.FOLDER/rel
+            before = path.stat() if path.exists() else None
             path.write_bytes(b'bad')
+            if before is not None:
+                # Keep the corruption the same size. Windows runners may give
+                # both writes the same timestamp within one clock tick.
+                self.assertEqual(before.st_size, path.stat().st_size)
+                os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + 2_000_000_000))
             with self.assertRaises(RuntimeError):
                 sm.verify_engine(dest)
             path.unlink()
